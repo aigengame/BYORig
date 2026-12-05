@@ -36,9 +36,13 @@ def ensure_huggingface_hub() -> None:
 
 def ensure_tools(rclone_conf: Path) -> None:
     if not shutil.which("rclone"):
-        run(["bash", "-c", "curl -fsSL https://rclone.org/install.sh | bash"])
+        raise FileNotFoundError(
+            "Missing `rclone` binary on PATH. Install via `apt-get install -y rclone` (Linux/Colab) or `brew install rclone` (macOS)."
+        )
     if not rclone_conf.exists():
-        raise FileNotFoundError(f"Missing rclone config at {rclone_conf}; upload ~/.config/rclone/rclone.conf first.")
+        raise FileNotFoundError(
+            f"Missing rclone config at {rclone_conf}; pass --rclone-conf <path> (e.g. ~/.rclone.conf or /content/.rclone.conf)."
+        )
     ensure_huggingface_hub()
     os.environ["HF_HUB_ENABLE_HF_TRANSFER"] = "1"
     os.environ["HF_XET_HIGH_PERFORMANCE"] = "1"
@@ -161,9 +165,9 @@ def main() -> None:
                 ]
             )
             local_p.unlink(missing_ok=True)
-            hf_cache = Path.home() / ".cache/huggingface/hub"
-            if hf_cache.exists():
-                shutil.rmtree(hf_cache, ignore_errors=True)
+            stage_hf_cache = stage / ".cache"
+            if stage_hf_cache.exists():
+                shutil.rmtree(stage_hf_cache, ignore_errors=True)
             dt = time.time() - t0
             print(f"[OK] {rel} ({sz_gb:.2f} GB in {dt:.1f}s)", flush=True)
             manifest.append({"file": rel, "size_gb": round(sz_gb, 3), "status": "uploaded"})
@@ -176,6 +180,9 @@ def main() -> None:
     run(["rclone", "--config", str(rclone_conf), "copyto", str(mpath), f"{remote}/01_models/byorig_models_manifest.json"])
     print("\n=== FINAL BYORIG DRIVE MODEL TREE ===", flush=True)
     run(["rclone", "--config", str(rclone_conf), "ls", f"{remote}/01_models"])
+    failed = [m for m in manifest if str(m.get("status", "")).startswith("ERROR:")]
+    if failed:
+        raise RuntimeError(f"Failed to cache {len(failed)} model(s): {[m['file'] for m in failed]}")
     print("BYORIG_MODEL_CACHE_COMPLETE=OK", flush=True)
 
 

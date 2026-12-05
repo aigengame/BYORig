@@ -25,6 +25,8 @@ def read_glb_json(path: Path) -> dict:
     chunk_len, chunk_type = struct.unpack_from("<II", data, 12)
     if chunk_type != 0x4E4F534A:
         raise ValueError(f"Missing JSON chunk in {path}: chunk_type=0x{chunk_type:08x}")
+    if 20 + chunk_len > len(data):
+        raise ValueError(f"Truncated JSON chunk in {path}: chunk_len={chunk_len}, file_len={len(data)}")
     return json.loads(data[20 : 20 + chunk_len].decode("utf-8"))
 
 
@@ -104,7 +106,18 @@ def verify_anims_glb(
 ) -> dict:
     g = read_glb_json(path)
     nodes = g.get("nodes", [])
-    bone_nodes = [n["name"] for n in nodes if n.get("name", "").startswith(("DEF-", "CTRL-", "MCH-"))]
+    anims = g.get("animations", [])
+    animated_node_idxs = {
+        ch["target"]["node"]
+        for a in anims
+        for ch in a.get("channels", [])
+        if "node" in ch.get("target", {})
+    }
+    bone_nodes = [
+        n.get("name", f"<unnamed:{i}>")
+        for i, n in enumerate(nodes)
+        if i in animated_node_idxs or n.get("name", "").startswith(("DEF-", "CTRL-", "MCH-"))
+    ]
     bad = [n for n in bone_nodes if def_prefix and not n.startswith(def_prefix)]
     if bad:
         raise AssertionError(f"Non-{def_prefix}* bone nodes in {path.name}: {bad}")
@@ -126,8 +139,7 @@ def verify_anims_glb(
         if attach_parent and attach_actual_parent != attach_parent:
             raise AssertionError(f"{attach_bone} parent is {attach_actual_parent!r}, expected {attach_parent!r}")
 
-    anims = g.get("animations", [])
-    anim_names = {a["name"] for a in anims}
+    anim_names = {a.get("name", "") for a in anims}
     if expected_anims:
         missing = set(expected_anims) - anim_names
         if missing:
@@ -136,14 +148,21 @@ def verify_anims_glb(
     accessors = g.get("accessors", [])
     exempt = attach_track_exempt or set()
     clip_reports = []
-    for a in sorted(anims, key=lambda x: x["name"]):
-        t_acc = accessors[a["samplers"][0]["input"]]
-        dur = round(float(t_acc["max"][0] - t_acc["min"][0]), 3)
-        has_attach = attach_idx is not None and any(ch["target"]["node"] == attach_idx for ch in a["channels"])
-        if require_attach_track and attach_idx is not None and a["name"] not in exempt and not has_attach:
-            raise AssertionError(f"Animation {a['name']!r} in {path.name} missing {attach_bone} track!")
+    for a in sorted(anims, key=lambda x: x.get("name", "")):
+        aname = a.get("name", "")
+        samplers = a.get("samplers", [])
+        dur = 0.0
+        for smp in samplers:
+            t_acc = accessors[smp["input"]]
+            if "max" in t_acc and "min" in t_acc:
+                dur = max(dur, float(t_acc["max"][0] - t_acc["min"][0]))
+        dur = round(dur, 3)
+        channels = a.get("channels", [])
+        has_attach = attach_idx is not None and any(ch.get("target", {}).get("node") == attach_idx for ch in channels)
+        if require_attach_track and attach_idx is not None and aname not in exempt and not has_attach:
+            raise AssertionError(f"Animation {aname!r} in {path.name} missing {attach_bone} track!")
         clip_reports.append(
-            {"name": a["name"], "duration_s": dur, "channels": len(a["channels"]), "has_attach_track": has_attach}
+            {"name": aname, "duration_s": dur, "channels": len(channels), "has_attach_track": has_attach}
         )
 
     return {
@@ -172,15 +191,21 @@ def verify_static_prop(
 
     mins = [float("inf")] * 3
     maxs = [float("-inf")] * 3
+    found_pos = False
     for m in meshes:
         for prim in m.get("primitives", []):
             pos_idx = prim.get("attributes", {}).get("POSITION")
             if pos_idx is None:
                 continue
             acc = g["accessors"][pos_idx]
+            if "min" not in acc or "max" not in acc:
+                continue
+            found_pos = True
             for i in range(3):
                 mins[i] = min(mins[i], float(acc["min"][i]))
                 maxs[i] = max(maxs[i], float(acc["max"][i]))
+    if not found_pos:
+        raise AssertionError(f"Prop GLB {path.name} has no POSITION accessor bounds!")
     ext = [round(maxs[i] - mins[i], 4) for i in range(3)]
     max_ext = max(ext)
     if min_max_extent_m is not None and max_ext < min_max_extent_m:
@@ -207,6 +232,9 @@ def main() -> None:
     ap.add_argument("--expected-joints", type=int, default=None)
     ap.add_argument("--expected-meshes", type=int, default=None)
     ap.add_argument("--expected-prop-meshes", type=int, default=None)
+    ap.add_argument("--min-max-extent", type=float, default=None, help="Optional min bound (m) on prop max bbox extent")
+    ap.add_argument("--max-max-extent", type=float, default=None, help="Optional max bound (m) on prop max bbox extent")
+    ap.add_argument("--allow-animations", action="store_true", help="Allow bundled animations inside --model (e.g. creature GLBs)")
     ap.add_argument("--attach-bone", default="", help="Optional attachment bone to verify (e.g. DEF-weapon_root)")
     ap.add_argument("--attach-parent", default="", help="Optional expected parent of --attach-bone (e.g. DEF-spine.001)")
     ap.add_argument("--require-attach-track", action="store_true")
@@ -227,6 +255,7 @@ def main() -> None:
             expected_meshes=args.expected_meshes,
             attach_bone=args.attach_bone,
             attach_parent=args.attach_parent,
+            allow_animations=args.allow_animations,
         )
         report["model"] = r_m
         print(
@@ -251,7 +280,12 @@ def main() -> None:
         print(f"[PASS] anims: {Path(args.anims).name} | joints={r_a['joints']} | clips={len(r_a['animations'])}")
 
     if args.prop:
-        r_p = verify_static_prop(Path(args.prop), expected_meshes=args.expected_prop_meshes)
+        r_p = verify_static_prop(
+            Path(args.prop),
+            expected_meshes=args.expected_prop_meshes,
+            min_max_extent_m=args.min_max_extent,
+            max_max_extent_m=args.max_max_extent,
+        )
         report["prop"] = r_p
         print(f"[PASS] prop:  {Path(args.prop).name} | meshes={r_p['meshes']} | extents_yup={r_p['bbox_extents_m_yup']}m")
 

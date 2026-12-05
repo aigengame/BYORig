@@ -102,7 +102,13 @@ def select_unet_name(vram_mb: int, unet_override: str = "") -> str:
 
 def _rclone_pull_model(rclone_remote: str, rclone_conf: Path, rel_p: Path, dst_p: Path) -> bool:
     """Copy a cached model from Google Drive onto local NVMe via rclone (never slow FUSE)."""
-    if not rclone_remote or not rclone_conf.exists() or not shutil.which("rclone"):
+    if not rclone_remote:
+        return False
+    if not rclone_conf.exists():
+        print(f"[WARN] --rclone-remote set, but missing rclone config at {rclone_conf}; skipping rclone.", flush=True)
+        return False
+    if not shutil.which("rclone"):
+        print("[WARN] --rclone-remote set, but `rclone` binary is not on PATH; skipping rclone.", flush=True)
         return False
     remote_path = f"{rclone_remote.rstrip('/')}/01_models/{rel_p.as_posix()}"
     t0 = time.time()
@@ -133,7 +139,7 @@ def stage_models(
     Avoid symlinking directly from a FUSE-mounted `/content/drive/` path (4-8x slower I/O).
     """
     os.environ["HF_XET_HIGH_PERFORMANCE"] = "1"
-    from huggingface_hub import hf_hub_download
+    hf_hub_download = None
 
     if local_model_root and str(local_model_root).startswith("/content/drive"):
         print(
@@ -171,6 +177,10 @@ def stage_models(
         t0 = time.time()
         print(f"[HF-DL] {repo} :: {remote_fn} ...", flush=True)
         try:
+            if hf_hub_download is None:
+                from huggingface_hub import hf_hub_download as _hf_dl
+
+                hf_hub_download = _hf_dl
             src_p = Path(hf_hub_download(repo_id=repo, filename=remote_fn))
             if dst_p.is_symlink() or dst_p.exists():
                 dst_p.unlink()
@@ -197,7 +207,7 @@ def stage_inputs(comfy_dir: Path, input_dir: Path, jobs: list[dict]) -> None:
         for dst_name, src_name in (job.get("mirror_from") or {}).items():
             src_p = comfy_in / src_name
             dst_p = comfy_in / dst_name
-            if src_p.exists() and not dst_p.exists():
+            if src_p.exists():
                 ImageOps.mirror(Image.open(src_p)).save(dst_p)
                 print(f"[MIRROR] {src_name} -> {dst_name}", flush=True)
 
@@ -223,6 +233,11 @@ def start_comfy_server(comfy_dir: Path, comfy_python: str, port: int, log_path: 
             print(log_path.read_text()[-4000:], flush=True)
             raise RuntimeError("ComfyUI server exited prematurely!")
         time.sleep(2.0)
+    proc.terminate()
+    try:
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        proc.kill()
     logf.close()
     print(log_path.read_text()[-4000:], flush=True)
     raise RuntimeError("ComfyUI server failed to expose Pixal3DMultiViewConditioning within 180s!")
@@ -350,7 +365,7 @@ def build_pixal3d_multiview_prompt(
         "196": {"class_type": "UnwrapMesh", "inputs": {"mesh": ["238", 0], "segmenter": "pec", "resolution": tex_size, "padding": 1, "weld_distance": 0.0002}},
         "147": {"class_type": "BakeTextureFromVoxel", "inputs": {"mesh": ["196", 0], "voxel_colors": ["93", 0], "reference_mesh": ["92", 0], "texture_size": tex_size}},
         "224": {"class_type": "BakeNormalMapFromMesh", "inputs": {"low_poly": ["196", 0], "high_poly": ["241", 0], "resolution": tex_size, "cage_distance": 0.05, "ignore_backfaces": True}},
-        "233": {"class_type": "BakeAmbientOcclusion", "inputs": {"low_poly": ["196", 0], "high_poly": ["241", 0], "resolution": 1024, "samples": 64, "max_distance": 0.71, "strength": 1.0, "bias": 0.01}},
+        "233": {"class_type": "BakeAmbientOcclusion", "inputs": {"low_poly": ["196", 0], "high_poly": ["241", 0], "resolution": min(tex_size, 2048), "samples": 64, "max_distance": 0.71, "strength": 1.0, "bias": 0.01}},
         "210": {"class_type": "ApplyTextureToMesh", "inputs": {"mesh": ["196", 0], "base_color": ["147", 0], "metallic": ["147", 1], "roughness": ["147", 2], "occlusion": ["233", 0], "normal_map": ["224", 0]}},
         "260": {"class_type": "MeshSmoothNormals", "inputs": {"mesh": ["210", 0], "crease_angle": 180.0}},
         "285": {"class_type": "MeshToFile3D", "inputs": {"mesh": ["260", 0]}},
@@ -363,10 +378,7 @@ def audit_glb(glb_path: Path, asset_type: str = "prop", target_height_m: float =
     import trimesh
 
     scene_or_mesh = trimesh.load(str(glb_path))
-    if isinstance(scene_or_mesh, trimesh.Scene):
-        mesh = trimesh.util.concatenate(list(scene_or_mesh.geometry.values()))
-    else:
-        mesh = scene_or_mesh
+    mesh = scene_or_mesh.dump(concatenate=True) if isinstance(scene_or_mesh, trimesh.Scene) else scene_or_mesh
     verts = np.asarray(mesh.vertices, dtype=np.float32)
     bmin, bmax = verts.min(axis=0), verts.max(axis=0)
     ext = bmax - bmin
@@ -379,15 +391,17 @@ def audit_glb(glb_path: Path, asset_type: str = "prop", target_height_m: float =
         "extents": [round(float(x), 4) for x in ext],
         "watertight": bool(mesh.is_watertight),
     }
-    if asset_type == "humanoid_body":
+    if asset_type in ("humanoid_body", "humanoid"):
         up_ax = int(np.argmax(ext))
         scale = target_height_m / max(float(ext[up_ax]), 1e-4)
         v = verts * scale
-        x_ax = 0 if up_ax != 0 else 1
-        v[:, x_ax] -= 0.5 * (v[:, x_ax].min() + v[:, x_ax].max())
-        y_min = v[:, up_ax].min()
-        l_max = float(v[:, x_ax].max())
-        r_max = float(-v[:, x_ax].min())
+        horiz = [ax for ax in (0, 1, 2) if ax != up_ax]
+        x_ax = horiz[0] if ext[horiz[0]] >= ext[horiz[1]] else horiz[1]
+        y_min = float(v[:, up_ax].min())
+        torso = v[(v[:, up_ax] - y_min >= target_height_m * 0.40) & (v[:, up_ax] - y_min <= target_height_m * 0.75)]
+        x_mid = float(np.median(torso[:, x_ax])) if len(torso) > 50 else float(np.median(v[:, x_ax]))
+        l_max = float(v[:, x_ax].max() - x_mid)
+        r_max = float(x_mid - v[:, x_ax].min())
         sym_pct = abs(l_max - r_max) / max(l_max, r_max, 1e-4) * 100.0
         armpit_gaps_cm = []
         for frac in (0.66, 0.68, 0.70, 0.725):
@@ -475,14 +489,19 @@ def main() -> None:
                 fov=float(job.get("fov", 20.0)),
                 seed=seed,
             )
+            job_t0 = time.time() - 1.0
             (out_dir / f"workflow_{name}.json").write_text(json.dumps(prompt, indent=2), encoding="utf-8")
             outs = submit_and_wait(args.port, prompt, f"Pixal3D_TRELLIS2_{name}", timeout_s=600)
 
-            glbs = sorted((comfy_dir / "output").rglob(f"*{name}*.glb"), key=lambda x: x.stat().st_mtime, reverse=True)
+            out_root_3d = comfy_dir / "output" / "byorig_3d"
+            search_root = out_root_3d if out_root_3d.exists() else (comfy_dir / "output")
+            glbs = sorted(
+                (p for p in search_root.rglob(f"{name}*.glb") if p.stat().st_mtime >= job_t0),
+                key=lambda x: x.stat().st_mtime,
+                reverse=True,
+            )
             if not glbs:
-                glbs = sorted((comfy_dir / "output").rglob("*.glb"), key=lambda x: x.stat().st_mtime, reverse=True)
-            if not glbs:
-                raise RuntimeError(f"No GLB produced for {name}! outputs={outs}")
+                raise RuntimeError(f"No fresh GLB matching {name}*.glb produced for {name}! outputs={outs}")
             dst_glb = raw_dir / f"{name}.glb"
             shutil.copy2(glbs[0], dst_glb)
             audits["assets"].append(audit_glb(dst_glb, asset_type=asset_type, target_height_m=target_h))
@@ -491,6 +510,10 @@ def main() -> None:
         print("BYORIG_STAGE3_COMPLETE=OK", flush=True)
     finally:
         proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
         logf.close()
 
 

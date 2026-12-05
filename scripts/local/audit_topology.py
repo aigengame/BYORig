@@ -82,13 +82,20 @@ def audit_mesh_topology(obj) -> dict:
     n_tris = sum(len(f.verts) - 2 for f in bm.faces)
     boundary_edges = sum(1 for e in bm.edges if e.is_boundary)
     non_manifold_edges = sum(1 for e in bm.edges if (not e.is_manifold) and (not e.is_boundary))
+    non_manifold_verts = sum(1 for v in bm.verts if (not v.is_manifold) and (not v.is_boundary))
     loose_verts = sum(1 for v in bm.verts if len(v.link_edges) == 0)
     degen_faces = sum(1 for f in bm.faces if f.calc_area() < 1e-10)
     boundary_loops = _count_boundary_loops(bm) if boundary_edges > 0 else 0
     components = _count_connected_components(bm) if n_verts > 0 else 0
     bm.free()
 
-    is_watertight = (boundary_edges == 0) and (non_manifold_edges == 0) and (loose_verts == 0) and (n_faces > 0)
+    is_watertight = (
+        (boundary_edges == 0)
+        and (non_manifold_edges == 0)
+        and (non_manifold_verts == 0)
+        and (loose_verts == 0)
+        and (n_faces > 0)
+    )
     return {
         "mesh": obj.name,
         "verts": n_verts,
@@ -99,6 +106,7 @@ def audit_mesh_topology(obj) -> dict:
         "boundary_edges": boundary_edges,
         "boundary_loops": boundary_loops,
         "non_manifold_edges": non_manifold_edges,
+        "non_manifold_verts": non_manifold_verts,
         "loose_verts": loose_verts,
         "degenerate_faces": degen_faces,
         "connected_components": components,
@@ -127,11 +135,13 @@ def main() -> None:
         raise ValueError(f"Unsupported input format: {in_p.suffix}")
 
     allow = {s.strip() for s in args.mesh.split(",") if s.strip()}
-    targets = [
-        o
-        for o in bpy.data.objects
-        if o.type == "MESH" and not o.hide_render and (not allow or o.name in allow)
-    ]
+    scene_meshes = [o for o in bpy.context.scene.objects if o.type == "MESH" and not o.hide_render]
+    targets = [o for o in scene_meshes if not allow or o.name in allow]
+    if allow:
+        found = {o.name for o in targets}
+        missing = sorted(allow - found)
+        if missing:
+            raise RuntimeError(f"Requested --mesh object(s) not found or hidden in {in_p}: {missing}")
     if not targets:
         raise RuntimeError(f"No matching meshes found in {in_p}")
 

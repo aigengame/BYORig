@@ -48,17 +48,21 @@ def tuck_cylindrical_stub(
 
     Example: tucking high-detail hands' upper forearm stub inside a hollow bracer cuff.
     """
+    bpy.context.view_layer.update()
+    mw = obj.matrix_world
+    mw_inv = mw.inverted()
     p_dir = proximal_dir.normalized()
     moved = 0
     for v in obj.data.vertices:
-        if x_side_filter is not None and (v.co.x * x_side_filter < 0.0):
+        pw = mw @ v.co
+        if x_side_filter is not None and (pw.x * x_side_filter < 0.0):
             continue
-        d_prox = (v.co - joint_origin).dot(p_dir)
+        d_prox = (pw - joint_origin).dot(p_dir)
         if d_prox > start_dist_m:
             proj = joint_origin + p_dir * d_prox
-            rad_v = v.co - proj
+            rad_v = pw - proj
             if rad_v.length > max_radius_m:
-                v.co = proj + rad_v.normalized() * max_radius_m
+                v.co = mw_inv @ (proj + rad_v.normalized() * max_radius_m)
                 moved += 1
     obj.data.update()
     print(f"[SPLICE-TUCK-STUB] {obj.name}: tucked {moved} vertices inside r<={max_radius_m*100:.1f} cm", flush=True)
@@ -130,6 +134,7 @@ def weld_boundary_parts(
     bm.from_mesh(base_obj.data)
     bm.verts.ensure_lookup_table()
     bverts = [v for v in bm.verts if v.is_boundary]
+    bvert_coords = [v.co.copy() for v in bverts]
     pre_count = len(bm.verts)
     if bverts:
         bmesh.ops.remove_doubles(bm, verts=bverts, dist=weld_dist_m)
@@ -137,8 +142,16 @@ def weld_boundary_parts(
     merged = pre_count - post_count
 
     if smooth_iters > 0:
-        # Smooth only vertices near former boundary weld line
         bm.verts.ensure_lookup_table()
+        if bvert_coords and merged > 0:
+            seam_kd = KDTree(len(bvert_coords))
+            for i, co in enumerate(bvert_coords):
+                seam_kd.insert(co, i)
+            seam_kd.balance()
+            seam_verts = [v for v in bm.verts if (not v.is_boundary) and seam_kd.find(v.co)[2] <= weld_dist_m * 2.5]
+            for _ in range(smooth_iters):
+                if seam_verts:
+                    bmesh.ops.smooth_vert(bm, verts=seam_verts, factor=0.35, use_axis_x=True, use_axis_y=True, use_axis_z=True)
         bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     bm.to_mesh(base_obj.data)
     bm.free()
@@ -161,12 +174,20 @@ def sync_seam_weights_kdtree(
     src_mw = src_obj.matrix_world
     dst_mw = dst_obj.matrix_world
     src_verts = src_obj.data.vertices
+    if len(src_verts) == 0:
+        return 0
     kd = KDTree(len(src_verts))
     for i, v in enumerate(src_verts):
         kd.insert(src_mw @ v.co, i)
     kd.balance()
 
-    src_vg_names = {vg.index: vg.name for vg in src_obj.vertex_groups}
+    src_arm = next((m.object for m in src_obj.modifiers if m.type == "ARMATURE" and m.object is not None), None)
+    deform_names = {b.name for b in src_arm.data.bones if b.use_deform} if src_arm is not None else None
+    src_vg_names = {
+        vg.index: vg.name
+        for vg in src_obj.vertex_groups
+        if deform_names is None or vg.name in deform_names
+    }
     synced = 0
     for dv in dst_obj.data.vertices:
         pw = dst_mw @ dv.co
@@ -176,10 +197,14 @@ def sync_seam_weights_kdtree(
         t = 1.0 if dist <= (max_dist_m - blend_falloff_m) else max(0.0, (max_dist_m - dist) / max(blend_falloff_m, 1e-5))
         sv = src_verts[idx]
 
-        # Collect existing dst weights and src weights
+        # Collect existing dst deform weights and src deform weights
         dst_w: dict[str, float] = {}
+        existing_deform_vgs = []
         for g in dv.groups:
-            dst_w[dst_obj.vertex_groups[g.group].name] = g.weight
+            vg_obj = dst_obj.vertex_groups[g.group]
+            if deform_names is None or vg_obj.name in deform_names:
+                dst_w[vg_obj.name] = g.weight
+                existing_deform_vgs.append(vg_obj)
         src_w: dict[str, float] = {}
         for g in sv.groups:
             if g.group in src_vg_names:
@@ -194,7 +219,7 @@ def sync_seam_weights_kdtree(
         tot = sum(w for _, w in top)
         if tot <= 1e-6:
             continue
-        for vg in dst_obj.vertex_groups:
+        for vg in existing_deform_vgs:
             vg.remove([dv.index])
         for nm, w in top:
             vg = dst_obj.vertex_groups.get(nm) or dst_obj.vertex_groups.new(name=nm)
@@ -211,28 +236,49 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="BYORig — Stage 4 Optional Modular Part Splicing Toolkit")
     ap.add_argument("--blend-in", required=True, help="Input .blend containing base and detail meshes")
     ap.add_argument("--blend-out", required=True, help="Output .blend path")
-    ap.add_argument("--mode", choices=("tuck-core", "weld", "sync-weights"), required=True)
+    ap.add_argument("--mode", choices=("tuck-core", "tuck-stub", "weld", "sync-weights"), required=True)
     ap.add_argument("--base", required=True, help="Base mesh object name (e.g. Character_Body)")
-    ap.add_argument("--detail", required=True, help="High-detail part object name (e.g. Character_Head / Hands)")
+    ap.add_argument("--detail", default="", help="High-detail part object name (required for tuck-core/weld/sync-weights)")
     ap.add_argument("--cavity-center", default="0,0,1.65", help="World x,y,z center for --mode tuck-core")
+    ap.add_argument("--joint-origin", default="0,0,0", help="World x,y,z joint origin for --mode tuck-stub")
+    ap.add_argument("--proximal-dir", default="0,0,1", help="World x,y,z proximal axis direction for --mode tuck-stub")
+    ap.add_argument("--max-radius-m", type=float, default=0.040, help="Max stub radius in meters for --mode tuck-stub")
     ap.add_argument("--shrink-ratio", type=float, default=0.82)
     ap.add_argument("--weld-dist-m", type=float, default=0.004)
     ap.add_argument("--sync-dist-m", type=float, default=0.045)
     args = ap.parse_args(argv)
 
+    def _parse_vec3(raw: str, flag: str) -> Vector:
+        parts = [float(x) for x in raw.split(",")]
+        if len(parts) != 3:
+            raise ValueError(f"{flag} requires 3 comma-separated floats, got {raw!r}")
+        return Vector(parts)
+
     bpy.ops.wm.open_mainfile(filepath=args.blend_in)
     base_obj = bpy.data.objects.get(args.base)
-    detail_obj = bpy.data.objects.get(args.detail)
-    if base_obj is None or detail_obj is None:
-        raise RuntimeError(f"Missing objects in {args.blend_in}: base={args.base!r}, detail={args.detail!r}")
+    if base_obj is None:
+        raise RuntimeError(f"Missing base object {args.base!r} in {args.blend_in}")
 
-    if args.mode == "tuck-core":
-        ctr = Vector([float(x) for x in args.cavity_center.split(",")])
-        tuck_interior_core(base_obj, detail_obj, ctr, shrink_ratio=args.shrink_ratio)
-    elif args.mode == "weld":
-        weld_boundary_parts(base_obj, detail_obj, weld_dist_m=args.weld_dist_m)
-    elif args.mode == "sync-weights":
-        sync_seam_weights_kdtree(detail_obj, base_obj, max_dist_m=args.sync_dist_m)
+    if args.mode == "tuck-stub":
+        target_obj = bpy.data.objects.get(args.detail) if args.detail else base_obj
+        if target_obj is None:
+            raise RuntimeError(f"Missing detail object {args.detail!r} in {args.blend_in}")
+        tuck_cylindrical_stub(
+            target_obj,
+            joint_origin=_parse_vec3(args.joint_origin, "--joint-origin"),
+            proximal_dir=_parse_vec3(args.proximal_dir, "--proximal-dir"),
+            max_radius_m=args.max_radius_m,
+        )
+    else:
+        detail_obj = bpy.data.objects.get(args.detail) if args.detail else None
+        if detail_obj is None:
+            raise RuntimeError(f"Missing detail object {args.detail!r} in {args.blend_in}")
+        if args.mode == "tuck-core":
+            tuck_interior_core(base_obj, detail_obj, _parse_vec3(args.cavity_center, "--cavity-center"), shrink_ratio=args.shrink_ratio)
+        elif args.mode == "weld":
+            weld_boundary_parts(base_obj, detail_obj, weld_dist_m=args.weld_dist_m)
+        elif args.mode == "sync-weights":
+            sync_seam_weights_kdtree(detail_obj, base_obj, max_dist_m=args.sync_dist_m)
 
     out_p = Path(args.blend_out)
     out_p.parent.mkdir(parents=True, exist_ok=True)

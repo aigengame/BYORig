@@ -39,27 +39,27 @@ perspective view, 3/4 view, dynamic action pose, T-pose, arms down touching tors
 
 ### B. Garments, Weapons & Static Props — Exploded / Callout Breakdown Sheet
 - **Composition Invariants**:
-  - Generate standalone parts **unworn / unheld** along straight principal axes (`Front / Back / Side` orthographic panels).
+  - Generate standalone parts **unworn / unheld** along straight principal axes (`Front / Left Side / Back` orthographic panels; Stage 3 `Pixal3DMultiViewConditioning` requires 4 view slots `[front, left, back, right]`, so symmetrical props/garments can supply 3 views and synthesize the 4th via `mirror_from` in the manifest — see `configs/manifests/biped_character.example.json`).
   - For hollow garments (tunics, bracers, sashes), show clear open cuffs/collars on an invisible mannequin form so `Pixal3D` reconstructs clean interior boundaries.
   - For weapons/staves/swords, align straight vertically or horizontally with **clear cylindrical grip zones** (e.g., standardized `Ø 3.8 cm` grip diameter for two-handed polearms so downstream `BYOMocap` hand-pose libraries lock cleanly).
   - Keep any callout insets or labels strictly outside the main orthographic panel ROI (or omit text entirely).
 
 ```text
 Positive Prompt Template (Weapon / Prop):
-Clean orthographic 3-view game prop sheet (front, side, back) of [PROP / WEAPON DESCRIPTION, e.g., 2.14m hardwood martial polearm staff with brushed iron end ferrules and wrapped crimson leather grip bands], aligned strictly straight, centered on a solid uniform neutral grey background. Flat even shadowless diffuse studio lighting, PBR game asset design, crisp material separation (matte wood, wrapped leather, brushed dark iron), zero cast shadows, zero glare, no hands holding it, no text, no watermark.
+Clean orthographic 3-view game prop sheet (front, left side, back) of [PROP / WEAPON DESCRIPTION, e.g., 2.14m hardwood martial polearm staff with brushed iron end ferrules and wrapped crimson leather grip bands], aligned strictly straight, centered on a solid uniform neutral grey background. Flat even shadowless diffuse studio lighting, PBR game asset design, crisp material separation (matte wood, wrapped leather, brushed dark iron), zero cast shadows, zero glare, no hands holding it, no text, no watermark.
 ```
 
 ---
 
 ### C. Non-Humanoid Quadruped Creature — 4-View Orthographic Turnaround
 - **Anatomy Invariants**:
-  - Neutral standing 4-view turnaround (`Front / Side / Back / 3-Quarter`) with **clear daylight gaps between all four legs** (never overlapping silhouettes that fuse legs together).
+  - Neutral standing **4-view orthographic turnaround** (`Front / Left Side / Back / Right Side` — matching Stage 3's 4 canonical `Pixal3DMultiViewConditioning` slots; generate a `3/4` view only as a *separate* visual reference, never inside the `right` orthographic slot) with **clear daylight gaps between all four legs** (never overlapping silhouettes that fuse legs together).
   - **Straight horizontal tail** extending cleanly away from the body (NEVER curled against hind legs or flanks!).
   - Optional dedicated **head / open-jaw close-up sheet** if the creature requires articulated jaw, teeth, or facial blendshape rigging.
 
 ```text
 Positive Prompt Template (Quadruped):
-Orthographic 4-view creature turnaround sheet (front, side, back, 3/4 reference) of [CREATURE DESCRIPTION, e.g., muscular stylized tiger], standing neutrally on all four paws with clear visible space between front and hind legs, tail extended straight back horizontally away from the body, solid uniform neutral grey background. Flat even shadowless diffuse studio lighting, stylized PBR game creature model sheet, crisp fur/stripe albedo with zero baked directional shadows, zero rim light, no ground shadow, no text.
+Orthographic 4-view creature turnaround sheet (front, left side, back, right side) of [CREATURE DESCRIPTION, e.g., muscular stylized tiger], standing neutrally on all four paws with clear visible space between front and hind legs, tail extended straight back horizontally away from the body, solid uniform neutral grey background. Flat even shadowless diffuse studio lighting, stylized PBR game creature model sheet, crisp fur/stripe albedo with zero baked directional shadows, zero rim light, no ground shadow, no text.
 ```
 
 ---

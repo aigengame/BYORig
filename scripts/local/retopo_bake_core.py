@@ -27,8 +27,9 @@ def load_raw_glb_normalized(
     target_h: float,
     center_xy: bool = True,
     z_min_target: float = 0.0,
+    normalize_by: str = "z",
 ):
-    """Import a raw `.glb`, join meshes, apply transforms, and normalize Z-height to `target_h`."""
+    """Import a raw `.glb`, join meshes, apply transforms, and normalize Z-height (or max extent) to `target_h`."""
     bpy.ops.object.select_all(action="DESELECT")
     bpy.ops.import_scene.gltf(filepath=str(glb_path))
     meshes = [o for o in bpy.context.selected_objects if o.type == "MESH"]
@@ -51,7 +52,9 @@ def load_raw_glb_normalized(
 
     pts = np.array([v.co for v in obj.data.vertices], dtype=np.float32)
     bmin, bmax = pts.min(axis=0), pts.max(axis=0)
-    sc = target_h / max(float(bmax[2] - bmin[2]), 1e-4)
+    ext = bmax - bmin
+    ref_dim = float(ext.max()) if normalize_by == "max" else float(ext[2])
+    sc = target_h / max(ref_dim, 1e-4)
     cx = float(0.5 * (bmin[0] + bmax[0])) if center_xy else 0.0
     cy = float(0.5 * (bmin[1] + bmax[1])) if center_xy else 0.0
     z0 = float(bmin[2])
@@ -104,8 +107,10 @@ def build_tube_rings_bmesh(bm: bmesh.types.BMesh, ring_specs: list[tuple[Vector,
         else:
             u_ax = prev_u - tang * prev_u.dot(tang)
             if u_ax.length < 1e-5:
-                u_ax = Vector((0.0, 1.0, 0.0))
-            u_ax.normalize()
+                fallback = Vector((1.0, 0.0, 0.0)) if abs(tang.y) > 0.9 else Vector((0.0, 1.0, 0.0))
+                u_ax = (fallback - tang * fallback.dot(tang)).normalized()
+            else:
+                u_ax.normalize()
         v_ax = tang.cross(u_ax).normalized()
         prev_u = u_ax
         ring_v = []
@@ -156,6 +161,7 @@ def shrinkwrap_clean(
     bpy.ops.object.select_all(action="DESELECT")
     obj.select_set(True)
     bpy.context.view_layer.objects.active = obj
+    created_mods: list[str] = []
     sw = obj.modifiers.new("SW1", "SHRINKWRAP")
     sw.target = target
     sw.wrap_method = "NEAREST_SURFACEPOINT"
@@ -163,12 +169,14 @@ def shrinkwrap_clean(
     sw.offset = offset
     if vgroup:
         sw.vertex_group = vgroup
+    created_mods.append(sw.name)
     if smooth_iters > 0:
         sm = obj.modifiers.new("SM", "SMOOTH")
         sm.factor = smooth_factor
         sm.iterations = smooth_iters
         if vgroup:
             sm.vertex_group = vgroup
+        created_mods.append(sm.name)
     if second_pass:
         sw2 = obj.modifiers.new("SW2", "SHRINKWRAP")
         sw2.target = target
@@ -177,8 +185,9 @@ def shrinkwrap_clean(
         sw2.offset = offset
         if vgroup:
             sw2.vertex_group = vgroup
-    for m in list(obj.modifiers):
-        bpy.ops.object.modifier_apply(modifier=m.name)
+        created_mods.append(sw2.name)
+    for mname in created_mods:
+        bpy.ops.object.modifier_apply(modifier=mname)
     for p in obj.data.polygons:
         p.use_smooth = True
 
@@ -195,12 +204,14 @@ def fit_garment_over_body(
     """Fit an outer garment/armor shell safely OUTSIDE an inner body mesh (`OUTSIDE_SURFACE` shrinkwrap).
 
     Pushes only vertices penetrating closer than `clearance_m` safely outside the body while preserving
-    natural outer folds, followed by gentle relaxation and optional boundary-loop smoothing.
+    natural outer folds and any pre-existing modifiers (such as `ARMATURE`), followed by gentle relaxation,
+    optional boundary-loop smoothing, and a final `OUTSIDE_SURFACE` clearance lock.
     """
     bpy.ops.object.select_all(action="DESELECT")
     garment_obj.select_set(True)
     bpy.context.view_layer.objects.active = garment_obj
 
+    created_mods: list[str] = []
     sw = garment_obj.modifiers.new("FitOutside1", "SHRINKWRAP")
     sw.target = body_obj
     sw.wrap_method = "NEAREST_SURFACEPOINT"
@@ -208,6 +219,7 @@ def fit_garment_over_body(
     sw.offset = clearance_m
     if vgroup:
         sw.vertex_group = vgroup
+    created_mods.append(sw.name)
 
     if smooth_iters > 0:
         sm = garment_obj.modifiers.new("FitRelax", "SMOOTH")
@@ -215,19 +227,24 @@ def fit_garment_over_body(
         sm.iterations = smooth_iters
         if vgroup:
             sm.vertex_group = vgroup
+        created_mods.append(sm.name)
 
-        sw2 = garment_obj.modifiers.new("FitOutside2", "SHRINKWRAP")
+    for mname in created_mods:
+        bpy.ops.object.modifier_apply(modifier=mname)
+
+    if smooth_boundaries:
+        smooth_boundary_loops(garment_obj, iters=4, factor=0.40)
+
+    if smooth_iters > 0 or smooth_boundaries:
+        sw2 = garment_obj.modifiers.new("FitOutsideFinal", "SHRINKWRAP")
         sw2.target = body_obj
         sw2.wrap_method = "NEAREST_SURFACEPOINT"
         sw2.wrap_mode = "OUTSIDE_SURFACE"
         sw2.offset = clearance_m
         if vgroup:
             sw2.vertex_group = vgroup
+        bpy.ops.object.modifier_apply(modifier=sw2.name)
 
-    for m in list(garment_obj.modifiers):
-        bpy.ops.object.modifier_apply(modifier=m.name)
-    if smooth_boundaries:
-        smooth_boundary_loops(garment_obj, iters=4, factor=0.40)
     for p in garment_obj.data.polygons:
         p.use_smooth = True
     garment_obj.data.update()
@@ -238,9 +255,11 @@ def convert_high_material_socket_to_emit(high_obj, socket_name: str = "Base Colo
     """Temporarily wire a Principled BSDF input socket (e.g. `Base Color` or `Metallic`) directly into
     an Emission node so Cycles `EMIT` bake captures pure, shadowless, metallic-safe maps!"""
     restores = []
+    seen_mats: set[int] = set()
     for mat in high_obj.data.materials:
-        if mat is None or not mat.use_nodes:
+        if mat is None or not mat.use_nodes or id(mat) in seen_mats:
             continue
+        seen_mats.add(id(mat))
         nt = mat.node_tree
         out_n = next((n for n in nt.nodes if n.type == "OUTPUT_MATERIAL"), None)
         bsdf = next((n for n in nt.nodes if n.type == "BSDF_PRINCIPLED"), None)
@@ -378,12 +397,13 @@ def unwrap_and_cycles_bake_pbr(
                 buf = np.empty(res * res * 4, dtype=np.float32)
                 img.pixels.foreach_get(buf)
                 px = buf.reshape((-1, 4))
-                if dark_fill_rgb is not None:
-                    luma = 0.2126 * px[:, 0] + 0.7152 * px[:, 1] + 0.0722 * px[:, 2]
+                luma = 0.2126 * px[:, 0] + 0.7152 * px[:, 1] + 0.0722 * px[:, 2]
+                fill = np.array(dark_fill_rgb, dtype=np.float32)[None, :] if dark_fill_rgb is not None else None
+                if fill is not None:
                     mask = np.clip((0.15 - luma) / 0.08, 0.0, 1.0)[:, None]
-                    fill = np.array(dark_fill_rgb, dtype=np.float32)[None, :]
                     px[:, :3] = px[:, :3] * (1.0 - mask) + fill * mask
-                    if bright_clamp_luma is not None:
+                if bright_clamp_luma is not None:
+                    if fill is not None:
                         bmask = np.clip((luma - bright_clamp_luma) / 0.06, 0.0, 1.0)[:, None]
                         px[:, :3] = px[:, :3] * (1.0 - bmask) + fill * bmask
                         sat = px[:, :3].max(axis=1) - px[:, :3].min(axis=1)
@@ -391,6 +411,10 @@ def unwrap_and_cycles_bake_pbr(
                             (0.045 - sat) / 0.025, 0.0, 1.0
                         )
                         px[:, :3] = px[:, :3] * (1.0 - fmask[:, None]) + fill * fmask[:, None]
+                    else:
+                        over = luma > bright_clamp_luma
+                        scale_c = np.where(over, bright_clamp_luma / np.maximum(luma, 1e-6), 1.0)[:, None]
+                        px[:, :3] = np.clip(px[:, :3] * scale_c, 0.0, 1.0)
                 if color_gain != (1.0, 1.0, 1.0) or abs(color_gamma - 1.0) > 1e-3:
                     for ci in range(3):
                         px[:, ci] = np.clip((np.maximum(px[:, ci], 0.0) ** color_gamma) * color_gain[ci], 0.0, 1.0)
@@ -402,7 +426,8 @@ def unwrap_and_cycles_bake_pbr(
                 buf = np.empty(res * res * 4, dtype=np.float32)
                 img.pixels.foreach_get(buf)
                 px = buf.reshape((-1, 4))
-                missed = px[:, 0] < 0.08
+                missed_thr = min(0.08, max(1e-3, r_min * 0.5))
+                missed = px[:, 0] < missed_thr
                 px[missed, :3] = r_mid
                 px[:, :3] = np.clip(px[:, :3], r_min, r_max)
                 px[:, 3] = 1.0
@@ -464,10 +489,14 @@ def unwrap_and_cycles_bake_pbr(
         gltf_ng = bpy.data.node_groups.get("glTF Material Output")
         if gltf_ng is None:
             gltf_ng = bpy.data.node_groups.new("glTF Material Output", "ShaderNodeTree")
+        if not any(s.name == "Occlusion" and s.in_out == "INPUT" for s in gltf_ng.interface.items_tree):
             gltf_ng.interface.new_socket(name="Occlusion", in_out="INPUT", socket_type="NodeSocketFloat")
         gltf_n = nt.nodes.new("ShaderNodeGroup")
         gltf_n.node_tree = gltf_ng
         nt.links.new(sep.outputs["Red"], gltf_n.inputs["Occlusion"])
+        for unused_ch in ("ao", "roughness", "metallic"):
+            if unused_ch in imgs:
+                nt.nodes.remove(imgs[unused_ch][1])
     else:
         nt.links.new(imgs["roughness"][1].outputs["Color"], bsdf.inputs["Roughness"])
         if "metallic" in imgs:

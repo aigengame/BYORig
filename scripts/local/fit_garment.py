@@ -37,7 +37,7 @@ def main() -> None:
     ap.add_argument("--vgroup", default="", help="Optional vertex group restricting shrinkwrap deformation")
     ap.add_argument("--no-smooth-boundaries", action="store_true", help="Disable open-boundary loop smoothing")
     ap.add_argument("--sync-weights", action="store_true", help="Also transfer Pure-LBS weights from --target -> --garment via KDTree")
-    ap.add_argument("--sync-dist-m", type=float, default=0.06, help="Max KDTree weight sync distance in meters (default: 0.06)")
+    ap.add_argument("--sync-dist-m", type=float, default=0.50, help="Max KDTree weight sync distance in meters (default: 0.50 for full garments)")
     args = ap.parse_args(argv)
 
     bpy.ops.wm.open_mainfile(filepath=args.blend_in)
@@ -69,6 +69,11 @@ def main() -> None:
 
     if args.sync_weights:
         sp.sync_seam_weights_kdtree(garment, target, max_dist_m=args.sync_dist_m)
+        src_arm = next((m.object for m in target.modifiers if m.type == "ARMATURE" and m.object is not None), None)
+        if src_arm is not None and not any(m.type == "ARMATURE" and m.object == src_arm for m in garment.modifiers):
+            am = garment.modifiers.new("Armature", "ARMATURE")
+            am.object = src_arm
+            am.use_deform_preserve_volume = False
 
     out_p = Path(args.blend_out)
     out_p.parent.mkdir(parents=True, exist_ok=True)

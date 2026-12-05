@@ -7,7 +7,7 @@
       "views": ["tiger_front.png", "tiger_left.png", "tiger_back.png", "tiger_right.png"],
       "target_faces": 100000,
       "tex_size": 2048,
-      "target_height_m": 1.05
+      "target_height_m": 2.10
     },
     {
       "name": "raw_prop_lantern",

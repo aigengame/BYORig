@@ -76,8 +76,8 @@ def measure_humanoid_front_apose(fg_front: np.ndarray) -> dict:
             armpit_slices.append(
                 (round(float(frac), 3), round(g_l / torso_w * 100.0, 1), round(g_r / torso_w * 100.0, 1))
             )
-            arm_pts_l.append((0.5 * (segs[0][0] + segs[0][1]), float(yi)))
-            arm_pts_r.append((0.5 * (segs[2][0] + segs[2][1]), float(yi)))
+            arm_pts_r.append((0.5 * (segs[0][0] + segs[0][1]), float(yi)))
+            arm_pts_l.append((0.5 * (segs[2][0] + segs[2][1]), float(yi)))
 
     def fit_arm_angle(pts: list[tuple[float, float]]) -> float | None:
         if len(pts) < 4:
@@ -110,17 +110,20 @@ def split_turnaround_sheet(
     crop_roi: tuple[float, float, float, float] | None = None,
 ) -> dict:
     arr = load_rgb_float(sheet_path)
-    bg = np.median(arr[:24, :24, :], axis=(0, 1))
     if crop_roi is not None:
         y0f, y1f, x0f, x1f = crop_roi
+        if not (0.0 <= y0f < y1f <= 1.0 and 0.0 <= x0f < x1f <= 1.0):
+            raise ValueError(f"Invalid crop_roi {crop_roi}: expected 0 <= y0 < y1 <= 1 and 0 <= x0 < x1 <= 1")
         H, W, _ = arr.shape
         arr = arr[int(H * y0f) : int(H * y1f), int(W * x0f) : int(W * x1f), :]
+    bg = np.median(arr[:24, :24, :], axis=(0, 1))
 
     fg = np.linalg.norm(arr - bg[None, None, :], axis=-1) > bg_threshold
     spans = detect_horizontal_spans(fg, min_width_px=min_width_px)
     if len(spans) < len(view_names):
         raise RuntimeError(f"Expected at least {len(view_names)} views in {sheet_path}, detected {len(spans)}: {spans}")
-    spans = spans[: len(view_names)]
+    if len(spans) > len(view_names):
+        spans = sorted(sorted(spans, key=lambda s: s[1] - s[0], reverse=True)[: len(view_names)], key=lambda s: s[0])
 
     boxes = []
     for x0, x1 in spans:
@@ -178,7 +181,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="BYORig — Stage 2 Multi-View Splitter & Gate-1 Audit")
     ap.add_argument("--sheet", required=True, help="Path to multi-view turnaround image")
     ap.add_argument("--out-dir", required=True, help="Output directory for square orthographic views")
-    ap.add_argument("--prefix", default="asset", help="Filename prefix when --view-names is not explicitly passed")
+    ap.add_argument("--prefix", default="asset", help="Output filename prefix combined with --views suffixes (e.g. <prefix>_front.png)")
     ap.add_argument(
         "--views",
         default="front,left,back,right",
@@ -195,6 +198,8 @@ def main() -> None:
     args = ap.parse_args()
 
     suffixes = [s.strip() for s in args.views.split(",") if s.strip()]
+    if not suffixes:
+        ap.error("--views must specify at least one view suffix")
     view_names = [f"{args.prefix}_{s}.png" for s in suffixes]
     roi = None
     if args.crop_roi:
@@ -218,6 +223,7 @@ def main() -> None:
         crop_roi=roi,
     )
     metrics_path = Path(args.metrics_out) if args.metrics_out else (out_dir / f"{args.prefix}_gate1_metrics.json")
+    metrics_path.parent.mkdir(parents=True, exist_ok=True)
     metrics_path.write_text(json.dumps(metrics, indent=2), encoding="utf-8")
     print(f"GATE1_METRICS={metrics_path}")
     print("GATE1_PREPARE=OK")

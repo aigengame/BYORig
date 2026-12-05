@@ -68,27 +68,36 @@ def build_byomocap_rig_profile(
 ) -> dict:
     """Build a BYOMocap-compatible `rig_profile.json` dictionary from a BYORig character spec."""
     ws = weapon_spec or {}
+    weapon_enabled = ws.get("enabled")
+    if weapon_enabled is None:
+        weapon_enabled = archetype == "biped_weapon" or bool(weapon_mesh_name)
     profile: dict = {
         "name": name,
         "archetype": archetype,
         "description": description or f"Auto-emitted BYORig rig profile ({archetype}) for BYOMocap handoff.",
         "armature_name": armature_name,
-        "weapon_mesh_name": weapon_mesh_name,
+        "weapon_mesh_name": weapon_mesh_name if weapon_enabled else "",
         "character_mesh_prefix": character_mesh_prefix,
         "footwear_meshes": footwear_meshes or {"L": "", "R": ""},
-        "weapon_spec": {
+        "ctrl_prefixes": {
+            "finger_ctrl": "CTRL-",
+            "finger_def": "DEF-",
+        },
+    }
+    if weapon_enabled:
+        profile["weapon_spec"] = {
+            "enabled": True,
+            "weapon_bone": ws.get("weapon_bone", "DEF-weapon_root"),
+            "parent_bone": ws.get("parent_bone", "DEF-spine.001"),
             "length_m": float(ws.get("length_m", 2.14)),
             "grip_radius_m": float(ws.get("grip_radius_m", 0.019)),
             "grip_l_rest_offset_y": float(ws.get("grip_l_rest_offset_y", 0.28)),
             "ctrl_weapon_bone": ws.get("ctrl_weapon_bone", "CTRL-weapon"),
             "mch_grip_r_bone": ws.get("mch_grip_r_bone", "MCH-grip.R"),
             "mch_grip_l_bone": ws.get("mch_grip_l_bone", "MCH-grip.L"),
-        },
-        "ctrl_prefixes": {
-            "finger_ctrl": "CTRL-",
-            "finger_def": "DEF-",
-        },
-    }
+        }
+    else:
+        profile["weapon_spec"] = {"enabled": False}
     if archetype.startswith("biped"):
         profile["smpl_to_ctrl"] = dict(DEFAULT_SMPL_TO_CTRL)
         profile["def_bones"] = dict(DEFAULT_BIPED_DEF_BONES)
@@ -142,14 +151,17 @@ def enforce_pure_lbs_modifiers(
                 mod.use_deform_preserve_volume = False
                 if arm_obj is not None:
                     mod.object = arm_obj
+        has_arm = any(mod.type == "ARMATURE" and mod.object is not None for mod in obj.modifiers)
         if obj.vertex_groups:
+            obj.hide_viewport = False
             bpy.ops.object.select_all(action="DESELECT")
             obj.select_set(True)
             bpy.context.view_layer.objects.active = obj
+            sel_mode = "BONE_DEFORM" if has_arm else "ALL"
             bpy.ops.object.mode_set(mode="WEIGHT_PAINT")
-            bpy.ops.object.vertex_group_clean(group_select_mode="ALL", limit=clean_threshold)
-            bpy.ops.object.vertex_group_limit_total(group_select_mode="ALL", limit=max_weights)
-            bpy.ops.object.vertex_group_normalize_all(group_select_mode="ALL", lock_active=False)
+            bpy.ops.object.vertex_group_clean(group_select_mode=sel_mode, limit=clean_threshold, keep_single=True)
+            bpy.ops.object.vertex_group_limit_total(group_select_mode=sel_mode, limit=max_weights)
+            bpy.ops.object.vertex_group_normalize_all(group_select_mode=sel_mode, lock_active=False)
             bpy.ops.object.mode_set(mode="OBJECT")
 
 
@@ -159,6 +171,8 @@ def export_rigged_model_glb(arm_obj, meshes: list, out_path: str | Path) -> Path
 
     out_p = Path(out_path)
     out_p.parent.mkdir(parents=True, exist_ok=True)
+    arm_obj.hide_viewport = False
+    arm_obj.hide_render = False
     bpy.ops.object.select_all(action="DESELECT")
     arm_obj.select_set(True)
     for m in meshes:
@@ -189,6 +203,8 @@ def export_static_prop_glb(objs: list, out_path: str | Path, apply_modifiers: bo
     """Export a standalone non-humanoid / static prop or weapon `.glb` (Y-up, PBR materials + tangents)."""
     import bpy
 
+    if not objs:
+        raise ValueError("export_static_prop_glb requires at least one object")
     out_p = Path(out_path)
     out_p.parent.mkdir(parents=True, exist_ok=True)
     bpy.ops.object.select_all(action="DESELECT")

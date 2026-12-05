@@ -8,7 +8,7 @@
 
 | Capability | Software / Framework | Where It Runs | Notes |
 |---|---|---|---|
-| **Stage 2 (View Prep) & Stage 5 (Gate-3B glTF Audit)** | **[uv](https://docs.astral.sh/uv/) + Python 3.12 (`.python-version`)** | macOS / Linux / Windows / Colab | Core deps in `pyproject.toml` / `uv.lock` (`numpy`, `pillow`, `pyyaml`); zero GPU required |
+| **Stage 2 (View Prep) & Stage 5 (Gate-3B glTF Audit)** | **[uv](https://docs.astral.sh/uv/) + Python 3.12 (`.python-version`)** | macOS / Linux / Windows / Colab | Core deps in `pyproject.toml` / `uv.lock` (`numpy`, `pillow`); zero GPU required |
 | **Stage 3 (Multi-View 3D + PBR Synthesis)** | **[ComfyUI](https://github.com/comfyanonymous/ComfyUI)** + `uv --extra gpu` | Local CUDA GPU (`24 GB+` VRAM) or Colab G4 (`BF16`) / L4 (`INT8`) | Default stack uses ComfyUI native `Pixal3D + TRELLIS.2 + BiRefNet` nodes (zero extra custom extensions needed); swappable for any `.glb`-producing 3D generator |
 | **Stage 3 (Gate-2 Audit), Stage 4 (Retopo/PBR Bake) & Stage 5 (Rig + Gate-3A ROM)** | **Blender 5.2 LTS** *(verified on `5.2.1 LTS`)* | macOS / Linux / Windows / Colab | System binary invoked via `blender -b --python ... -- ...` |
 
@@ -33,7 +33,7 @@ uv run --no-sync pytest -v
 
 ## 2. Default Stage 3 Models (`Pixal3D + TRELLIS.2 + BiRefNet`)
 
-By default, `BYORig` runs **ComfyUI native `Pixal3D Multi-View` + `TRELLIS.2` (Shape + PBR Texture VAEs) + `BiRefNet`** ([`workflows/3d_pixal3d_multi_views_official.json`](../workflows/3d_pixal3d_multi_views_official.json)), synthesizing both 3D geometry and embedded `2048×2048` PBR textures (`Base Color`, `Metallic`, `Roughness`, `Normal`, `AO`) in a single pass:
+By default, `BYORig` runs **ComfyUI native `Pixal3D Multi-View` + `TRELLIS.2` (Shape + PBR Texture VAEs) + `BiRefNet`** (headless API prompt in `scripts/colab/run_multiview_3d.py`; interactive GUI template in [`workflows/3d_pixal3d_multi_views_official.json`](../workflows/3d_pixal3d_multi_views_official.json)), synthesizing both 3D geometry and embedded `2048×2048` PBR textures (`Base Color`, `Metallic`, `Roughness`, `Normal`, `AO`) in a single pass:
 
 | # | Model File | HuggingFace Source | ComfyUI Folder | Target Hardware |
 |---|---|---|---|---|
@@ -53,7 +53,7 @@ You are NOT locked into `Pixal3D + TRELLIS.2`. Any 3D generator or sculpting too
 
 | Alternative Generator | Integration Path | Notes |
 |---|---|---|
-| **[Hunyuan3D-2 / 2.1](https://github.com/Tencent-Hunyuan/Hunyuan3D-2)** | Export multi-view shape + Hunyuan3D-Paint textured `.glb` into `outputs/stage3/raw/` | Strong stylized character/creature & PBR paint quality; verify upstream Tencent license before commercial use |
+| **[Hunyuan3D-2](https://github.com/Tencent-Hunyuan/Hunyuan3D-2) / [2.1](https://github.com/Tencent-Hunyuan/Hunyuan3D-2.1)** | Export multi-view shape + Hunyuan3D-Paint textured `.glb` into `outputs/stage3/raw/` | Strong stylized character/creature & PBR paint quality; verify upstream Tencent license before commercial use |
 | **[TripoSG](https://github.com/VAST-AI-Research/TripoSG) / Tripo3D / Meshy / Rodin** | Export high-poly textured `.glb` into `outputs/stage3/raw/` | Works immediately with `audit_raw_glbs.py` and Stages 4–5 |
 | **Manual DCC Sculpts (Blender / ZBrush)** | Export high-poly textured `.glb` into `outputs/stage3/raw/` | Skip Stage 3 AI generation entirely and reuse Stages 4–5 (bake, dual-layer Pure-LBS rig, Gate-3A/3B) |
 
@@ -84,21 +84,22 @@ uv run --no-sync python scripts/colab/run_multiview_3d.py \
 On a persistent **local CUDA workstation**, pass `--model-cache-dir /path/to/local_ssd_models` to zero-copy symlink from local SSD.
 
 ### Option B — Optional Google Drive Mirror & Infra Cache (`gdrive:byorig/`)
-If you want an **offline/outage fallback mirror**, want to host **private/custom weights** (e.g., fine-tuned checkpoints or alternative 3D generators), or want to cache the headless Blender 5.2 LTS tarball (`00_infra/blender/`) cleanly separated from per-game project assets (`gdrive:projects/<project>/`), run the cacher once on a **0-CU free Colab CPU runtime**:
+If you want an **offline/outage fallback mirror** or want to host **private/custom weights** cleanly separated from per-game project assets (`gdrive:projects/<project>/`), install `rclone`, provide your `rclone.conf` (`--rclone-conf`, default `/content/.rclone.conf`), and run the model cacher once on a **0 Compute Units (0-CU) free Colab CPU runtime**:
 
 ```bash
 uv run --no-sync python scripts/colab/cache_models_to_drive.py \
   --drive-remote gdrive:byorig \
+  --rclone-conf /content/.rclone.conf \
   --precision both   # bf16 (G4) | int8 (L4) | both
 ```
 
-This populates the shared read-only Drive mirror:
+This populates `01_models/` inside the shared read-only Drive root (to additionally cache headless Blender 5.2 LTS for Colab, upload `blender-5.2.1-linux-x64.tar.xz` separately to `gdrive:byorig/00_infra/blender/` via `rclone copyto`):
 ```text
 <MyDrive>/byorig/
-├── 00_infra/
+├── 00_infra/                                   # optional: upload Blender tarball manually via rclone
 │   └── blender/
 │       └── blender-5.2.1-linux-x64.tar.xz
-└── 01_models/
+└── 01_models/                                  # populated by cache_models_to_drive.py
     ├── byorig_models_manifest.json
     ├── background_removal/birefnet.safetensors
     ├── clip_vision/dino_v3_L_naf_fp32.safetensors
@@ -110,4 +111,4 @@ This populates the shared read-only Drive mirror:
         └── trellis_2_texture_vae_bf16.safetensors
 ```
 
-Pass `--rclone-remote gdrive:byorig` to `run_multiview_3d.py` to enable **automatic NVMe fallback** whenever HuggingFace is unreachable (or add `--prefer-rclone` to pull from Drive onto local NVMe first).
+Pass `--rclone-remote gdrive:byorig --rclone-conf /content/.rclone.conf` to `run_multiview_3d.py` to enable **automatic NVMe fallback** whenever HuggingFace is unreachable (or add `--prefer-rclone` to pull from Drive onto local NVMe first).

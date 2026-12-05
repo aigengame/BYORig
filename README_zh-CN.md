@@ -58,14 +58,14 @@
   <img src="assets/byorig-pipeline.svg" alt="BYORig 模块化五阶段管线架构：ImageGen 多视图、视图切分、多视角 3D、重拓扑烘焙、双层绑定与 Gate-3 契约" width="100%" />
 </p>
 
-每个阶段间仅通过显式文件契约（`.png` / `.json` / `.glb` / `.blend`）解耦，并可作为独立的 **Standalone Modular CLI**（`uv run --no-sync python ...` 或无头 **Blender 5.2 LTS+**）按需调用：
+每个阶段间仅通过显式文件契约（`.png` / `.json` / `.glb` / `.blend`）解耦，由**独立模块化 CLI**（`uv run --no-sync python ...` 或无头 **Blender 5.2 LTS+**）与可复用 Blender Python 核心库（`retopo_bake_core.py`、`rig_contract.py`）组合构成。其中 Gate-1 / Gate-2 提供定量诊断指标与多视角视觉 QC，Gate-3A / Gate-3B 与 `audit_topology.py` 执行 fail-closed 硬性门禁断言：
 
 1. **Stage 1 — 多视图转面图 / 拆解图生成（[`docs/IMAGEGEN_GUIDE.md`](docs/IMAGEGEN_GUIDE.md)）**：
    - 使用任意 ImageGen 工具生成**去光照正交四视图转面图**（针对人形与四足生物）或**分件正交拆解图**（针对服装、武器与道具）：强制无阴影平坦漫反射棚拍光、纯中性灰背景、严格对称与跨视角等比、人形采用 35°–45° A-Pose（确保腋下留白）且素体与宽松服装分件生成。
 2. **Stage 2 — 多视图切分与 Gate-1 审计（[`scripts/local/prepare_views.py`](scripts/local/prepare_views.py)）**：
    - 纯 Python（`Pillow + NumPy`，无需启动 Blender）。自动切分 2/3/4 视图设定图为严格等比的 `1024×1024` 正交视图；支持角色/生物底部对齐（`bottom`）与道具居中对齐（`center`）；仅当 `--asset-type humanoid` 时执行腋下 3 段空隙与 A-Pose 臂展角检测。
 3. **Stage 3 — Manifest 驱动的多视角 3D 与 PBR 纹理生成 + Gate-2 审计（[`scripts/colab/run_multiview_3d.py`](scripts/colab/run_multiview_3d.py)、[`scripts/local/audit_raw_glbs.py`](scripts/local/audit_raw_glbs.py)）**：
-   - **默认模型栈**：基于声明式 JSON 清单（[`configs/manifests/`](configs/manifests/)）调用 ComfyUI 原生 **Pixal3D Multi-View + TRELLIS.2 + BiRefNet** 工作流（[`workflows/3d_pixal3d_multi_views_official.json`](workflows/3d_pixal3d_multi_views_official.json)），一步同时合成高模 3D 几何与内嵌 `2048×2048` 全套 PBR 贴图（`Base Color`、`Metallic`、`Roughness`、`Normal`、`AO`）。按显存自动选择 **BF16**（`>= 36 GB`，G4）或 **INT8 ConvRot**（`24 GB`，L4），节点缺失严格 fail-closed。
+   - **默认模型栈**：基于声明式 JSON 清单（[`configs/manifests/`](configs/manifests/)）调用 ComfyUI 原生 **Pixal3D Multi-View + TRELLIS.2 + BiRefNet**；`run_multiview_3d.py` 提交等效无头 API Prompt（交互式 ComfyUI GUI 参考模板见 [`workflows/3d_pixal3d_multi_views_official.json`](workflows/3d_pixal3d_multi_views_official.json)），一步同时合成高模 3D 几何与内嵌 `2048×2048` 全套 PBR 贴图（`Base Color`、`Metallic`、`Roughness`、`Normal`、`AO`）。按显存自动选择 **BF16**（`>= 36 GB`，G4）或 **INT8 ConvRot**（`24 GB`，L4），节点缺失严格 fail-closed。
    - **模型可自由替换**：Stage 3 仅通过 `raw/<part>.glb` 文件契约与下游解耦——用户可按需替换为 **Hunyuan3D-2/2.1**、**TripoSG / Tripo3D**、**Meshy / Rodin** 或手工雕刻高模，无缝接入 Stage 4–5（详见 [`docs/MODEL_DOWNLOADS.md`](docs/MODEL_DOWNLOADS.md)）。本地 Blender 5.2 Gate-2 审计自动按 Z 轴高度（人形）或最大维度（非人形道具/生物）归一化并渲染多视图 QC。
 4. **Stage 4 — 重拓扑、着装 Shrinkwrap、水密审计、PBR ORM 聚合与可选精细部位拼接（[`scripts/local/retopo_bake_core.py`](scripts/local/retopo_bake_core.py)、[`scripts/local/fit_garment.py`](scripts/local/fit_garment.py)、[`scripts/local/audit_topology.py`](scripts/local/audit_topology.py)、[`scripts/local/pack_pbr_orm.py`](scripts/local/pack_pbr_orm.py)、[`scripts/local/splice_parts.py`](scripts/local/splice_parts.py)）**：
    - **重拓扑与 Cycles `EMIT` PBR 重烘焙（`retopo_bake_core.py`）**：资产无关的 Blender 5.2 函数库，提供原始 GLB 归一化、无扭转管状四边面生成（`build_tube_rings_bmesh`，适用于四肢、尾巴、长棍及柱状道具）、开放边界平滑、双遍 Shrinkwrap，以及**无阴影 Cycles `EMIT` Albedo + Normal + Roughness + AO + 可选 Metallic 烘焙**，并默认自动聚合 glTF 2.0 **ORM** 贴图（`R=AO, G=Roughness, B=Metallic`）。
@@ -75,8 +75,8 @@
    - **可选精细部位拼接工具（`splice_parts.py`）**：沉淀了跨人形/四足实战验证的两类接缝策略，用于将独立生成的精细头部、手部、爪部或护甲拼合到素体：**策略 A · 自然接缝隐蔽**（`tuck_cylindrical_stub` 将腕/踝/颈端自然收入护腕/衣领内部、`tuck_interior_core` 将未裁剪素体核收入精细头颅/护甲腔体，零锯齿破洞）、**策略 B · 物理边界焊接**（`weld_boundary_parts` 用于裸露皮肤无缝水密焊接），以及配套的 **KDTree Pure-LBS 接缝权重同步**（`sync_seam_weights_kdtree`），确保动画变形时接缝 100% 同步零穿模。
 5. **Stage 5 — 双层骨架绑定、统一契约与双重 Gate-3 门禁（[`scripts/local/rig_contract.py`](scripts/local/rig_contract.py)、[`scripts/local/rig_biped_core.py`](scripts/local/rig_biped_core.py)、[`scripts/local/verify_glbs.py`](scripts/local/verify_glbs.py)）**：
    - 强制纯 `DEF-*` 变形骨树（零 `CTRL/MCH` 污染）、与控制/机制层解耦；强制 **Pure-LBS** 蒙皮（`Preserve Volume = False`、单顶点 `<= 4` 骨骼权重，1:1 匹配 Godot / Unity / Unreal）；内置 **4 大 Pure-LBS 防塌陷工程机制**；支持绑骨模型与静态道具解耦导出并**自动吐出 100% 兼容 BYOMocap 的 `rig_profile.json`**；并执行**双重 Gate-3 自动化门禁**：
-     - **Gate-3A（`ROM_Test` 120 帧形变门禁 · 人形通用）**：自动生成并审计 120 帧极限关节测试（`150°` 举臂 → T-Pose → 水平抱胸 → `135°` 屈肘 → `±90°` 前臂扭转），硬性校验 `Preserve Volume = False`、`<= 4` 权重、左右锁骨对称误差 `< 0.25°`、肘部轴向扭转 `0.0°`、前臂精确 `45% / 85%` 扭转分配及肩肘辅助骨推顶生效。
-     - **Gate-3B（`verify_glbs.py` 二进制 glTF 2.0 门禁 · 全资产通用）**：零外部依赖的二进制 `.glb` 校验器，硬检纯 `DEF-*` 骨骼树、挂点父子关系（`DEF-weapon_root -> DEF-spine.001`）、动画轨道与独立道具包围盒尺寸。
+     - **Gate-3A（关节活动范围 `ROM_Test` 120 帧形变门禁 · 人形通用）**：自动生成并审计 120 帧极限关节测试（`150°` 举臂 → T-Pose → 水平抱胸 → `135°` 屈肘 → `±90°` 前臂扭转），硬性校验 `Preserve Volume = False`、`<= 4` 变形骨权重、左右锁骨对称误差 `< 0.25°`、左右肘部约束后轴向扭转 `0.0°`、上臂反向扭转隔离、左右前臂精确 `45% / 85%` 扭转分配及左右肩肘辅助骨推顶生效。
+     - **Gate-3B（`verify_glbs.py` 二进制 glTF 2.0 门禁 · 全资产通用）**：零外部依赖的二进制 `.glb` 校验器，硬检纯 `DEF-*` 骨骼树、挂点父子关系（`DEF-weapon_root -> DEF-spine.001`）、动画轨道、带内置动画生物包（`--allow-animations`）与独立道具包围盒尺寸范围（`--min-max-extent` / `--max-max-extent`）。
 
 ---
 
@@ -111,13 +111,13 @@
 |---|---|---:|---|
 | **人形武者 · Gate-1** | 四视图头顶 / 脚底高度离散度 | **`0.29%` / `0.14%`** | `< 1.0%` 跨视角严格等比锁尺 |
 | **人形武者 · Gate-1** | 正面 A-Pose 双臂外展角（左 / 右） | **`32.6°` / `32.4°`**（`14/19` 清晰 3 段切片） | 左右高度对称，彻底杜绝腋下粘连 |
-| **人形武者 · Gate-2** | 原始 3D 身体网格（`Pixal3D + TRELLIS.2`） | **`119,994` 三角面 · `0.00%` 左右对称误差** | `z = 1.12 m` 处实测 3D 腋下间隙 `10.78 / 10.64 cm` |
+| **人形武者 · Gate-2** | 原始 3D 身体网格（`Pixal3D + TRELLIS.2`） | **`119,994` 三角面 · `1.04 × 0.33 × 1.80 m`** | `z = 1.12 m` 处实测 3D 腋下间隙 `10.78 / 10.64 cm` |
 | **人形武者 · Gate-2** | 模块化服装高模（短打 / 腰带 / 护腕） | **`80.0K / 40.0K / 40.0K` 三角面** | 独立高模烘焙源，无相互穿模污染 |
 | **人形武者 · Gate-3A（ROM）** | `150°` 举臂对称性与肩部辅助推顶（`f029`） | **`37.38° / 37.38°` 锁骨 · `0.00 cm` 高度差 · `+1.05 cm` 推顶** | 左右 `0.00°` 绝对对称，Pure-LBS 下零肩坑 |
 | **人形武者 · Gate-3A（ROM）** | `135°` 屈肘与 `±90°` 前臂扭转（`f090/f105/f120`） | **`0.00°` 肘扭转 · `+1.38 cm` 肘推顶 · `±40.5° / ±76.5°`** | 精确 `45% / 85%` `SWING_TWIST_Y` 分配，`Preserve Volume = False`，`<= 4` 权重 |
 | **人形武者 · Gate-3B（glTF）** | 导出 `character_model.glb` 契约校验 | **`64` 纯 `DEF-*` 骨 · `10` 网格 · `0` 动画** | `DEF-weapon_root -> DEF-spine.001`，Godot Pure-LBS 1:1 |
-| **长棍（道具）· Gate-3B** | 导出 `weapon_staff.glb` 契约校验 | **`1,008` 三角面 · `2.144 × 0.050 m`** | 标准化 Ø `3.8 cm` 握持区，独立 `BoneAttachment3D` 武器 |
-| **四足猛虎 · Gate-3B** | 导出 `quadruped_model.glb` 契约校验 | **`52` 骨骼 · `3` 网格 · `7` 动画** | 完整四足脊柱、四肢、独立下颌与多节尾骨 |
+| **长棍（道具）· Gate-3B** | 导出 `weapon_staff.glb` 契约校验 | **`2.144 × 0.050 m`（Blender 统计 `1,008` 面）** | 标准化 Ø `3.8 cm` 握持区，独立 `BoneAttachment3D` 武器 |
+| **四足猛虎 · Gate-3B** | 导出 `quadruped_model.glb`（`--allow-animations`） | **`52` 骨骼 · `3` 网格 · `7` 动画** | 完整四足脊柱、四肢、独立下颌与多节尾骨 |
 
 ---
 
@@ -127,20 +127,22 @@
 
 ### 0. 安装环境（`uv` + Blender 5.2 LTS）
 
-若尚未安装 [`uv`](https://docs.astral.sh/uv/)，先安装 `uv`，再克隆并同步环境（本地与 Colab 命令一致，Colab 仅额外挂载 Google Drive）：
+若尚未安装 [`uv`](https://docs.astral.sh/uv/)，先安装 `uv`，再克隆并同步环境（本地与 Colab 命令一致，Colab 默认无需挂载 Google Drive）：
 
 ```bash
 git clone https://github.com/aigengame/BYORig.git
 cd BYORig
 
-# 核心 CPU 环境（Stage 2 视图切分 + Stage 5 Gate-3 二进制校验）
+# 核心 CPU 环境（Stage 2 视图切分 + Stage 5 Gate-3B 二进制校验）
 uv sync
 
 # 若需执行 Stage 3（ComfyUI 多视角 3D 生成与 Drive 模型缓存），追加 GPU 依赖
 uv sync --extra gpu
 
-# 可选：运行单元测试与代码检查
+# 可选：运行代码检查、仓库卫生门禁与单元测试
 uv sync --extra dev
+uv run --no-sync ruff check .
+uv run --no-sync python scripts/ci/check_repo_hygiene.py
 uv run --no-sync pytest -v
 ```
 
@@ -157,11 +159,11 @@ uv run --no-sync pytest -v
 
 ### 2. Stage 2 — 多视图切分与 Gate-1 审计
 ```bash
-# 人形角色四视图（自动开启腋下间隙与 A-Pose 臂展检测）
+# 人形角色四视图（输出 body_apose_*.png，直接匹配 biped_character.example.json）
 uv run --no-sync python scripts/local/prepare_views.py \
-  --sheet path/to/character_4view.png \
+  --sheet showcase/humanoid/warrior_4view_input.png \
   --out-dir outputs/views \
-  --prefix hero_body \
+  --prefix body_apose \
   --views front,left,back,right \
   --asset-type humanoid
 
@@ -178,25 +180,28 @@ uv run --no-sync python scripts/local/prepare_views.py \
 ```bash
 # 默认最快路径（Colab GPU 推荐）：运行时直接经 HuggingFace Xet 高速下载至本地 NVMe，无需预先挂载 Drive
 uv run --no-sync python scripts/colab/run_multiview_3d.py \
-  --manifest configs/manifests/prop_or_creature.example.json \
+  --manifest configs/manifests/biped_character.example.json \
+  --job-filter raw_hero_body_apose \
   --input-dir outputs/views \
   --out-dir outputs/stage3 \
   --comfy-dir /path/to/ComfyUI \
-  --comfy-python /path/to/comfyui-venv/bin/python \
-  --rclone-remote gdrive:byorig   # 可选：当 HF 不可达时自动经 rclone 回退拉取到本地 NVMe
+  --comfy-python /path/to/comfyui-venv/bin/python
 
 # （可选）一次性将权重镜像备份到 Google Drive（gdrive:byorig/01_models/），供离线/灾备或存放私有权重
 uv run --no-sync python scripts/colab/cache_models_to_drive.py \
-  --drive-remote gdrive:byorig --precision both
+  --drive-remote gdrive:byorig --rclone-conf /content/.rclone.conf --precision both
 
 # 本地 Blender 5.2 执行 Gate-2 几何指标与多视图 EEVEE 渲染审计
 blender -b --python scripts/local/audit_raw_glbs.py -- \
-  --manifest configs/manifests/prop_or_creature.example.json \
+  --manifest configs/manifests/biped_character.example.json \
+  --job-filter raw_hero_body_apose \
   --raw-dir outputs/stage3/raw \
   --out-dir outputs/stage3/qc
 ```
 
-### 4. Stage 4 & 5 — 重拓扑/ORM 聚合、可选精细部位拼接、双层绑骨与 Gate-3A/3B 门禁
+### 4. Stage 4 & 5 — 重拓扑/贴合/拓扑/ORM/拼接、双层绑骨与 Gate-3A/3B 门禁
+> 说明：重拓扑与 Cycles 烘焙（`scripts/local/retopo_bake_core.py`）以及蒙皮归一化/glTF 导出（`scripts/local/rig_contract.py`）作为可复用 Blender Python 核心库，由具体项目的资产组装脚本调用，将 `outputs/stage3/raw/*.glb` 组装为 `outputs/assembled.blend` 并导出 `outputs/character_model.glb` / `outputs/weapon_staff.glb`。以下为可直接独立执行的 Stage 4–5 CLI：
+
 ```bash
 # Stage 4A（独立 PBR ORM 通道聚合 — 纯 Python，glTF 2.0 标准 R=AO / G=Roughness / B=Metallic）
 uv run --no-sync python scripts/local/pack_pbr_orm.py \
@@ -215,14 +220,15 @@ blender -b --python scripts/local/fit_garment.py -- \
 blender -b --python scripts/local/audit_topology.py -- \
   --in outputs/weapon_staff.glb --expect-watertight
 
-# Stage 4D（可选精细部位拼接 — 支持腔体隐蔽 tuck-core / 物理焊接 weld / KDTree 权重同步 sync-weights）
+# Stage 4D（可选精细部位拼接 — 支持 tuck-core / tuck-stub / weld / sync-weights）
 blender -b --python scripts/local/splice_parts.py -- \
   --blend-in outputs/assembled.blend --blend-out outputs/spliced.blend \
   --mode tuck-core --base Character_Body --detail Character_Head --cavity-center 0,0,1.65
 
-# Stage 5 — 由地标 JSON 生成 64 骨纯 DEF-* + CTRL/MCH 双层人形骨架，自动执行 120 帧 Gate-3A ROM 门禁，
-# 并自动输出 BYOMocap rig_profile.json
+# Stage 5 — 在组装好的 .blend 上由地标 JSON 生成 64 骨纯 DEF-* + CTRL/MCH 双层人形骨架，
+# 自动执行 120 帧 Gate-3A ROM 门禁并输出 BYOMocap rig_profile.json
 blender -b --python scripts/local/rig_biped_core.py -- \
+  --blend-in outputs/assembled.blend \
   --landmarks configs/landmarks/biped_humanoid.example.json \
   --blend-out outputs/hero_rigged.blend \
   --profile-out outputs/hero_rig_profile.json \
@@ -239,12 +245,13 @@ blender -b --python scripts/local/rig_biped_core.py -- \
 uv run --no-sync python scripts/local/verify_glbs.py \
   --model outputs/character_model.glb \
   --prop outputs/weapon_staff.glb \
+  --min-max-extent 1.5 --max-max-extent 2.5 \
   --attach-bone DEF-weapon_root \
   --attach-parent DEF-spine.001
 ```
 
 ### 5. 无缝对接 `BYOMocap` 生产动作
-将 `BYORig` 产出的 `outputs/hero_rigged.blend` 与自动生成的 `outputs/hero_rig_profile.json` 直接送入 **[BYOMocap](https://github.com/aigengame/BYOMocap)** 的耦合 IK 重定向器：
+将角色网格绑定至 `outputs/hero_rigged.blend` 中的骨架并执行 `rig_contract.enforce_pure_lbs_modifiers()` 后，将 `outputs/hero_rigged.blend` 与自动生成的 `outputs/hero_rig_profile.json` 直接送入 **[BYOMocap](https://github.com/aigengame/BYOMocap)** 的耦合 IK 重定向器：
 
 ```bash
 blender -b --python /path/to/BYOMocap/scripts/local/retarget_coupled_ik.py -- \

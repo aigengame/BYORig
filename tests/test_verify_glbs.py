@@ -92,3 +92,69 @@ def test_verify_static_prop_checks_extents(tmp_path: Path) -> None:
     rep = vg.verify_static_prop(prop, expected_meshes=1, min_max_extent_m=2.0, max_max_extent_m=2.3)
     assert rep["status"] == "PASS"
     assert abs(rep["max_extent_m"] - 2.14) < 1e-3
+
+
+def test_verify_anims_glb_and_bundled_creature_model(tmp_path: Path) -> None:
+    anims = write_synthetic_glb(
+        tmp_path / "anims.glb",
+        {
+            "asset": {"version": "2.0"},
+            "nodes": [
+                {"name": "DEF-root", "children": [1]},
+                {"name": "DEF-spine.001", "children": [2]},
+                {"name": "DEF-weapon_root"},
+            ],
+            "meshes": [],
+            "accessors": [{"min": [0.0], "max": [1.5]}],
+            "animations": [
+                {
+                    "name": "Slash_Combo",
+                    "samplers": [{"input": 0}],
+                    "channels": [{"target": {"node": 2}}],
+                }
+            ],
+        },
+    )
+    rep = vg.verify_anims_glb(
+        anims,
+        expected_joints=3,
+        expected_anims=["Slash_Combo"],
+        attach_bone="DEF-weapon_root",
+        attach_parent="DEF-spine.001",
+        require_attach_track=True,
+    )
+    assert rep["status"] == "PASS"
+    assert rep["animations"][0]["duration_s"] == 1.5
+
+    # Rejects non-DEF animated node even if it isn't CTRL-/MCH-
+    bad_anims = write_synthetic_glb(
+        tmp_path / "bad_anims.glb",
+        {
+            "asset": {"version": "2.0"},
+            "nodes": [{"name": "DEF-root"}, {"name": "IK_hand"}],
+            "meshes": [],
+            "accessors": [{"min": [0.0], "max": [1.0]}],
+            "animations": [
+                {"name": "BadClip", "samplers": [{"input": 0}], "channels": [{"target": {"node": 1}}]}
+            ],
+        },
+    )
+    with pytest.raises(AssertionError, match="IK_hand"):
+        vg.verify_anims_glb(bad_anims)
+
+    # Bundled-animation creature GLB passes with allow_animations=True and fails with default False
+    tiger = write_synthetic_glb(
+        tmp_path / "tiger_bundled.glb",
+        {
+            "asset": {"version": "2.0"},
+            "nodes": [{"name": "DEF-root"}],
+            "skins": [{"joints": [0]}],
+            "meshes": [{"name": "Tiger_Body"}],
+            "animations": [{"name": "Pounce", "samplers": [], "channels": []}],
+        },
+    )
+    with pytest.raises(AssertionError, match="0 animations"):
+        vg.verify_rigged_model(tiger)
+    rep_t = vg.verify_rigged_model(tiger, allow_animations=True)
+    assert rep_t["status"] == "PASS"
+    assert rep_t["animations"] == 1

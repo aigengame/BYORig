@@ -29,7 +29,7 @@ def pack_orm_arrays(
     ao: np.ndarray | None = None,
     roughness: np.ndarray | None = None,
     metallic: np.ndarray | None = None,
-    size: tuple[int, int] = (2048, 2048),
+    size: tuple[int, int] | None = None,
     default_ao: float = 1.0,
     default_roughness: float = 0.75,
     default_metallic: float = 0.0,
@@ -37,7 +37,11 @@ def pack_orm_arrays(
     roughness_range: tuple[float, float] | None = None,
 ) -> np.ndarray:
     """Pack `(ao, roughness, metallic)` float32 [0..1] arrays into an RGB uint8 ORM image array."""
-    w, h = size
+    if size is None:
+        ref = next((a for a in (ao, roughness, metallic) if a is not None), None)
+        w, h = (int(ref.shape[1]), int(ref.shape[0])) if ref is not None else (2048, 2048)
+    else:
+        w, h = size
     r = np.full((h, w), default_ao, dtype=np.float32) if ao is None else ao.astype(np.float32)
     g = np.full((h, w), default_roughness, dtype=np.float32) if roughness is None else roughness.astype(np.float32)
     b = np.full((h, w), default_metallic, dtype=np.float32) if metallic is None else metallic.astype(np.float32)
@@ -68,18 +72,22 @@ def pack_orm_files(
     target_size: tuple[int, int] | None = (size, size) if size else None
     ao_arr = rough_arr = metal_arr = None
 
+    for label, candidate in (("ao", ao_path), ("roughness", roughness_path), ("metallic", metallic_path)):
+        if candidate is not None and not candidate.exists():
+            raise FileNotFoundError(f"Missing {label} input map: {candidate}")
+
     for candidate in (roughness_path, ao_path, metallic_path):
-        if target_size is None and candidate is not None and candidate.exists():
+        if target_size is None and candidate is not None:
             target_size = Image.open(candidate).size
             break
     if target_size is None:
         target_size = (1024, 1024)
 
-    if ao_path is not None and ao_path.exists():
+    if ao_path is not None:
         ao_arr, target_size = _load_gray(ao_path, target_size)
-    if roughness_path is not None and roughness_path.exists():
+    if roughness_path is not None:
         rough_arr, target_size = _load_gray(roughness_path, target_size)
-    if metallic_path is not None and metallic_path.exists():
+    if metallic_path is not None:
         metal_arr, target_size = _load_gray(metallic_path, target_size)
 
     orm_u8 = pack_orm_arrays(

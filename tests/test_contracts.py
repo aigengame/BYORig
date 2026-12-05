@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
+import pytest
 from PIL import Image
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -42,7 +43,7 @@ def test_rig_profile_contract_matches_byomocap_schema() -> None:
     assert len(prof["smpl_to_ctrl"]) == 20
     assert prof["weapon_spec"]["ctrl_weapon_bone"] == "CTRL-weapon"
 
-    # Non-humanoid archetype omits SMPL mapping cleanly
+    # Non-humanoid archetype omits SMPL mapping and bogus weapon bones cleanly
     q_prof = rc.build_byomocap_rig_profile(
         name="tiger_quadruped",
         armature_name="Tiger_Rig",
@@ -50,13 +51,15 @@ def test_rig_profile_contract_matches_byomocap_schema() -> None:
     )
     assert "smpl_to_ctrl" not in q_prof
     assert q_prof["archetype"] == "quadruped"
+    assert q_prof["weapon_spec"] == {"enabled": False}
 
 
 def test_prepare_views_splits_prop_and_humanoid_sheets(tmp_path: Path) -> None:
-    # Synthetic 3-view prop turnaround on neutral grey background
-    img = np.full((300, 960, 3), 200, dtype=np.uint8)
+    # Synthetic 3-view prop turnaround on neutral grey background with dark border excluded by crop_roi
+    img = np.full((340, 960, 3), 200, dtype=np.uint8)
+    img[:20, :] = 10  # top header strip that crop_roi excludes
     for cx in (160, 480, 800):
-        img[60:240, cx - 60 : cx + 60] = (40, 80, 140)
+        img[80:260, cx - 60 : cx + 60] = (40, 80, 140)
     sheet_p = tmp_path / "prop_sheet.png"
     Image.fromarray(img).save(sheet_p)
 
@@ -68,6 +71,7 @@ def test_prepare_views_splits_prop_and_humanoid_sheets(tmp_path: Path) -> None:
         asset_type="prop",
         size=256,
         min_width_px=40,
+        crop_roi=(0.10, 0.95, 0.0, 1.0),
     )
     assert metrics["anchor"] == "center"
     assert "armpit_3seg_slices" not in metrics
@@ -77,8 +81,21 @@ def test_prepare_views_splits_prop_and_humanoid_sheets(tmp_path: Path) -> None:
         assert p.exists()
         assert Image.open(p).size == (256, 256)
 
+    # Humanoid turnaround with A-Pose arms (exercises measure_humanoid_front_apose)
+    h_metrics = pv.split_turnaround_sheet(
+        sheet_path=REPO_ROOT / "showcase/humanoid/warrior_4view_input.png",
+        out_dir=tmp_path / "humanoid_views",
+        view_names=["body_front.png", "body_left.png", "body_back.png", "body_right.png"],
+        asset_type="humanoid",
+        size=256,
+    )
+    assert h_metrics["anchor"] == "bottom"
+    assert h_metrics["armpit_3seg_slices"] >= 10
+    assert h_metrics["arm_abduction_deg_left"] is not None
+    assert h_metrics["arm_abduction_deg_right"] is not None
 
-def test_stage2_unet_selection_and_manifest_prompt() -> None:
+
+def test_stage3_unet_selection_and_manifest_prompt() -> None:
     assert rm3d.select_unet_name(48000) == "pixal3d_multiview_bf16.safetensors"
     assert rm3d.select_unet_name(24576) == "pixal3d_multiview_int8_convrot.safetensors"
     assert rm3d.select_unet_name(24576, "custom.safetensors") == "custom.safetensors"
@@ -95,6 +112,7 @@ def test_stage2_unet_selection_and_manifest_prompt() -> None:
     )
     assert prompt["324"]["class_type"] == "Pixal3DMultiViewConditioning"
     assert prompt["401"]["inputs"]["image"] == "tiger_front.png"
+    assert prompt["233"]["inputs"]["resolution"] == 2048
     assert prompt["372"]["inputs"]["filename_prefix"] == "byorig_3d/raw_quadruped_tiger"
 
 
@@ -120,3 +138,11 @@ def test_pack_pbr_orm_channels_and_clamping(tmp_path: Path) -> None:
     assert abs(int(arr[0, 0, 0]) - 204) <= 1  # R = AO
     assert abs(int(arr[0, 0, 1]) - 128) <= 1  # G = Roughness clamped to 0.50
     assert abs(int(arr[0, 0, 2]) - 128) <= 1  # B = Metallic
+
+    # Missing explicit input file must raise FileNotFoundError (fail closed)
+    with pytest.raises(FileNotFoundError):
+        orm.pack_orm_files(out_path=tmp_path / "fail.png", ao_path=tmp_path / "nonexistent.png")
+
+    # pack_orm_arrays infers shape from provided array when size is omitted
+    inferred = orm.pack_orm_arrays(ao=np.full((32, 48), 0.5, dtype=np.float32))
+    assert inferred.shape == (32, 48, 3)

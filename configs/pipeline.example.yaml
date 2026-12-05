@@ -1,5 +1,5 @@
-# BYORig (Build Your Own Rig) v0.1.0 — Pipeline Configuration Example
-# Shared infrastructure & AI model cache on Google Drive (strictly separated from per-game project caches).
+# BYORig (Build Your Own Rig) — Non-Executable Reference Pipeline Schema
+# Illustrates shared Drive mirror layout and rig contract invariants; CLI scripts accept explicit flags.
 
 drive:
   # Optional shared read-only Drive mirror & infra root (default Stage 3 fetches public weights directly via HF Xet onto local NVMe)

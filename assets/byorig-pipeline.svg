@@ -66,8 +66,8 @@
     <rect width="186" height="126" rx="10" fill="url(#cardGrad5)" stroke="#38BDF8" stroke-opacity="0.7" stroke-width="1.3"/>
     <rect x="10" y="10" width="104" height="18" rx="9" fill="#082F49" stroke="#38BDF8" stroke-opacity="0.6"/>
     <text x="62" y="22.3" text-anchor="middle" fill="#BAE6FD" font-family="sans-serif" font-size="8.3" font-weight="700">STAGE 4 · BLENDER</text>
-    <text x="11" y="46" fill="#F8FAFC" font-family="sans-serif" font-size="12" font-weight="700">Retopo, ORM &amp; Splice</text>
-    <text x="11" y="63" fill="#CBD5E1" font-family="monospace" font-size="9">retopo + orm + splice</text>
+    <text x="11" y="46" fill="#F8FAFC" font-family="sans-serif" font-size="12" font-weight="700">Retopo, Fit &amp; Splice</text>
+    <text x="11" y="63" fill="#CBD5E1" font-family="monospace" font-size="8.6">retopo+orm+fit+topo+splice</text>
     <text x="11" y="81" fill="#94A3B8" font-family="sans-serif" font-size="9.2">• Quad cage &amp; EMIT PBR</text>
     <text x="11" y="96" fill="#94A3B8" font-family="sans-serif" font-size="9.2">• glTF ORM channel pack</text>
     <text x="11" y="111" fill="#94A3B8" font-family="sans-serif" font-size="9.2">• Optional part splice/weld</text>
@@ -89,7 +89,7 @@
   <!-- Bottom Contract Bar -->
   <g transform="translate(20, 192)">
     <rect width="1020" height="46" rx="9" fill="#0B1220" stroke="#334155" stroke-width="1.1"/>
-    <text x="16" y="19" fill="#34D399" font-family="sans-serif" font-size="10.5" font-weight="700">DELIVERABLES &amp; UPSTREAM HANDOFF CONTRACT</text>
-    <text x="16" y="36" fill="#CBD5E1" font-family="monospace" font-size="9.6">character_rigged_rom.blend  +  rig_profile.json (→ BYOMocap)  +  character_model.glb  +  weapon / prop .glb (→ Godot 4 / Unity / Unreal)</text>
+    <text x="16" y="19" fill="#34D399" font-family="sans-serif" font-size="10.5" font-weight="700">DELIVERABLES &amp; DOWNSTREAM HANDOFF CONTRACT</text>
+    <text x="16" y="36" fill="#CBD5E1" font-family="monospace" font-size="9.6">hero_rigged.blend  +  rig_profile.json (→ BYOMocap)  +  character_model.glb  +  weapon / prop .glb (→ Godot 4 / Unity / Unreal)</text>
   </g>
 </svg>

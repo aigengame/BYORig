@@ -47,7 +47,9 @@ def add_edit_bone(ebones, name: str, head: Vector, tail: Vector, parent_name: st
         eb.tail = eb.head + Vector((0.0, 0.0, 0.05))
     eb.roll = roll
     eb.use_deform = use_deform
-    if parent_name and parent_name in ebones:
+    if parent_name:
+        if parent_name not in ebones:
+            raise ValueError(f"Parent bone {parent_name!r} not found when creating {name!r}")
         eb.parent = ebones[parent_name]
         eb.use_connect = connected
     return eb
@@ -200,7 +202,8 @@ def build_dual_layer_biped_armature(spec: dict, finger_bones: dict | None = None
         E = mir_x(elbow_l, sgn)
         W = mir_x(wrist_l, sgn)
         H_T = W + (W - E).normalized() * 0.12
-        elbow_out = (E - S.lerp(W, 0.5)).normalized()
+        elbow_vec = E - S.lerp(W, 0.5)
+        elbow_out = elbow_vec.normalized() if elbow_vec.length > 1e-5 else Vector((0.0, 1.0, 0.0))
 
         b_cl = add_edit_bone(eb, f"DEF-clavicle.{side}", CL_H, S, "DEF-spine.003", True)
         align_bone_z_axis(b_cl, Vector((0.0, 0.0, 1.0)))
@@ -345,7 +348,9 @@ def build_dual_layer_biped_armature(spec: dict, finger_bones: dict | None = None
         c_ik.subtarget = f"CTRL-hand_IK.{side}"
         c_ik.pole_target = arm_obj
         c_ik.pole_subtarget = f"CTRL-elbow_pole.{side}"
-        c_ik.pole_angle = math.radians(90.0 if side == "L" else -90.0)
+        # Both DEF/CTRL upper_arm.+Z align with +elbow_out (posterior +Y toward CTRL-elbow_pole).
+        # In Blender's IK solver, pole_angle = +90 deg aligns local +Z with the pole target on BOTH L and R.
+        c_ik.pole_angle = math.radians(90.0)
         c_ik.chain_count = 2
         c_ik.influence = 0.0
 
@@ -591,6 +596,7 @@ def audit_rom_gate3a(
         "checks": {},
     }
 
+    def_names = {b.name for b in arm_obj.data.bones if b.use_deform}
     for o in bpy.data.objects:
         if o.type != "MESH" or o.hide_render:
             continue
@@ -603,9 +609,24 @@ def audit_rom_gate3a(
         for m in o.modifiers:
             if m.type == "ARMATURE" and m.use_deform_preserve_volume:
                 metrics["preserve_volume_all_off"] = False
-        mx = max((len(v.groups) for v in o.data.vertices), default=0)
+        deform_vg_idxs = {vg.index for vg in o.vertex_groups if vg.name in def_names}
+        mx = max(
+            (sum(1 for g in v.groups if g.group in deform_vg_idxs and g.weight > 1e-4) for v in o.data.vertices),
+            default=0,
+        )
         if mx > 4:
             metrics["max_influences_all_le_4"] = False
+
+    def _constrained_local_delta_euler(bone_name: str):
+        pbone = pb[bone_name]
+        dbone = arm_obj.data.bones[bone_name]
+        if pbone.parent is not None and dbone.parent is not None:
+            rest_local = dbone.parent.matrix_local.inverted() @ dbone.matrix_local
+            pose_local = pbone.parent.matrix.inverted() @ pbone.matrix
+        else:
+            rest_local = dbone.matrix_local
+            pose_local = pbone.matrix
+        return (rest_local.inverted() @ pose_local).to_euler("XYZ")
 
     milestones = [
         (10, "RAISE_f10"),
@@ -617,6 +638,9 @@ def audit_rom_gate3a(
         (120, "TWIST_-90"),
     ]
     failures: list[str] = []
+    if mesh_prefix and metrics["audited_meshes"] == 0:
+        failures.append(f"No rigged meshes matched mesh_prefix={mesh_prefix!r}")
+
     for fr, lbl in milestones:
         scene.frame_set(fr)
         bpy.context.view_layer.update()
@@ -626,11 +650,19 @@ def audit_rom_gate3a(
         R_cr = (mw @ pb["DEF-clavicle.R"].matrix).to_3x3()
         R_cr0 = (mw @ arm_obj.data.bones["DEF-clavicle.R"].matrix_local).to_3x3()
         cr_deg = math.degrees((R_cr0.transposed() @ R_cr).to_quaternion().angle)
-        elb_tw = math.degrees(pb["DEF-forearm.L"].matrix_basis.to_euler("XYZ").y)
-        ft1 = math.degrees(pb["DEF-forearm_twist.01.L"].rotation_euler.y)
-        ft2 = math.degrees(pb["DEF-forearm_twist.02.L"].rotation_euler.y)
-        sh_push = pb["DEF-shoulder_helper.L"].location.x * 100.0
-        eh_push = pb["DEF-elbow_helper.L"].location.y * 100.0
+
+        elb_tw_l = math.degrees(_constrained_local_delta_euler("DEF-forearm.L").y)
+        elb_tw_r = math.degrees(_constrained_local_delta_euler("DEF-forearm.R").y)
+        ut_tw_l = math.degrees(_constrained_local_delta_euler("DEF-upper_arm_twist.01.L").y)
+        ut_tw_r = math.degrees(_constrained_local_delta_euler("DEF-upper_arm_twist.01.R").y)
+        ft1_l = math.degrees(pb["DEF-forearm_twist.01.L"].rotation_euler.y)
+        ft2_l = math.degrees(pb["DEF-forearm_twist.02.L"].rotation_euler.y)
+        ft1_r = math.degrees(pb["DEF-forearm_twist.01.R"].rotation_euler.y)
+        ft2_r = math.degrees(pb["DEF-forearm_twist.02.R"].rotation_euler.y)
+        sh_push_l = pb["DEF-shoulder_helper.L"].location.x * 100.0
+        sh_push_r = -pb["DEF-shoulder_helper.R"].location.x * 100.0
+        eh_push_l = pb["DEF-elbow_helper.L"].location.y * 100.0
+        eh_push_r = pb["DEF-elbow_helper.R"].location.y * 100.0
         u_v = ((mw @ pb["DEF-upper_arm.L"].tail) - (mw @ pb["DEF-upper_arm.L"].head)).normalized()
         f_v = ((mw @ pb["DEF-forearm.L"].tail) - (mw @ pb["DEF-forearm.L"].head)).normalized()
         elb_deg = math.degrees(u_v.angle(f_v))
@@ -644,25 +676,33 @@ def audit_rom_gate3a(
                 failures.append(f"f{fr} clavicle L/R asymmetry: {cl_deg:.2f} vs {cr_deg:.2f} deg")
             if dz_cm >= 0.25:
                 failures.append(f"f{fr} hand height L/R asymmetry: dZ={dz_cm:.2f} cm")
-        if abs(elb_tw) >= 0.5:
-            failures.append(f"f{fr} non-zero elbow axial twist: {elb_tw:.2f} deg")
+        if abs(elb_tw_l) >= 0.5 or abs(elb_tw_r) >= 0.5:
+            failures.append(f"f{fr} non-zero constrained elbow axial twist: L={elb_tw_l:.2f}, R={elb_tw_r:.2f} deg")
 
         metrics["frames"][f"f{fr:03d}_{lbl}"] = {
             "clavicle_L_deg": round(cl_deg, 2),
             "clavicle_R_deg": round(cr_deg, 2),
             "hand_L_R_dZ_cm": round(dz_cm, 2),
-            "shoulder_helper_push_cm": round(sh_push, 2),
+            "shoulder_helper_push_cm": round(sh_push_l, 2),
+            "shoulder_helper_push_R_cm": round(sh_push_r, 2),
+            "upper_arm_twist_L_deg": round(ut_tw_l, 2),
+            "upper_arm_twist_R_deg": round(ut_tw_r, 2),
             "elbow_bend_deg": round(elb_deg, 2),
-            "elbow_axial_twist_deg": round(elb_tw, 2),
-            "elbow_helper_push_cm": round(eh_push, 2),
-            "forearm_twist_01_deg": round(ft1, 2),
-            "forearm_twist_02_deg": round(ft2, 2),
+            "elbow_axial_twist_deg": round(elb_tw_l, 2),
+            "elbow_axial_twist_R_deg": round(elb_tw_r, 2),
+            "elbow_helper_push_cm": round(eh_push_l, 2),
+            "elbow_helper_push_R_cm": round(eh_push_r, 2),
+            "forearm_twist_01_deg": round(ft1_l, 2),
+            "forearm_twist_02_deg": round(ft2_l, 2),
+            "forearm_twist_01_R_deg": round(ft1_r, 2),
+            "forearm_twist_02_R_deg": round(ft2_r, 2),
             "hand_to_hand_gap_cm": round(hand_gap_cm, 2),
         }
         print(
             f"  f{fr:03d} {lbl:13s}: clav L/R={cl_deg:5.1f}/{cr_deg:5.1f}deg (dZ={dz_cm:4.2f}cm) | "
-            f"sh_push={sh_push:4.2f}cm | elb={elb_deg:5.1f}deg (tw={elb_tw:+4.1f}, eh={eh_push:4.2f}cm) | "
-            f"tw.01={ft1:+6.1f} tw.02={ft2:+6.1f}",
+            f"sh_push L/R={sh_push_l:4.2f}/{sh_push_r:4.2f}cm | elb={elb_deg:5.1f}deg "
+            f"(tw L/R={elb_tw_l:+4.1f}/{elb_tw_r:+4.1f}, eh={eh_push_l:4.2f}/{eh_push_r:4.2f}cm) | "
+            f"tw.01={ft1_l:+6.1f} tw.02={ft2_l:+6.1f}",
             flush=True,
         )
 
@@ -670,14 +710,28 @@ def audit_rom_gate3a(
     f90 = metrics["frames"]["f090_ELBOW_135"]
     f105 = metrics["frames"]["f105_TWIST_+90"]
     f120 = metrics["frames"]["f120_TWIST_-90"]
-    if f29["clavicle_L_deg"] < 15.0 or f29["shoulder_helper_push_cm"] <= 0.1:
-        failures.append("Overhead mechanism inactive (clavicle auto-follow or shoulder helper push missing)")
-    if f90["elbow_helper_push_cm"] <= 0.5:
-        failures.append(f"Elbow helper push too small at f90: {f90['elbow_helper_push_cm']} cm")
+    if (
+        f29["clavicle_L_deg"] < 15.0
+        or f29["clavicle_R_deg"] < 15.0
+        or f29["shoulder_helper_push_cm"] <= 0.1
+        or f29["shoulder_helper_push_R_cm"] <= 0.1
+    ):
+        failures.append("Overhead mechanism inactive (clavicle auto-follow or shoulder helper push missing on L/R)")
+    if f90["elbow_helper_push_cm"] <= 0.5 or f90["elbow_helper_push_R_cm"] <= 0.5:
+        failures.append(f"Elbow helper push too small at f90: L={f90['elbow_helper_push_cm']} R={f90['elbow_helper_push_R_cm']} cm")
     if abs(f105["forearm_twist_01_deg"] - 40.5) > 1.0 or abs(f105["forearm_twist_02_deg"] - 76.5) > 1.0:
-        failures.append(f"f105 +90 twist split mismatch: {f105['forearm_twist_01_deg']}/{f105['forearm_twist_02_deg']}")
+        failures.append(f"f105 +90 twist split mismatch (L): {f105['forearm_twist_01_deg']}/{f105['forearm_twist_02_deg']}")
+    if abs(f105["forearm_twist_01_R_deg"] + 40.5) > 1.0 or abs(f105["forearm_twist_02_R_deg"] + 76.5) > 1.0:
+        failures.append(f"f105 mirrored twist split mismatch (R): {f105['forearm_twist_01_R_deg']}/{f105['forearm_twist_02_R_deg']}")
     if abs(f120["forearm_twist_01_deg"] + 40.5) > 1.0 or abs(f120["forearm_twist_02_deg"] + 76.5) > 1.0:
-        failures.append(f"f120 -90 twist split mismatch: {f120['forearm_twist_01_deg']}/{f120['forearm_twist_02_deg']}")
+        failures.append(f"f120 -90 twist split mismatch (L): {f120['forearm_twist_01_deg']}/{f120['forearm_twist_02_deg']}")
+    if abs(f120["forearm_twist_01_R_deg"] - 40.5) > 1.0 or abs(f120["forearm_twist_02_R_deg"] - 76.5) > 1.0:
+        failures.append(f"f120 mirrored twist split mismatch (R): {f120['forearm_twist_01_R_deg']}/{f120['forearm_twist_02_R_deg']}")
+    # Mechanism 2: Upper-arm twist isolation check — DEF-upper_arm_twist.01 tracks forearm via DAMPED_TRACK
+    if abs(f29["upper_arm_twist_L_deg"]) >= 15.0 or abs(f29["upper_arm_twist_R_deg"]) >= 15.0:
+        failures.append(
+            f"f29 upper-arm reverse-twist isolation drifted: L={f29['upper_arm_twist_L_deg']} R={f29['upper_arm_twist_R_deg']} deg"
+        )
     if not metrics["preserve_volume_all_off"]:
         failures.append("Preserve Volume must be OFF on all armature modifiers (Pure-LBS required)")
     if not metrics["max_influences_all_le_4"]:
@@ -739,7 +793,10 @@ def main() -> None:
 
     finger_bones = None
     if args.finger_donor_blend:
-        dw = Vector([float(x) for x in args.donor_wrist_l.split(",")])
+        coords = [float(x) for x in args.donor_wrist_l.split(",")]
+        if len(coords) != 3:
+            raise ValueError(f"--donor-wrist-l requires 3 comma-separated floats, got {args.donor_wrist_l!r}")
+        dw = Vector(coords)
         finger_bones = read_finger_bones_from_arp_donor(args.finger_donor_blend, Vector(spec["landmarks"]["wrist_l"]), dw)
 
     arm_obj = build_dual_layer_biped_armature(spec, finger_bones=finger_bones)

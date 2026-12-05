@@ -132,6 +132,7 @@ def check_png_chunks() -> list[str]:
             continue
         pos = 8
         found_bad: set[str] = set()
+        saw_iend = False
         truncated = False
         while pos < len(data):
             if pos + 12 > len(data):
@@ -142,11 +143,13 @@ def check_png_chunks() -> list[str]:
                 truncated = True
                 break
             ctype = data[pos + 4 : pos + 8].decode("ascii", errors="replace")
+            if ctype == "IEND":
+                saw_iend = True
             if ctype in FORBIDDEN_PNG_CHUNKS:
                 found_bad.add(ctype)
             pos += 12 + length
-        if truncated:
-            errors.append(f"truncated/corrupt PNG chunk in {png.relative_to(REPO_ROOT)}")
+        if truncated or not saw_iend:
+            errors.append(f"truncated/corrupt PNG chunk (missing IEND) in {png.relative_to(REPO_ROOT)}")
         if found_bad:
             errors.append(f"forbidden PNG metadata chunks {sorted(found_bad)} in {png.relative_to(REPO_ROOT)}")
     print(f"[hygiene] Showcase PNG chunks: {len(png_files)} PNGs checked")
@@ -160,7 +163,7 @@ def check_sanitization() -> list[str]:
     extra_regex = os.environ.get("BYORIG_EXTRA_DENYLIST_REGEX", "").strip()
     if extra_regex:
         patterns.append((extra_regex, "custom denylist pattern"))
-    text_globs = ("*.py", "*.md", "*.json", "*.yaml", "*.yml", "*.toml")
+    text_globs = ("*.py", "*.md", "*.json", "*.yaml", "*.yml", "*.toml", "*.svg")
     scanned = 0
     for glob in text_globs:
         for p in iter_repo_files(glob):

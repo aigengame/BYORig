@@ -77,7 +77,7 @@ def import_and_normalize(glb_path: str, target_size: float = 1.80, normalize_by:
     root = bpy.data.objects.new("NormRoot", None)
     bpy.context.collection.objects.link(root)
     for o in list(bpy.context.scene.objects):
-        if o != root and o.parent is None and o.type in ("MESH", "EMPTY"):
+        if o != root and o.parent is None and o.type in ("MESH", "EMPTY", "ARMATURE"):
             o.parent = root
     root.scale = (scale, scale, scale)
     root.location = (-cx * scale, -cy * scale, -z0 * scale)
@@ -122,7 +122,10 @@ def audit_single_asset(
     render: bool = True,
 ) -> dict:
     clear_scene()
-    norm_mode = "max" if asset_type in ("prop", "creature") else "z"
+    if not glb_path.exists():
+        raise FileNotFoundError(f"Missing raw GLB: {glb_path}")
+    is_humanoid = asset_type in ("humanoid_body", "humanoid")
+    norm_mode = "max" if asset_type in ("prop", "creature", "quadruped") else "z"
     arr, tris = import_and_normalize(str(glb_path), target_size=target_h, normalize_by=norm_mode)
     bmin, bmax = arr.min(axis=0), arr.max(axis=0)
     ext = bmax - bmin
@@ -133,10 +136,12 @@ def audit_single_asset(
         "extents_m": [round(float(x), 3) for x in ext],
     }
 
-    if asset_type == "humanoid_body":
+    if is_humanoid:
         lr_ax = 0 if ext[0] >= ext[1] else 1
-        l_ext = float(bmax[lr_ax])
-        r_ext = float(-bmin[lr_ax])
+        torso = arr[(arr[:, 2] >= target_h * 0.40) & (arr[:, 2] <= target_h * 0.75)]
+        x_mid = float(np.median(torso[:, lr_ax])) if len(torso) > 50 else float(np.median(arr[:, lr_ax]))
+        l_ext = float(bmax[lr_ax] - x_mid)
+        r_ext = float(x_mid - bmin[lr_ax])
         sym_err = abs(l_ext - r_ext) / max(l_ext, r_ext, 1e-4) * 100.0
         gaps = []
         for frac in (0.62, 0.65, 0.68, 0.71, 0.74):
@@ -171,10 +176,10 @@ def audit_single_asset(
     else:
         if render:
             d = max(float(ext.max()) * 2.2, 0.35)
-            cz = target_h * 0.5
+            cz = float(0.5 * (bmin[2] + bmax[2]))
             specs = [
-                ("front34", (-d * 0.55, -d, cz + target_h * 0.2), (0, 0, cz)),
-                ("back34", (+d * 0.55, +d, cz + target_h * 0.2), (0, 0, cz)),
+                ("front34", (-d * 0.55, -d, cz + d * 0.20), (0, 0, cz)),
+                ("back34", (+d * 0.55, +d, cz + d * 0.20), (0, 0, cz)),
                 ("side", (+d * 1.05, 0.0, cz), (0, 0, cz)),
             ]
             info["renders"] = render_views(specs, out_dir, f"gate2_{name}")
@@ -191,8 +196,9 @@ def main() -> None:
     ap.add_argument("--raw-dir", default="", help="Directory containing raw .glb files (required with --manifest)")
     ap.add_argument("--glb", default="", help="Single raw .glb path (alternative to --manifest)")
     ap.add_argument("--name", default="asset", help="Asset tag when using --glb")
-    ap.add_argument("--asset-type", choices=("humanoid_body", "garment", "creature", "prop"), default="prop")
-    ap.add_argument("--target-height", type=float, default=1.0, help="Normalized height in meters (with --glb)")
+    ap.add_argument("--asset-type", choices=("humanoid_body", "humanoid", "garment", "creature", "quadruped", "prop"), default="prop")
+    ap.add_argument("--target-height", type=float, default=1.0, help="Normalized Z-height (humanoid/garment) or max extent (prop/creature) in meters")
+    ap.add_argument("--job-filter", default="", help="Optional comma-separated job names to audit from --manifest")
     ap.add_argument("--out-dir", required=True, help="Output directory for renders and gate2_blender_audit.json")
     ap.add_argument("--no-render", action="store_true", help="Skip EEVEE renders and compute geometry metrics only")
     args = ap.parse_args(argv)
@@ -202,9 +208,16 @@ def main() -> None:
     report: dict = {}
 
     if args.manifest:
+        if not args.raw_dir:
+            ap.error("--raw-dir is required when using --manifest")
         raw_dir = Path(args.raw_dir)
         data = json.loads(Path(args.manifest).read_text(encoding="utf-8"))
         jobs = data["jobs"] if isinstance(data, dict) else data
+        if args.job_filter:
+            allow = {s.strip() for s in args.job_filter.split(",") if s.strip()}
+            jobs = [j for j in jobs if j["name"] in allow]
+            if not jobs:
+                raise ValueError(f"No job in {args.manifest} matched --job-filter={args.job_filter!r}")
         for job in jobs:
             nm = job["name"]
             glb_p = raw_dir / f"{nm}.glb"
