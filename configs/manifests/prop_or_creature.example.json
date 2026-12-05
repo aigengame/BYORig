@@ -1,0 +1,21 @@
+{
+  "project": "example_non_humanoid",
+  "jobs": [
+    {
+      "name": "raw_quadruped_tiger",
+      "asset_type": "creature",
+      "views": ["tiger_front.png", "tiger_left.png", "tiger_back.png", "tiger_right.png"],
+      "target_faces": 100000,
+      "tex_size": 2048,
+      "target_height_m": 1.05
+    },
+    {
+      "name": "raw_prop_lantern",
+      "asset_type": "prop",
+      "views": ["lantern_front.png", "lantern_side.png", "lantern_back.png", "lantern_side.png"],
+      "target_faces": 25000,
+      "tex_size": 1024,
+      "target_height_m": 0.42
+    }
+  ]
+}

@@ -1,0 +1,214 @@
+"""BYORig — Asset-Agnostic Rig & Export Contract Layer (`rig_contract.py`).
+
+Defines the universal handoff contract between BYORig (geometry/rigging upstream),
+BYOMocap (motion upstream), and downstream game engines (Godot 4 / Unity / Unreal):
+  - Pure `DEF-*` deformation hierarchy verification (works for humanoids, quadrupeds, articulated props)
+  - Pure-LBS skinning enforcement (`use_deform_preserve_volume = False`, `max_weights <= 4`)
+  - Automatic `rig_profile.json` emission (100% compatible with BYOMocap `configs/rig_profiles/*.json`)
+  - Decoupled glTF 2.0 exporters for BOTH rigged characters/creatures AND standalone static props/weapons.
+
+Pure-Python contract helpers (`build_byomocap_rig_profile`, `write_rig_profile`) work without `bpy`.
+"""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+DEFAULT_SMPL_TO_CTRL = {
+    "0": "CTRL-hips",
+    "3": "CTRL-spine.001",
+    "6": "CTRL-spine.002",
+    "9": "CTRL-spine.003",
+    "12": "CTRL-neck",
+    "15": "CTRL-head",
+    "1": "CTRL-thigh.L",
+    "4": "CTRL-shin.L",
+    "7": "CTRL-foot.L",
+    "10": "CTRL-toe.L",
+    "2": "CTRL-thigh.R",
+    "5": "CTRL-shin.R",
+    "8": "CTRL-foot.R",
+    "11": "CTRL-toe.R",
+    "16": "CTRL-upper_arm.L",
+    "18": "CTRL-forearm.L",
+    "20": "CTRL-hand.L",
+    "17": "CTRL-upper_arm.R",
+    "19": "CTRL-forearm.R",
+    "21": "CTRL-hand.R",
+}
+
+DEFAULT_BIPED_DEF_BONES = {
+    "hips": "DEF-hips",
+    "chest": "DEF-spine.002",
+    "upper_arm.L": "DEF-upper_arm.L",
+    "forearm.L": "DEF-forearm.L",
+    "hand.L": "DEF-hand.L",
+    "upper_arm.R": "DEF-upper_arm.R",
+    "forearm.R": "DEF-forearm.R",
+    "hand.R": "DEF-hand.R",
+    "thigh.L": "DEF-thigh.L",
+    "shin.L": "DEF-shin.L",
+    "foot.L": "DEF-foot.L",
+    "thigh.R": "DEF-thigh.R",
+    "shin.R": "DEF-shin.R",
+    "foot.R": "DEF-foot.R",
+}
+
+
+def build_byomocap_rig_profile(
+    name: str,
+    armature_name: str,
+    character_mesh_prefix: str = "",
+    weapon_mesh_name: str = "",
+    footwear_meshes: dict[str, str] | None = None,
+    weapon_spec: dict | None = None,
+    archetype: str = "biped_weapon",
+    description: str = "",
+) -> dict:
+    """Build a BYOMocap-compatible `rig_profile.json` dictionary from a BYORig character spec."""
+    ws = weapon_spec or {}
+    profile: dict = {
+        "name": name,
+        "archetype": archetype,
+        "description": description or f"Auto-emitted BYORig rig profile ({archetype}) for BYOMocap handoff.",
+        "armature_name": armature_name,
+        "weapon_mesh_name": weapon_mesh_name,
+        "character_mesh_prefix": character_mesh_prefix,
+        "footwear_meshes": footwear_meshes or {"L": "", "R": ""},
+        "weapon_spec": {
+            "length_m": float(ws.get("length_m", 2.14)),
+            "grip_radius_m": float(ws.get("grip_radius_m", 0.019)),
+            "grip_l_rest_offset_y": float(ws.get("grip_l_rest_offset_y", 0.28)),
+            "ctrl_weapon_bone": ws.get("ctrl_weapon_bone", "CTRL-weapon"),
+            "mch_grip_r_bone": ws.get("mch_grip_r_bone", "MCH-grip.R"),
+            "mch_grip_l_bone": ws.get("mch_grip_l_bone", "MCH-grip.L"),
+        },
+        "ctrl_prefixes": {
+            "finger_ctrl": "CTRL-",
+            "finger_def": "DEF-",
+        },
+    }
+    if archetype.startswith("biped"):
+        profile["smpl_to_ctrl"] = dict(DEFAULT_SMPL_TO_CTRL)
+        profile["def_bones"] = dict(DEFAULT_BIPED_DEF_BONES)
+    return profile
+
+
+def write_rig_profile(profile: dict, out_path: str | Path) -> Path:
+    p = Path(out_path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(profile, indent=2) + "\n", encoding="utf-8")
+    return p
+
+
+def verify_pure_def_tree(arm_obj, def_prefix: str = "DEF-", ctrl_prefixes: tuple[str, ...] = ("CTRL-", "MCH-")) -> dict:
+    """Verify strict pure-DEF deformation tree invariant on ANY Blender armature (humanoid, creature, or prop)."""
+    def_bones = []
+    ctrl_bones = []
+    for b in arm_obj.data.bones:
+        if b.use_deform:
+            if def_prefix and not b.name.startswith(def_prefix):
+                raise AssertionError(f"Non-{def_prefix}* bone marked deform: {b.name}")
+            if b.parent and not b.parent.use_deform:
+                raise AssertionError(f"DEF bone {b.name} has non-DEF parent {b.parent.name}!")
+            def_bones.append(b.name)
+        else:
+            if ctrl_prefixes and not b.name.startswith(ctrl_prefixes):
+                raise AssertionError(f"Non-CTRL/MCH bone unmarked deform: {b.name}")
+            ctrl_bones.append(b.name)
+    return {
+        "armature": arm_obj.name,
+        "def_count": len(def_bones),
+        "ctrl_mch_count": len(ctrl_bones),
+        "def_bones": def_bones,
+    }
+
+
+def enforce_pure_lbs_modifiers(
+    meshes: list,
+    arm_obj=None,
+    max_weights: int = 4,
+    clean_threshold: float = 0.01,
+) -> None:
+    """Enforce Pure-LBS (`use_deform_preserve_volume = False`) and <=4 weights/vert for game-engine parity."""
+    import bpy
+
+    for obj in meshes:
+        if obj.type != "MESH":
+            continue
+        for mod in obj.modifiers:
+            if mod.type == "ARMATURE":
+                mod.use_deform_preserve_volume = False
+                if arm_obj is not None:
+                    mod.object = arm_obj
+        if obj.vertex_groups:
+            bpy.ops.object.select_all(action="DESELECT")
+            obj.select_set(True)
+            bpy.context.view_layer.objects.active = obj
+            bpy.ops.object.mode_set(mode="WEIGHT_PAINT")
+            bpy.ops.object.vertex_group_clean(group_select_mode="ALL", limit=clean_threshold)
+            bpy.ops.object.vertex_group_limit_total(group_select_mode="ALL", limit=max_weights)
+            bpy.ops.object.vertex_group_normalize_all(group_select_mode="ALL", lock_active=False)
+            bpy.ops.object.mode_set(mode="OBJECT")
+
+
+def export_rigged_model_glb(arm_obj, meshes: list, out_path: str | Path) -> Path:
+    """Export decoupled rigged model `.glb` (meshes + pure `DEF-*` skeleton, 0 animations, tangents enabled)."""
+    import bpy
+
+    out_p = Path(out_path)
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    bpy.ops.object.select_all(action="DESELECT")
+    arm_obj.select_set(True)
+    for m in meshes:
+        m.hide_viewport = False
+        m.hide_render = False
+        m.select_set(True)
+    bpy.context.view_layer.objects.active = arm_obj
+    bpy.ops.export_scene.gltf(
+        filepath=str(out_p),
+        export_format="GLB",
+        use_selection=True,
+        export_yup=True,
+        export_apply=False,
+        export_texcoords=True,
+        export_normals=True,
+        export_tangents=True,
+        export_materials="EXPORT",
+        export_skins=True,
+        export_all_influences=False,
+        export_def_bones=True,
+        export_animations=False,
+    )
+    print(f"[EXPORT-RIGGED] {out_p} ({os.path.getsize(out_p) / 1e6:.2f} MB)", flush=True)
+    return out_p
+
+
+def export_static_prop_glb(objs: list, out_path: str | Path, apply_modifiers: bool = True) -> Path:
+    """Export a standalone non-humanoid / static prop or weapon `.glb` (Y-up, PBR materials + tangents)."""
+    import bpy
+
+    out_p = Path(out_path)
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    bpy.ops.object.select_all(action="DESELECT")
+    for o in objs:
+        o.hide_viewport = False
+        o.hide_render = False
+        o.select_set(True)
+    bpy.context.view_layer.objects.active = objs[0]
+    bpy.ops.export_scene.gltf(
+        filepath=str(out_p),
+        export_format="GLB",
+        use_selection=True,
+        export_yup=True,
+        export_apply=apply_modifiers,
+        export_texcoords=True,
+        export_normals=True,
+        export_tangents=True,
+        export_materials="EXPORT",
+        export_skins=False,
+        export_animations=False,
+    )
+    print(f"[EXPORT-PROP] {out_p} ({os.path.getsize(out_p) / 1e6:.2f} MB)", flush=True)
+    return out_p

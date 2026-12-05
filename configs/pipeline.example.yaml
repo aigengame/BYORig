@@ -1,0 +1,29 @@
+# BYORig (Build Your Own Rig) v0.1.0 — Pipeline Configuration Example
+# Shared infrastructure & AI model cache on Google Drive (strictly separated from per-game project caches).
+
+drive:
+  # Optional shared read-only Drive mirror & infra root (default Stage 3 fetches public weights directly via HF Xet onto local NVMe)
+  infra_root: "gdrive:byorig"
+  models_dir: "01_models"
+  # Self-contained Blender 5.2 LTS headless tarball inside gdrive:byorig/00_infra/
+  blender_tar: "gdrive:byorig/00_infra/blender/blender-5.2.1-linux-x64.tar.xz"
+
+compute:
+  # "hf_xet_direct" (fastest on Colab GPU: ~15-45s to NVMe) with optional rclone fallback from drive.infra_root
+  model_source: "hf_xet_direct"
+  gpu_priority:
+    - "G4"   # Full-precision BF16 Pixal3D + TRELLIS.2 (>=36 GB VRAM)
+    - "L4"   # Automatic INT8 ConvRot fallback (<36 GB VRAM)
+  strict_no_silent_model_fallback: true
+  comfy_port: 8188
+
+blender:
+  min_version: "5.2.0"
+
+rig_contract:
+  # Universal Pure-LBS & Godot 4 / BYOMocap handoff invariants
+  preserve_volume: false
+  max_bone_weights_per_vert: 4
+  export_def_bones_only: true
+  export_tangents: true
+  export_apply_modifiers: false

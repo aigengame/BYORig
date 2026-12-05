@@ -1,0 +1,482 @@
+"""BYORig — Stage 4 Asset-Agnostic Retopology, UV & Cycles EMIT PBR Baking Primitives.
+
+Reusable Blender 5.2 LTS+ library consumed by project-specific character, creature,
+garment, weapon, and prop assembly recipes. Zero hardcoded project paths or character assumptions.
+"""
+from __future__ import annotations
+
+import math
+from pathlib import Path
+
+import bmesh
+import bpy
+import numpy as np
+from mathutils import Vector
+
+
+def check_blender_version() -> None:
+    if bpy.app.version < (5, 2, 0):
+        raise RuntimeError(
+            f"BYORig requires Blender 5.2 LTS+ (verified on 5.2.1 LTS), got {bpy.app.version_string}."
+        )
+
+
+def load_raw_glb_normalized(
+    glb_path: str | Path,
+    name: str,
+    target_h: float,
+    center_xy: bool = True,
+    z_min_target: float = 0.0,
+):
+    """Import a raw `.glb`, join meshes, apply transforms, and normalize Z-height to `target_h`."""
+    bpy.ops.object.select_all(action="DESELECT")
+    bpy.ops.import_scene.gltf(filepath=str(glb_path))
+    meshes = [o for o in bpy.context.selected_objects if o.type == "MESH"]
+    if not meshes:
+        raise RuntimeError(f"No meshes found in {glb_path}")
+    bpy.ops.object.select_all(action="DESELECT")
+    for m in meshes:
+        m.select_set(True)
+    bpy.context.view_layer.objects.active = meshes[0]
+    if len(meshes) > 1:
+        bpy.ops.object.join()
+    obj = bpy.context.view_layer.objects.active
+    mw = obj.matrix_world.copy()
+    obj.parent = None
+    obj.matrix_world = mw
+    bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+    for o in list(bpy.data.objects):
+        if o.type == "EMPTY" and len(o.children) == 0:
+            bpy.data.objects.remove(o, do_unlink=True)
+
+    pts = np.array([v.co for v in obj.data.vertices], dtype=np.float32)
+    bmin, bmax = pts.min(axis=0), pts.max(axis=0)
+    sc = target_h / max(float(bmax[2] - bmin[2]), 1e-4)
+    cx = float(0.5 * (bmin[0] + bmax[0])) if center_xy else 0.0
+    cy = float(0.5 * (bmin[1] + bmax[1])) if center_xy else 0.0
+    z0 = float(bmin[2])
+    for v in obj.data.vertices:
+        v.co = Vector(((v.co.x - cx) * sc, (v.co.y - cy) * sc, (v.co.z - z0) * sc + z_min_target))
+    obj.data.update()
+    obj.name = name
+    return obj
+
+
+def align_part_to_z_span(
+    obj,
+    target_z_min: float,
+    target_z_max: float,
+    y_shift: float = 0.0,
+    x_scale: float = 1.0,
+    y_scale: float = 1.0,
+) -> None:
+    """Scale and align an imported garment or modular part cleanly into `[target_z_min, target_z_max]`."""
+    pts = np.array([v.co for v in obj.data.vertices], dtype=np.float32)
+    bmin, bmax = pts.min(axis=0), pts.max(axis=0)
+    cur_h = max(float(bmax[2] - bmin[2]), 1e-4)
+    sc = (target_z_max - target_z_min) / cur_h
+    cx = float(0.5 * (bmin[0] + bmax[0]))
+    cy = float(0.5 * (bmin[1] + bmax[1]))
+    z0 = float(bmin[2])
+    for v in obj.data.vertices:
+        v.co = Vector(
+            (
+                (v.co.x - cx) * sc * x_scale,
+                (v.co.y - cy) * sc * y_scale + y_shift,
+                (v.co.z - z0) * sc + target_z_min,
+            )
+        )
+    obj.data.update()
+
+
+def build_tube_rings_bmesh(bm: bmesh.types.BMesh, ring_specs: list[tuple[Vector, Vector, float, float]], n_seg: int = 16):
+    """Build a twist-free parallel-transport quad tube cage along arbitrary `(center, tangent, rx, ry)` rings.
+
+    Works for humanoid limbs, creature legs/tails/necks, sleeves, weapon shafts, and tubular props.
+    """
+    rings = []
+    prev_u = None
+    for ctr, tang, rx, ry in ring_specs:
+        tang = tang.normalized()
+        if prev_u is None:
+            ref = Vector((0.0, 1.0, 0.0)) if abs(tang.y) < 0.9 else Vector((0.0, 0.0, 1.0))
+            u_ax = (ref - tang * ref.dot(tang)).normalized()
+        else:
+            u_ax = prev_u - tang * prev_u.dot(tang)
+            if u_ax.length < 1e-5:
+                u_ax = Vector((0.0, 1.0, 0.0))
+            u_ax.normalize()
+        v_ax = tang.cross(u_ax).normalized()
+        prev_u = u_ax
+        ring_v = []
+        for j in range(n_seg):
+            ang = 2.0 * math.pi * j / n_seg
+            pt = ctr + u_ax * (math.cos(ang) * rx) + v_ax * (math.sin(ang) * ry)
+            ring_v.append(bm.verts.new(pt))
+        rings.append(ring_v)
+    for r in range(len(rings) - 1):
+        r0, r1 = rings[r], rings[r + 1]
+        for j in range(n_seg):
+            jn = (j + 1) % n_seg
+            bm.faces.new((r0[j], r0[jn], r1[jn], r1[j]))
+    return rings
+
+
+def smooth_boundary_loops(obj, iters: int = 6, factor: float = 0.45) -> None:
+    """Laplacian-smooth open boundary loops (collars, cuffs, rims, open shells) to remove sawtooth edges."""
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    bm.verts.ensure_lookup_table()
+    bverts = [v for v in bm.verts if v.is_boundary]
+    for _ in range(iters):
+        new_pos = {}
+        for v in bverts:
+            nbrs = [e.other_vert(v) for e in v.link_edges if e.is_boundary]
+            if len(nbrs) == 2:
+                avg = (nbrs[0].co + nbrs[1].co) * 0.5
+                new_pos[v] = v.co.lerp(avg, factor)
+        for v, p in new_pos.items():
+            v.co = p
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    bm.to_mesh(obj.data)
+    bm.free()
+    obj.data.update()
+
+
+def shrinkwrap_clean(
+    obj,
+    target,
+    offset: float = 0.0,
+    smooth_iters: int = 3,
+    smooth_factor: float = 0.35,
+    second_pass: bool = True,
+    vgroup: str | None = None,
+) -> None:
+    """Project a clean quad cage onto a high-poly scan/AI mesh with optional intermediate Laplacian smoothing."""
+    bpy.ops.object.select_all(action="DESELECT")
+    obj.select_set(True)
+    bpy.context.view_layer.objects.active = obj
+    sw = obj.modifiers.new("SW1", "SHRINKWRAP")
+    sw.target = target
+    sw.wrap_method = "NEAREST_SURFACEPOINT"
+    sw.wrap_mode = "ON_SURFACE"
+    sw.offset = offset
+    if vgroup:
+        sw.vertex_group = vgroup
+    if smooth_iters > 0:
+        sm = obj.modifiers.new("SM", "SMOOTH")
+        sm.factor = smooth_factor
+        sm.iterations = smooth_iters
+        if vgroup:
+            sm.vertex_group = vgroup
+    if second_pass:
+        sw2 = obj.modifiers.new("SW2", "SHRINKWRAP")
+        sw2.target = target
+        sw2.wrap_method = "NEAREST_SURFACEPOINT"
+        sw2.wrap_mode = "ON_SURFACE"
+        sw2.offset = offset
+        if vgroup:
+            sw2.vertex_group = vgroup
+    for m in list(obj.modifiers):
+        bpy.ops.object.modifier_apply(modifier=m.name)
+    for p in obj.data.polygons:
+        p.use_smooth = True
+
+
+def fit_garment_over_body(
+    garment_obj,
+    body_obj,
+    clearance_m: float = 0.005,
+    smooth_iters: int = 2,
+    smooth_factor: float = 0.30,
+    vgroup: str | None = None,
+    smooth_boundaries: bool = True,
+) -> None:
+    """Fit an outer garment/armor shell safely OUTSIDE an inner body mesh (`OUTSIDE_SURFACE` shrinkwrap).
+
+    Pushes only vertices penetrating closer than `clearance_m` safely outside the body while preserving
+    natural outer folds, followed by gentle relaxation and optional boundary-loop smoothing.
+    """
+    bpy.ops.object.select_all(action="DESELECT")
+    garment_obj.select_set(True)
+    bpy.context.view_layer.objects.active = garment_obj
+
+    sw = garment_obj.modifiers.new("FitOutside1", "SHRINKWRAP")
+    sw.target = body_obj
+    sw.wrap_method = "NEAREST_SURFACEPOINT"
+    sw.wrap_mode = "OUTSIDE_SURFACE"
+    sw.offset = clearance_m
+    if vgroup:
+        sw.vertex_group = vgroup
+
+    if smooth_iters > 0:
+        sm = garment_obj.modifiers.new("FitRelax", "SMOOTH")
+        sm.factor = smooth_factor
+        sm.iterations = smooth_iters
+        if vgroup:
+            sm.vertex_group = vgroup
+
+        sw2 = garment_obj.modifiers.new("FitOutside2", "SHRINKWRAP")
+        sw2.target = body_obj
+        sw2.wrap_method = "NEAREST_SURFACEPOINT"
+        sw2.wrap_mode = "OUTSIDE_SURFACE"
+        sw2.offset = clearance_m
+        if vgroup:
+            sw2.vertex_group = vgroup
+
+    for m in list(garment_obj.modifiers):
+        bpy.ops.object.modifier_apply(modifier=m.name)
+    if smooth_boundaries:
+        smooth_boundary_loops(garment_obj, iters=4, factor=0.40)
+    for p in garment_obj.data.polygons:
+        p.use_smooth = True
+    garment_obj.data.update()
+    print(f"[GARMENT-FIT] {garment_obj.name} outside {body_obj.name} (clearance>={clearance_m*1000:.1f} mm)", flush=True)
+
+
+def convert_high_material_socket_to_emit(high_obj, socket_name: str = "Base Color") -> list:
+    """Temporarily wire a Principled BSDF input socket (e.g. `Base Color` or `Metallic`) directly into
+    an Emission node so Cycles `EMIT` bake captures pure, shadowless, metallic-safe maps!"""
+    restores = []
+    for mat in high_obj.data.materials:
+        if mat is None or not mat.use_nodes:
+            continue
+        nt = mat.node_tree
+        out_n = next((n for n in nt.nodes if n.type == "OUTPUT_MATERIAL"), None)
+        bsdf = next((n for n in nt.nodes if n.type == "BSDF_PRINCIPLED"), None)
+        if not out_n or not bsdf or socket_name not in bsdf.inputs:
+            continue
+        orig_links = [(lnk.from_socket, lnk.to_socket) for lnk in out_n.inputs["Surface"].links]
+        emit = nt.nodes.new("ShaderNodeEmission")
+        src_in = bsdf.inputs[socket_name]
+        if src_in.is_linked:
+            nt.links.new(src_in.links[0].from_socket, emit.inputs["Color"])
+        else:
+            dv = src_in.default_value
+            if isinstance(dv, (int, float)):
+                emit.inputs["Color"].default_value = (float(dv), float(dv), float(dv), 1.0)
+            else:
+                emit.inputs["Color"].default_value = tuple(dv)
+        for lnk in list(out_n.inputs["Surface"].links):
+            nt.links.remove(lnk)
+        nt.links.new(emit.outputs["Emission"], out_n.inputs["Surface"])
+        restores.append((nt, out_n, emit, orig_links))
+    return restores
+
+
+def convert_high_material_to_emit_for_albedo(high_obj) -> list:
+    """Backward-compatible wrapper wiring `Base Color` -> Emission for shadowless Cycles `EMIT` Albedo bake."""
+    return convert_high_material_socket_to_emit(high_obj, "Base Color")
+
+
+def restore_high_materials(restores: list) -> None:
+    for nt, out_n, emit, orig_links in restores:
+        for lnk in list(out_n.inputs["Surface"].links):
+            nt.links.remove(lnk)
+        for fs, ts in orig_links:
+            nt.links.new(fs, ts)
+        nt.nodes.remove(emit)
+
+
+def unwrap_and_cycles_bake_pbr(
+    low_obj,
+    high_obj,
+    tex_prefix: str,
+    tex_dir: str | Path,
+    res: int = 2048,
+    cage_extrusion: float = 0.05,
+    color_gain: tuple[float, float, float] = (1.0, 1.0, 1.0),
+    color_gamma: float = 1.0,
+    dark_fill_rgb: tuple[float, float, float] | None = None,
+    bright_clamp_luma: float | None = None,
+    uv_v_max: float = 1.0,
+    roughness_range: tuple[float, float] | None = None,
+    specular_ior: float | None = None,
+    fix_missed_normals: bool = False,
+    bake_metallic: bool = False,
+    bake_ao: bool = True,
+    pack_orm: bool = True,
+):
+    """Smart-UV unwrap `low_obj` and Cycles-bake Albedo (EMIT), Normal, Roughness, optional AO & Metallic,
+    and optionally pack `R=AO / G=Roughness / B=Metallic` into a single glTF 2.0 ORM texture."""
+    tex_dir_p = Path(tex_dir)
+    tex_dir_p.mkdir(parents=True, exist_ok=True)
+
+    bpy.ops.object.select_all(action="DESELECT")
+    low_obj.select_set(True)
+    bpy.context.view_layer.objects.active = low_obj
+    if not low_obj.data.uv_layers:
+        low_obj.data.uv_layers.new(name="UVMap")
+    bpy.ops.object.mode_set(mode="EDIT")
+    bpy.ops.mesh.select_all(action="SELECT")
+    bpy.ops.uv.smart_project(angle_limit=math.radians(66.0), island_margin=0.008)
+    bpy.ops.object.mode_set(mode="OBJECT")
+    if uv_v_max < 0.999:
+        uv_data = low_obj.data.uv_layers.active.data
+        for luv in uv_data:
+            luv.uv.y *= uv_v_max
+
+    mat = bpy.data.materials.new(f"Mat_{tex_prefix}")
+    mat.use_nodes = True
+    nt = mat.node_tree
+    nt.nodes.clear()
+    out_n = nt.nodes.new("ShaderNodeOutputMaterial")
+    bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+    nt.links.new(bsdf.outputs["BSDF"], out_n.inputs["Surface"])
+    low_obj.data.materials.clear()
+    low_obj.data.materials.append(mat)
+
+    scene = bpy.context.scene
+    scene.render.engine = "CYCLES"
+    scene.cycles.device = "CPU"
+    scene.cycles.samples = 8
+    scene.render.bake.use_selected_to_active = True
+    scene.render.bake.cage_extrusion = cage_extrusion
+    scene.render.bake.max_ray_distance = cage_extrusion * 3.0
+    scene.render.bake.margin = 16
+
+    channels = [
+        ("albedo", "EMIT", "sRGB", "Base Color"),
+        ("normal", "NORMAL", "Non-Color", None),
+        ("roughness", "ROUGHNESS", "Non-Color", None),
+    ]
+    if bake_ao:
+        channels.append(("ao", "AO", "Non-Color", None))
+    if bake_metallic:
+        channels.append(("metallic", "EMIT", "Non-Color", "Metallic"))
+
+    imgs = {}
+    saved_paths: dict[str, Path] = {}
+    for ch, btype, cspace, emit_socket in channels:
+        restores = convert_high_material_socket_to_emit(high_obj, emit_socket) if emit_socket else []
+        try:
+            img = bpy.data.images.new(f"{tex_prefix}_{ch}", width=res, height=res, alpha=False)
+            img.colorspace_settings.name = cspace
+            tex_n = nt.nodes.new("ShaderNodeTexImage")
+            tex_n.image = img
+            for n in nt.nodes:
+                n.select = False
+            tex_n.select = True
+            nt.nodes.active = tex_n
+
+            bpy.ops.object.select_all(action="DESELECT")
+            high_obj.hide_viewport = False
+            high_obj.hide_render = False
+            low_obj.hide_viewport = False
+            low_obj.hide_render = False
+            high_obj.select_set(True)
+            low_obj.select_set(True)
+            bpy.context.view_layer.objects.active = low_obj
+            bpy.ops.object.bake(type=btype)
+
+            if ch == "albedo" and (
+                color_gain != (1.0, 1.0, 1.0)
+                or abs(color_gamma - 1.0) > 1e-3
+                or dark_fill_rgb is not None
+                or bright_clamp_luma is not None
+            ):
+                buf = np.empty(res * res * 4, dtype=np.float32)
+                img.pixels.foreach_get(buf)
+                px = buf.reshape((-1, 4))
+                if dark_fill_rgb is not None:
+                    luma = 0.2126 * px[:, 0] + 0.7152 * px[:, 1] + 0.0722 * px[:, 2]
+                    mask = np.clip((0.15 - luma) / 0.08, 0.0, 1.0)[:, None]
+                    fill = np.array(dark_fill_rgb, dtype=np.float32)[None, :]
+                    px[:, :3] = px[:, :3] * (1.0 - mask) + fill * mask
+                    if bright_clamp_luma is not None:
+                        bmask = np.clip((luma - bright_clamp_luma) / 0.06, 0.0, 1.0)[:, None]
+                        px[:, :3] = px[:, :3] * (1.0 - bmask) + fill * bmask
+                        sat = px[:, :3].max(axis=1) - px[:, :3].min(axis=1)
+                        fmask = np.clip((luma - (bright_clamp_luma - 0.04)) / 0.05, 0.0, 1.0) * np.clip(
+                            (0.045 - sat) / 0.025, 0.0, 1.0
+                        )
+                        px[:, :3] = px[:, :3] * (1.0 - fmask[:, None]) + fill * fmask[:, None]
+                if color_gain != (1.0, 1.0, 1.0) or abs(color_gamma - 1.0) > 1e-3:
+                    for ci in range(3):
+                        px[:, ci] = np.clip((np.maximum(px[:, ci], 0.0) ** color_gamma) * color_gain[ci], 0.0, 1.0)
+                img.pixels.foreach_set(px.ravel())
+
+            if ch == "roughness" and roughness_range is not None:
+                r_min, r_max = roughness_range
+                r_mid = 0.5 * (r_min + r_max)
+                buf = np.empty(res * res * 4, dtype=np.float32)
+                img.pixels.foreach_get(buf)
+                px = buf.reshape((-1, 4))
+                missed = px[:, 0] < 0.08
+                px[missed, :3] = r_mid
+                px[:, :3] = np.clip(px[:, :3], r_min, r_max)
+                px[:, 3] = 1.0
+                img.pixels.foreach_set(px.ravel())
+
+            if ch == "normal" and fix_missed_normals:
+                buf = np.empty(res * res * 4, dtype=np.float32)
+                img.pixels.foreach_get(buf)
+                px = buf.reshape((-1, 4))
+                bad_n = (px[:, 2] < 0.55) | ((px[:, 0] + px[:, 1] + px[:, 2]) < 0.30)
+                px[bad_n, 0] = 0.5
+                px[bad_n, 1] = 0.5
+                px[bad_n, 2] = 1.0
+                px[:, 3] = 1.0
+                img.pixels.foreach_set(px.ravel())
+
+            fpath = tex_dir_p / f"{tex_prefix}_{ch}.png"
+            img.filepath_raw = str(fpath)
+            img.file_format = "PNG"
+            img.save()
+            imgs[ch] = (img, tex_n)
+            saved_paths[ch] = fpath
+            print(f"[BAKE] Saved {fpath}", flush=True)
+        finally:
+            if restores:
+                restore_high_materials(restores)
+
+    nt.links.new(imgs["albedo"][1].outputs["Color"], bsdf.inputs["Base Color"])
+    if pack_orm:
+        # Pack R=AO, G=Roughness, B=Metallic into one glTF 2.0-ready ORM image & wire via Separate Color!
+        orm_img = bpy.data.images.new(f"{tex_prefix}_orm", width=res, height=res, alpha=False)
+        orm_img.colorspace_settings.name = "Non-Color"
+        orm_rgba = np.ones((res * res, 4), dtype=np.float32)
+
+        def _read_r(key: str, default_val: float) -> np.ndarray:
+            if key not in imgs:
+                return np.full(res * res, default_val, dtype=np.float32)
+            buf = np.empty(res * res * 4, dtype=np.float32)
+            imgs[key][0].pixels.foreach_get(buf)
+            return buf.reshape((-1, 4))[:, 0]
+
+        orm_rgba[:, 0] = _read_r("ao", 1.0)
+        orm_rgba[:, 1] = _read_r("roughness", 0.75)
+        orm_rgba[:, 2] = _read_r("metallic", 0.0)
+        orm_img.pixels.foreach_set(orm_rgba.ravel())
+        orm_path = tex_dir_p / f"{tex_prefix}_orm.png"
+        orm_img.filepath_raw = str(orm_path)
+        orm_img.file_format = "PNG"
+        orm_img.save()
+        print(f"[BAKE-ORM] Saved {orm_path} (R=AO G=Rough B=Metal)", flush=True)
+
+        orm_tex = nt.nodes.new("ShaderNodeTexImage")
+        orm_tex.image = orm_img
+        sep = nt.nodes.new("ShaderNodeSeparateColor")
+        nt.links.new(orm_tex.outputs["Color"], sep.inputs["Color"])
+        nt.links.new(sep.outputs["Green"], bsdf.inputs["Roughness"])
+        nt.links.new(sep.outputs["Blue"], bsdf.inputs["Metallic"])
+        # Wire R (Occlusion) into standard glTF Settings node group if available (recognized natively by glTF 2.0 exporter)
+        gltf_ng = bpy.data.node_groups.get("glTF Material Output")
+        if gltf_ng is None:
+            gltf_ng = bpy.data.node_groups.new("glTF Material Output", "ShaderNodeTree")
+            gltf_ng.interface.new_socket(name="Occlusion", in_out="INPUT", socket_type="NodeSocketFloat")
+        gltf_n = nt.nodes.new("ShaderNodeGroup")
+        gltf_n.node_tree = gltf_ng
+        nt.links.new(sep.outputs["Red"], gltf_n.inputs["Occlusion"])
+    else:
+        nt.links.new(imgs["roughness"][1].outputs["Color"], bsdf.inputs["Roughness"])
+        if "metallic" in imgs:
+            nt.links.new(imgs["metallic"][1].outputs["Color"], bsdf.inputs["Metallic"])
+        else:
+            bsdf.inputs["Metallic"].default_value = 0.0
+    if specular_ior is not None and "Specular IOR Level" in bsdf.inputs:
+        bsdf.inputs["Specular IOR Level"].default_value = specular_ior
+    nmap = nt.nodes.new("ShaderNodeNormalMap")
+    nt.links.new(imgs["normal"][1].outputs["Color"], nmap.inputs["Color"])
+    nt.links.new(nmap.outputs["Normal"], bsdf.inputs["Normal"])
+    return mat

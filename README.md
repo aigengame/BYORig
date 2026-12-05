@@ -1,0 +1,262 @@
+# BYORig — Build Your Own Rig
+
+<p align="center">
+  <strong>Modular 2D-to-Game-Ready 3D Asset &amp; Rigging Pipeline for Humanoids, Creatures, Weapons, and Props</strong>
+</p>
+
+<p align="center">
+  <img src="assets/byorig-hero.svg" alt="BYORig — Build Your Own Rig: Multi-View 2D to Game-Ready 3D &amp; Rig Pipeline" width="100%" />
+</p>
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/aigengame/BYORig)](https://github.com/aigengame/BYORig/releases)
+[![CI](https://github.com/aigengame/BYORig/actions/workflows/ci.yml/badge.svg)](https://github.com/aigengame/BYORig/actions/workflows/ci.yml)
+[![Multi-Asset 3D](https://img.shields.io/badge/Assets-Humanoids%20%7C%20Creatures%20%7C%20Props-F59E0B.svg)](#showcase-humanoids-creatures--props)
+[![Blender 5.2 LTS](https://img.shields.io/badge/Blender-5.2%20LTS-orange.svg)](https://www.blender.org/)
+[![Python 3.10–3.12](https://img.shields.io/badge/Python-3.10%E2%80%933.12-blue.svg)](https://www.python.org/)
+[![Colab G4 / L4 Ready](https://img.shields.io/badge/Colab-G4%20BF16%20%2F%20L4%20INT8-yellow.svg)](docs/MODEL_DOWNLOADS.md)
+
+**English** | [简体中文](README_zh-CN.md)
+
+---
+
+> **No messy auto-rigged AI slop. Build *Your Own Rig* — from 2D multi-view sheets to clean quad topology, shadowless PBR textures, Pure-LBS dual-layer rigs, and decoupled `glTF 2.0` game assets.**
+
+**BYORig** (**B**uild **Y**our **O**wn **Rig**) is the geometry & rigging sister pipeline to **[BYOMocap](https://github.com/aigengame/BYOMocap)** (**B**uild **Y**our **O**wn **Mocap**). Rather than shipping raw, high-poly, un-riggable AI meshes straight into a game engine, **BYORig** enforces quantitative quality gates (**Gate 1 → Gate 2 → Gate 3**) across **both humanoid and non-humanoid assets** (characters, quadruped creatures, garments, weapons, and static props) and automatically emits the exact **`rig_profile.json`** contract consumed downstream by **BYOMocap** and game engines (Godot 4, Unity, Unreal).
+
+---
+
+## Showcase: Humanoids, Creatures & Props
+
+### 1. Humanoid Character + Standalone Weapon Prop (`Warrior` & `Polearm Staff`)
+*From a 4-view 2D A-Pose concept sheet (`0.29%` crown alignment spread) → `Pixal3D + TRELLIS.2` multi-view 3D generation, parametric quad retopology & Cycles `EMIT` PBR baking → 64-bone Pure-LBS dual-layer rig (`DEF-*` deform tree + `CTRL/MCH` Weapon-Driven IK, `120f` full-range `ROM_Test`) + decoupled `2.14 m` standalone weapon prop:*
+
+| Stage 1–2 · 2D 4-View A-Pose Input (`ImageGen` + Gate-1) | Stage 3–4 · 3D Gen, Quad Retopo & Cycles `EMIT` PBR | Stage 5 · 64-Bone Pure-LBS Rig (`ROM_Test`) |
+| :---: | :---: | :---: |
+| ![Humanoid 4-View A-Pose Sheet](showcase/humanoid/warrior_4view_input.png) | ![Humanoid Retopo and PBR](showcase/humanoid/warrior_retopo_pbr.png) | ![Humanoid ROM_Test Animation](showcase/humanoid/warrior_rom.gif) |
+
+**Decoupled Standalone Weapon Prop (`weapon_staff.glb` · `1,008 tris` · `2.14 m × Ø 3.8 cm` standardized grip zone):**
+
+| Full-Length 3D Prop (`weapon_staff.glb`) | Iron Ferrule & Grip-Zone PBR Detail |
+| :---: | :---: |
+| ![Standalone Polearm Staff Full View](showcase/humanoid/weapon_prop_full.png) | ![Standalone Polearm Staff Close-Up Detail](showcase/humanoid/weapon_prop_detail.png) |
+
+### 2. Non-Humanoid Quadruped Creature (`Tiger`)
+***BYORig* is not humanoid-only.** Stages 1–4, the unified Pure-LBS export contract (`rig_contract.py`), and Gate-3 binary glTF verification (`verify_glbs.py`) are fully asset-agnostic—handling quadruped anatomy, articulated tails/jaws, and standalone weapons/props under the exact same pipeline discipline:
+
+| Stage 1–2 · 2D 4-View Quadruped Sheet | Stage 3–4 · Modular 3D PBR Assembly | Stage 5 · 52-Bone Quadruped Rig (`Pounce`) |
+| :---: | :---: | :---: |
+| ![Tiger 4-View Turnaround](showcase/tiger/tiger_4view_input.png) | ![Tiger 3D PBR Assembly](showcase/tiger/tiger_3d_pbr.png) | ![Tiger 52-Bone Pounce Animation](showcase/tiger/tiger_pounce.gif) |
+
+> **v0.1.0 Archetype Scope Note**: Stages 1–4 (`docs/IMAGEGEN_GUIDE.md`, `prepare_views.py`, `run_multiview_3d.py`, `audit_raw_glbs.py`, `retopo_bake_core.py`), `rig_contract.py`, and `verify_glbs.py` support **all** asset types (`humanoid`, `quadruped`, `creature`, `garment`, `prop`) out of the box. In `v0.1.0`, the built-in procedural rig builder ships with the Biped Dual-Layer archetype (`rig_biped_core.py`), while quadruped/creature rigs (such as `Tiger`) plug into the exact same `rig_contract.py` + `verify_glbs.py` contract layer (dedicated `rig_quadruped_core.py` archetype planned for `v0.2`).
+
+---
+
+## BYORig Pipeline
+
+<p>
+  <img src="assets/byorig-pipeline.svg" alt="BYORig Modular 5-Stage Pipeline Architecture — ImageGen Sheets, View Prep, Multi-View 3D, Retopo &amp; PBR Bake, Dual-Layer Rig &amp; Gate-3 Contract" width="100%" />
+</p>
+
+Every stage is decoupled via explicit file contracts (`.png`, `.json`, `.glb`, `.blend`) and invoked as an atomic **Standalone Modular CLI** (`uv run --no-sync python ...` or headless **Blender 5.2 LTS+**):
+
+1. **Stage 1 — Multi-View Concept Sheet Generation ([`docs/IMAGEGEN_GUIDE.md`](docs/IMAGEGEN_GUIDE.md))**:
+   - Generate **de-lit, orthographic 4-view turnarounds** (for humanoids & creatures) or **modular exploded/callout breakdown sheets** (for garments, weapons & props) using your preferred ImageGen model—enforcing flat shadowless diffuse lighting, solid neutral grey background, bilateral symmetry, 35°–45° A-Pose with clear armpit gaps (humanoids), and separated unheld parts.
+2. **Stage 2 — Multi-View Normalization & Gate-1 Audit ([`scripts/local/prepare_views.py`](scripts/local/prepare_views.py))**:
+   - Pure Python (`Pillow + NumPy`, zero Blender required). Splits 2/3/4-view turnaround sheets into equal-scale square orthographic views (`1024×1024`), supports bottom-anchored (`humanoid`/`quadruped`) or center-anchored (`prop`) alignment, and runs optional A-Pose armpit/abduction checks for humanoids.
+3. **Stage 3 — Manifest-Driven Multi-View 3D & PBR Texture Generation + Gate-2 Audit ([`scripts/colab/run_multiview_3d.py`](scripts/colab/run_multiview_3d.py), [`scripts/local/audit_raw_glbs.py`](scripts/local/audit_raw_glbs.py))**:
+   - **Default stack**: ComfyUI native **Pixal3D Multi-View + TRELLIS.2 + BiRefNet** ([`workflows/3d_pixal3d_multi_views_official.json`](workflows/3d_pixal3d_multi_views_official.json)) driven by a declarative JSON manifest ([`configs/manifests/`](configs/manifests/)). Synthesizes **both** high-poly 3D geometry **and** full `2048×2048` PBR textures (`Base Color`, `Metallic`, `Roughness`, `Normal`, `AO`) in a single pass—auto-selecting full-precision **BF16** (`>= 36 GB`, G4) or **INT8 ConvRot** (`24 GB`, L4) with strict fail-closed node verification.
+   - **Swappable 3D generators**: Decoupled strictly by the `raw/<part>.glb` contract—swap in **Hunyuan3D-2/2.1**, **TripoSG / Tripo3D**, **Meshy / Rodin**, or manual DCC sculpts without modifying Stages 4–5 (see [`docs/MODEL_DOWNLOADS.md`](docs/MODEL_DOWNLOADS.md)). Local Blender 5.2 Gate-2 audit normalizes by Z-height (`humanoid_body`) or max extent (`prop`/`creature`) and renders multi-view QC sheets.
+4. **Stage 4 — Retopology, Garment Shrinkwrap, Watertight Audit, PBR ORM Packing & Optional Part Splicing ([`scripts/local/retopo_bake_core.py`](scripts/local/retopo_bake_core.py), [`scripts/local/fit_garment.py`](scripts/local/fit_garment.py), [`scripts/local/audit_topology.py`](scripts/local/audit_topology.py), [`scripts/local/pack_pbr_orm.py`](scripts/local/pack_pbr_orm.py), [`scripts/local/splice_parts.py`](scripts/local/splice_parts.py))**:
+   - **Retopo & Cycles `EMIT` PBR Re-Baking (`retopo_bake_core.py`)**: Asset-agnostic Blender 5.2 library providing raw GLB normalization, twist-free parallel-transport quad tube cages (`build_tube_rings_bmesh` — for limbs, tails, staves, or tubular props), open-boundary Laplacian smoothing, multi-pass shrinkwrap, and shadowless **Cycles `EMIT` Albedo + Normal + Roughness + AO + optional Metallic** baking with automatic glTF 2.0 **ORM** channel packing (`R=AO, G=Roughness, B=Metallic`).
+   - **Optional Garment Shrinkwrap & Anti-Poke-Through Fitting (`fit_garment.py`)**: Standalone CLI supporting `ON_SURFACE` high-poly projection (`--mode surface`) and `OUTSIDE_SURFACE` anti-poke-through body clearance (`--mode outside-clearance --offset-m 0.005`), plus optional boundary smoothing and KDTree body→garment Pure-LBS weight sync (`--sync-weights`).
+   - **Optional Watertight & Manifold Topology Auditor (`audit_topology.py`)**: Zero-external-dep Blender `bmesh` CLI auditing `.blend` or `.glb` meshes for strict watertightness (`--expect-watertight` for closed bodies/props/welded meshes), exact open boundary loop counts (`--max-boundary-loops` for valid open cloth shells like tunics/cuffs), `0` non-manifold edges, loose vertices, disconnected islands, and quad ratio %.
+   - **Standalone PBR ORM Packer (`pack_pbr_orm.py`)**: Pure-Python (`Pillow + NumPy`) CLI packing separate AO / Roughness / Metallic maps into a single glTF 2.0 / Godot / Unity / Unreal `*_orm.png` texture (3× fewer GPU texture fetches).
+   - **Optional High-Detail Part Splicing (`splice_parts.py`)**: Reusable Blender 5.2 toolkit for attaching separately generated high-detail heads, articulated hands, paws, or armor onto a base body via **Strategy A — Seam Concealment** (`tuck_cylindrical_stub` inside cuffs/bracers, `tuck_interior_core` inside head/helmet cavities with zero open holes), **Strategy B — Physical Watertight Welding** (`weld_boundary_parts` for exposed bare-skin seams), and **KDTree Pure-LBS Seam Weight Synchronization** (`sync_seam_weights_kdtree`) so spliced parts deform in 100% lockstep.
+5. **Stage 5 — Dual-Layer Rigging, Unified Contract & Dual Gate-3 Validation ([`scripts/local/rig_contract.py`](scripts/local/rig_contract.py), [`scripts/local/rig_biped_core.py`](scripts/local/rig_biped_core.py), [`scripts/local/verify_glbs.py`](scripts/local/verify_glbs.py))**:
+   - Enforces a strict **pure `DEF-*` deform tree** (zero `CTRL`/`MCH` contamination) separated from the `CTRL/MCH` control/IK layer, **Pure-LBS** skinning (`Preserve Volume = False`, `<= 4` bone weights/vert for 1:1 Godot/Unity/Unreal parity), **4 anti-collapse deformation mechanisms**, decoupled `glTF 2.0` exports (`model.glb` / `prop.glb`), **automatic `rig_profile.json` emission for BYOMocap**, and **Dual Gate-3 verification**:
+     - **Gate-3A (`ROM_Test` Deformation Gate — Humanoid Biped)**: Automated 120-frame stress test (`150°` overhead raise → T-Pose → chest hug → `135°` elbow flexion → `±90°` forearm twist) enforcing `Preserve Volume = False`, `<= 4` weights/vert, `< 0.25°` L/R clavicle symmetry, `0.0°` elbow axial twist, exact `45% / 85%` forearm twist split, and active shoulder/elbow helper push.
+     - **Gate-3B (`verify_glbs.py` Binary glTF 2.0 Gate — All Assets)**: Zero-dependency binary audit verifying pure `DEF-*` joints, attachment parent invariants (`DEF-weapon_root -> DEF-spine.001`), animation tracks, and standalone prop bounding-box extents.
+
+---
+
+## Why BYORig?
+
+| Dimension | Traditional DCC Pipeline | One-Click AI 3D Generators | **BYORig Approach** |
+|---|---|---|---|
+| **Asset Scope** | High per-asset manual labor across characters, creatures & props | Often produces fused, monolithic blobs with melted limbs/accessories | **Multi-Asset & Modular**: declarative manifests generate separate clean body/garment/creature/weapon parts across humanoids, quadrupeds, and static props |
+| **Topology & PBR** | Manual retopo & baking (days per asset) | Dense soup triangles + baked lighting shadows in albedo | **Quad Cage Primitives + Shadowless Cycles `EMIT` PBR**: clean joint edge-loops, neutral tangent normals, calibrated matte/metal roughness |
+| **Deformation & Engine Parity** | Easy to leak control bones or Dual-Quaternion (`Preserve Volume`) mismatches into game engines | Un-rigged or brittle auto-weights that collapse on `>90°` raises | **Contract-Enforced Pure-LBS + Dual-Layer Rig**: 0 `CTRL/MCH` leaks, `<= 4` weights/vert, `Preserve Volume = False`, 4 mechanical anti-collapse helpers |
+| **Upstream Handoff** | Ad-hoc bone naming per artist; retargeting breaks between projects | Incompatible skeletons with zero motion-pipeline contract | **Direct `BYOMocap` Handshake**: automatically emits `rig_profile.json` + decoupled `model.glb` / `weapon.glb` verified by zero-dep Gate-3 binary audit |
+| **Environment & Storage** | Fragile global Python installs & duplicated multi-GB weights per project | SaaS lock-in or monolithic notebooks | **`uv` + Blender 5.2 LTS + Fast HF Xet Runtime Fetch**: public weights stream directly to local NVMe at runtime (~15–45s on Colab), with optional `gdrive:byorig/` fallback mirror; per-game assets isolated cleanly in `gdrive:projects/<project>/` |
+
+### Built-In Highlight: 4 Pure-LBS Anti-Collapse Deformation Mechanisms
+
+Game engines (Godot 4, Unity, Unreal) evaluate **Pure Linear Blend Skinning (LBS)** (`Preserve Volume = False`, `<= 4` bone weights per vertex). Standard rigs that rely on Blender's Dual-Quaternion `Preserve Volume` look fine in Blender but collapse violently in-engine during `>90°` raises or wrist twists. `BYORig`'s biped rig (`scripts/local/rig_biped_core.py`) solves this non-destructively using **4 mechanical Pure-LBS mechanisms** baked cleanly into pure `DEF-*` bones on glTF export:
+
+| # | Mechanism | Failure Mode Solved | Engineering Implementation in `rig_biped_core.py` |
+|---|---|---|---|
+| **1** | **Axis-Aligned Clavicle Auto-Follow** (`MCH-clavicle_auto` → `DEF-clavicle.L/R`) | Overhead arm raises (`>90°`) pinch and indent the shoulder/trapezius when the clavicle stays static | Reads `MCH-arm_dir` acyclically in world space with `0.36×` scapulohumeral rhythm, clamped in local space (`0°` axial roll, `-6°..+42°` elevation, forward protraction on chest hugs) while keeping `CTRL-clavicle` free for manual overrides |
+| **2** | **Upper-Arm Reverse Twist Isolation** (`DEF-upper_arm_twist.01.L/R`) | Rotating the humerus around its axis twists the deltoid and upper sleeve into a pinched candy-wrapper | Parented directly to `DEF-clavicle` (bypassing `DEF-upper_arm` axial roll), driven by `COPY_LOCATION` (`DEF-upper_arm`) + `DAMPED_TRACK (+Y)` toward `DEF-forearm` — tracks 100% of swing with **0% humeral twist** |
+| **3** | **2-Segment Forearm `Swing & Y Twist`** (`DEF-forearm_twist.01 / .02`) | Pronating/supinating the wrist (`±90°`) collapses wrist volume under Pure-LBS or suffers Euler gimbal flips | Keeps `DEF-forearm` a strict **1-DOF elbow hinge (`0.0°` axial twist)** while driving `.01` (`45%`) and `.02` (`85%`) via quaternion-safe `SWING_TWIST_Y` drivers reading `DEF-hand` local Y twist (`±40.5° / ±76.5°` at `±90°`) |
+| **4** | **Anatomical Volume Push Helpers** (`DEF-shoulder_helper` & `DEF-elbow_helper`) | Extreme `150°` overhead raise creates a deltoid trough; `135°` elbow flexion flattens the olecranon tip under LBS | **4A (`DEF-shoulder_helper`)**: 50% midpoint bisect between `DEF-clavicle` and `DEF-upper_arm_twist.01` (halving per-segment LBS angle from `~70°` to `~34°`) + conditional `+1.2 cm` radial deltoid lift above T-Pose.<br>**4B (`DEF-elbow_helper`)**: Driven outward `+1.5 cm` along the posterior olecranon normal as elbow flexion passes `60°..135°` |
+
+---
+
+## Quantitative Gate Benchmarks
+
+Measured across real production builds (a `Humanoid Warrior` + `Polearm Staff` prop, and a `Quadruped Tiger`):
+
+| Asset & Gate | Metric | Measured Result | Engineering Target / Impact |
+|---|---|---:|---|
+| **Humanoid Warrior · Gate-1** | 4-View Crown / Sole Alignment Spread | **`0.29%` / `0.14%`** | `< 1.0%` cross-view scale lock |
+| **Humanoid Warrior · Gate-1** | Front A-Pose Arm Abduction (L / R) | **`32.6°` / `32.4°`** (`14/19` 3-seg slices) | Symmetric armpit clearance (prevents fused underarms) |
+| **Humanoid Warrior · Gate-2** | Raw 3D Body Mesh (`Pixal3D + TRELLIS.2`) | **`119,994 tris` · `0.00%` L/R sym err** | `10.78 / 10.64 cm` 3D armpit air-gap at `z = 1.12 m` |
+| **Humanoid Warrior · Gate-2** | Modular Garment Parts (`Tunic / Sash / Bracer`) | **`80.0K / 40.0K / 40.0K tris`** | Clean independent high-poly baking sources |
+| **Humanoid Warrior · Gate-3A (ROM)** | `150°` Overhead Symmetry & Shoulder Helper (`f029`) | **`37.38° / 37.38°` clav · `0.00 cm` dZ · `+1.05 cm` push** | `0.00°` L/R asymmetry, zero shoulder trough under Pure-LBS |
+| **Humanoid Warrior · Gate-3A (ROM)** | `135°` Elbow Flex & `±90°` Forearm Twist (`f090/f105/f120`) | **`0.00°` elbow twist · `+1.38 cm` push · `±40.5° / ±76.5°`** | Exact `45% / 85%` `SWING_TWIST_Y` split, `Preserve Volume = False`, `<= 4` weights |
+| **Humanoid Warrior · Gate-3B (glTF)** | Exported `character_model.glb` Contract | **`64` pure `DEF-*` · `10` meshes · `0` anims** | `DEF-weapon_root -> DEF-spine.001`, Pure-LBS 1:1 Godot parity |
+| **Polearm Staff (Prop) · Gate-3B** | Exported `weapon_staff.glb` Contract | **`1,008 tris` · `2.144 × 0.050 m`** | Standardized Ø `3.8 cm` grip zone, standalone `BoneAttachment3D` prop |
+| **Quadruped Tiger · Gate-3B** | Exported `quadruped_model.glb` Contract | **`52` joints · `3` meshes · `7` anims** | Full quadruped spine, 4 legs, articulated jaw & multi-segment tail |
+
+---
+
+## Quick Start
+
+> **Important — No Model Weights Included**: This repository contains **zero** AI model weights or proprietary character `.blend` files. Follow **[docs/MODEL_DOWNLOADS.md](docs/MODEL_DOWNLOADS.md)** to configure environments — default `Pixal3D + TRELLIS.2 + BiRefNet` weights download automatically via HuggingFace Xet at runtime (with optional `gdrive:byorig/01_models/` fallback mirror), or swap in alternative 3D generators such as **Hunyuan3D** or **Tripo**. See **[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)** for upstream model license terms.
+
+### 0. Environment Setup (`uv` + Blender 5.2 LTS)
+
+Install [`uv`](https://docs.astral.sh/uv/) if not already installed, then clone and sync:
+
+```bash
+git clone https://github.com/aigengame/BYORig.git
+cd BYORig
+
+# Core environment (Stage 2 View Prep + Stage 5 Gate-3 glTF Validator)
+uv sync
+
+# Add GPU / ComfyUI 3D-gen & Drive-cacher dependencies when running Stage 3
+uv sync --extra gpu
+
+# Optional: run unit tests & lint
+uv sync --extra dev
+uv run --no-sync pytest -v
+```
+
+Install **Blender 5.2 LTS+** (`5.2.1 LTS` verified) for Stages 3–5 local geometry audit, baking, and rigging.
+
+### 1. Stage 1 — Generate 2D Turnaround / Breakdown Sheets (`ImageGen`)
+
+Before running any 3D model, generate clean 2D orthographic inputs using your preferred ImageGen tool (full copy-paste prompt templates in [`docs/IMAGEGEN_GUIDE.md`](docs/IMAGEGEN_GUIDE.md)):
+
+- **De-Lit / Shadowless Diffuse Lighting (Mandatory)**: Prompt explicitly for *"flat even shadowless diffuse studio lighting, zero cast shadows, zero rim light, solid uniform neutral grey background"* so dark shadows are NEVER baked into your PBR Albedo.
+- **Humanoid Characters (4-View Turnaround)**: Strict bilateral symmetry, **35°–45° relaxed A-Pose** with wide clear armpit air-gaps (prevents arm-to-torso fusion), subtle `5°–10°` posterior elbow micro-bend, neutral thumbs-forward forearms, and **bare/fitted base body separated from loose garments** (tunic/sash/armor on separate sheets).
+- **Quadrupeds & Non-Humanoid Creatures (4-View Turnaround)**: Neutral standing pose with clear daylight gaps between all 4 legs, **straight horizontal tail** (never curled against flanks), plus an optional separate head/jaw close-up sheet.
+- **Weapons, Garments & Props (Exploded / Callout Breakdown)**: Straight along principal axes, **unheld (zero hands)**, zero callout text overlapping silhouettes, and standardized grip geometry (e.g., `Ø 3.8 cm` cylindrical grip zone for polearms).
+
+### 2. Stage 2 — Split Multi-View Turnaround & Gate-1 Audit
+```bash
+# Humanoid character turnaround (enables armpit & A-Pose check)
+uv run --no-sync python scripts/local/prepare_views.py \
+  --sheet path/to/character_4view.png \
+  --out-dir outputs/views \
+  --prefix hero_body \
+  --views front,left,back,right \
+  --asset-type humanoid
+
+# Non-humanoid quadruped or prop breakdown sheet
+uv run --no-sync python scripts/local/prepare_views.py \
+  --sheet path/to/creature_or_prop_sheet.png \
+  --out-dir outputs/views \
+  --prefix tiger \
+  --views front,left,back,right \
+  --asset-type quadruped   # or: prop
+```
+
+### 3. Stage 3 — Run Multi-View 3D Generation & Gate-2 Audit
+```bash
+# Default (fastest on Colab GPU): streams Pixal3D + TRELLIS.2 + BiRefNet via HuggingFace Xet straight to NVMe
+uv run --no-sync python scripts/colab/run_multiview_3d.py \
+  --manifest configs/manifests/prop_or_creature.example.json \
+  --input-dir outputs/views \
+  --out-dir outputs/stage3 \
+  --comfy-dir /path/to/ComfyUI \
+  --comfy-python /path/to/comfyui-venv/bin/python \
+  --rclone-remote gdrive:byorig   # optional: automatic NVMe fallback if HF is unreachable
+
+# (Optional) One-time mirror cache to Google Drive (gdrive:byorig/01_models/) for outage fallback or private weights
+uv run --no-sync python scripts/colab/cache_models_to_drive.py \
+  --drive-remote gdrive:byorig --precision both
+
+# Local Blender 5.2 Gate-2 geometry + multi-view EEVEE audit
+blender -b --python scripts/local/audit_raw_glbs.py -- \
+  --manifest configs/manifests/prop_or_creature.example.json \
+  --raw-dir outputs/stage3/raw \
+  --out-dir outputs/stage3/qc
+```
+
+### 4. Stage 4 & 5 — Retopo/ORM Pack, Optional Part Splicing, Dual-Layer Rig & Gate-3A/3B
+```bash
+# Stage 4A (Standalone ORM Packer — pure Python, glTF 2.0 R=AO / G=Roughness / B=Metallic)
+uv run --no-sync python scripts/local/pack_pbr_orm.py \
+  --ao textures/asset_ao.png \
+  --roughness textures/asset_roughness.png \
+  --metallic textures/asset_metallic.png \
+  --out textures/asset_orm.png
+
+# Stage 4B (Optional Garment Shrinkwrap & Anti-Poke-Through Clearance over Body)
+blender -b --python scripts/local/fit_garment.py -- \
+  --blend-in outputs/assembled.blend --blend-out outputs/fitted.blend \
+  --garment Character_Tunic --target Character_Body \
+  --mode outside-clearance --offset-m 0.005 --sync-weights
+
+# Stage 4C (Optional Watertight & Manifold Topology Audit — solid props/bodies or open garments)
+blender -b --python scripts/local/audit_topology.py -- \
+  --in outputs/weapon_staff.glb --expect-watertight
+
+# Stage 4D (Optional Modular Part Splicing — conceal cavity, physically weld, or KDTree weight-sync)
+blender -b --python scripts/local/splice_parts.py -- \
+  --blend-in outputs/assembled.blend --blend-out outputs/spliced.blend \
+  --mode tuck-core --base Character_Body --detail Character_Head --cavity-center 0,0,1.65
+
+# Stage 5 — Build landmark-driven 64-bone Pure-DEF + CTRL/MCH biped rig, run 120f Gate-3A ROM audit,
+# and auto-emit BYOMocap rig_profile.json
+blender -b --python scripts/local/rig_biped_core.py -- \
+  --landmarks configs/landmarks/biped_humanoid.example.json \
+  --blend-out outputs/hero_rigged.blend \
+  --profile-out outputs/hero_rig_profile.json \
+  --rom-test \
+  --rom-metrics-out outputs/gate3a_rom_metrics.json
+
+# Or run standalone Gate-3A ROM audit on any already-skinned biped .blend
+blender -b --python scripts/local/rig_biped_core.py -- \
+  --blend-in outputs/hero_rigged.blend \
+  --audit-rom-only \
+  --rom-metrics-out outputs/gate3a_rom_metrics.json
+
+# Gate-3B binary glTF 2.0 contract verification (rigged model, decoupled anims, and/or standalone prop)
+uv run --no-sync python scripts/local/verify_glbs.py \
+  --model outputs/character_model.glb \
+  --prop outputs/weapon_staff.glb \
+  --attach-bone DEF-weapon_root \
+  --attach-parent DEF-spine.001
+```
+
+### 5. Seamless Handoff to `BYOMocap`
+Pass the generated `outputs/hero_rigged.blend` and `outputs/hero_rig_profile.json` directly into **[BYOMocap](https://github.com/aigengame/BYOMocap)**'s Coupled-IK retargeter:
+
+```bash
+blender -b --python /path/to/BYOMocap/scripts/local/retarget_coupled_ik.py -- \
+  --blend-in outputs/hero_rigged.blend \
+  --rig-profile outputs/hero_rig_profile.json \
+  --config path/to/action_recipe.json \
+  --export-glb-dir outputs/godot_export
+```
+
+---
+
+## License
+
+- `BYORig` source code, configuration templates, and documentation: **[MIT License](LICENSE)**.
+- Upstream AI models, ComfyUI, and Blender are licensed separately by their respective authors: see **[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)**.

@@ -1,0 +1,40 @@
+[project]
+name = "byorig"
+version = "0.1.0"
+description = "BYORig (Build Your Own Rig): Modular 2D-to-Game-Ready 3D Asset & Rigging Pipeline for Humanoids, Creatures, and Props"
+readme = "README.md"
+requires-python = ">=3.10,<3.13"
+dependencies = [
+    "numpy>=1.26,<3",
+    "pillow>=10.0",
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+# On-demand GPU / 3D mesh-processing dependencies for Stage 2 (ComfyUI Pixal3D / TRELLIS.2 / Drive cacher)
+gpu = [
+    "huggingface-hub>=0.25",
+    "hf-transfer>=0.1.8",
+    "trimesh>=4.4",
+    "pygltflib>=1.16",
+    "scipy>=1.12",
+    "scikit-image>=0.22",
+]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.6",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "SIM", "RUF"]
+ignore = ["E501"]

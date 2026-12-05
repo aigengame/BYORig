@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1060 256" width="1060" height="256" role="img" aria-label="BYORig Modular 5-Stage Pipeline Architecture">
+  <defs>
+    <linearGradient id="bgPipe5" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#090E1A"/>
+      <stop offset="100%" stop-color="#0F172A"/>
+    </linearGradient>
+    <linearGradient id="cardGrad5" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#1E293B"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <marker id="arr5" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748B"/>
+    </marker>
+    <marker id="arrGreen5" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#34D399"/>
+    </marker>
+  </defs>
+
+  <rect x="2" y="2" width="1056" height="252" rx="14" fill="url(#bgPipe5)" stroke="#1E293B" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="22" y="30" fill="#F8FAFC" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="14" font-weight="800">BYORig — Standalone Modular 5-Stage 3D Asset &amp; Rig Pipeline</text>
+  <text x="1038" y="30" text-anchor="end" fill="#94A3B8" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,sans-serif" font-size="10.5" font-weight="600">Humanoids · Quadrupeds · Weapons &amp; Props · Blender 5.2 LTS · uv</text>
+
+  <!-- Stage 1: ImageGen -->
+  <g transform="translate(20, 50)">
+    <rect width="186" height="126" rx="10" fill="url(#cardGrad5)" stroke="#A78BFA" stroke-opacity="0.7" stroke-width="1.3"/>
+    <rect x="10" y="10" width="108" height="18" rx="9" fill="#2E1065" stroke="#A78BFA" stroke-opacity="0.6"/>
+    <text x="64" y="22.3" text-anchor="middle" fill="#DDD6FE" font-family="sans-serif" font-size="8.3" font-weight="700">STAGE 1 · IMAGEGEN</text>
+    <text x="11" y="46" fill="#F8FAFC" font-family="sans-serif" font-size="12" font-weight="700">2D Multi-View Sheets</text>
+    <text x="11" y="63" fill="#CBD5E1" font-family="monospace" font-size="9">docs/IMAGEGEN_GUIDE.md</text>
+    <text x="11" y="81" fill="#94A3B8" font-family="sans-serif" font-size="9.2">• Turnaround / Breakdown</text>
+    <text x="11" y="96" fill="#94A3B8" font-family="sans-serif" font-size="9.2">• De-lit flat diffuse light</text>
+    <text x="11" y="111" fill="#94A3B8" font-family="sans-serif" font-size="9.2">• Symmetrical A-Pose / parts</text>
+  </g>
+  <line x1="206" y1="113" x2="224" y2="113" stroke="#64748B" stroke-width="1.7" marker-end="url(#arr5)"/>
+
+  <!-- Stage 2: View Prep & Gate-1 -->
+  <g transform="translate(228, 50)">
+    <rect width="186" height="126" rx="10" fill="url(#cardGrad5)" stroke="#F59E0B" stroke-opacity="0.7" stroke-width="1.3"/>
+    <rect x="10" y="10" width="82" height="18" rx="9" fill="#451A03" stroke="#F59E0B" stroke-opacity="0.6"/>
+    <text x="51" y="22.3" text-anchor="middle" fill="#FDE68A" font-family="sans-serif" font-size="8.3" font-weight="700">STAGE 2 · CPU</text>
+    <text x="11" y="46" fill="#F8FAFC" font-family="sans-serif" font-size="12" font-weight="700">View Prep &amp; Gate-1</text>
+    <text x="11" y="63" fill="#CBD5E1" font-family="monospace" font-size="9">prepare_views.py</text>
+    <text x="11" y="81" fill="#94A3B8" font-family="sans-serif" font-size="9.2">• Equal-scale 2/3/4 split</text>
+    <text x="11" y="96" fill="#94A3B8" font-family="sans-serif" font-size="9.2">• Alignment spread check</text>
+    <text x="11" y="111" fill="#94A3B8" font-family="sans-serif" font-size="9.2">• Optional A-Pose audit</text>
+  </g>
+  <line x1="414" y1="113" x2="432" y2="113" stroke="#64748B" stroke-width="1.7" marker-end="url(#arr5)"/>
+
+  <!-- Stage 3: Multi-View 3D & Gate-2 -->
+  <g transform="translate(436, 50)">
+    <rect width="192" height="126" rx="10" fill="url(#cardGrad5)" stroke="#FB923C" stroke-opacity="0.7" stroke-width="1.3"/>
+    <rect x="10" y="10" width="84" height="18" rx="9" fill="#431407" stroke="#FB923C" stroke-opacity="0.6"/>
+    <text x="52" y="22.3" text-anchor="middle" fill="#FDBA74" font-family="sans-serif" font-size="8.3" font-weight="700">STAGE 3 · GPU</text>
+    <text x="11" y="46" fill="#F8FAFC" font-family="sans-serif" font-size="12" font-weight="700">Multi-View 3D &amp; Gate-2</text>
+    <text x="11" y="63" fill="#CBD5E1" font-family="monospace" font-size="9">run_multiview_3d.py</text>
+    <text x="11" y="81" fill="#94A3B8" font-family="sans-serif" font-size="9.2">• Manifest Pixal3D+TRELLIS.2</text>
+    <text x="11" y="96" fill="#94A3B8" font-family="sans-serif" font-size="9.2">• Auto BF16 (G4) / INT8 (L4)</text>
+    <text x="11" y="111" fill="#94A3B8" font-family="sans-serif" font-size="9.2">• audit_raw_glbs.py (Blender)</text>
+  </g>
+  <line x1="628" y1="113" x2="646" y2="113" stroke="#64748B" stroke-width="1.7" marker-end="url(#arr5)"/>
+
+  <!-- Stage 4: Retopo, UV & PBR -->
+  <g transform="translate(650, 50)">
+    <rect width="186" height="126" rx="10" fill="url(#cardGrad5)" stroke="#38BDF8" stroke-opacity="0.7" stroke-width="1.3"/>
+    <rect x="10" y="10" width="104" height="18" rx="9" fill="#082F49" stroke="#38BDF8" stroke-opacity="0.6"/>
+    <text x="62" y="22.3" text-anchor="middle" fill="#BAE6FD" font-family="sans-serif" font-size="8.3" font-weight="700">STAGE 4 · BLENDER</text>
+    <text x="11" y="46" fill="#F8FAFC" font-family="sans-serif" font-size="12" font-weight="700">Retopo, ORM &amp; Splice</text>
+    <text x="11" y="63" fill="#CBD5E1" font-family="monospace" font-size="9">retopo + orm + splice</text>
+    <text x="11" y="81" fill="#94A3B8" font-family="sans-serif" font-size="9.2">• Quad cage &amp; EMIT PBR</text>
+    <text x="11" y="96" fill="#94A3B8" font-family="sans-serif" font-size="9.2">• glTF ORM channel pack</text>
+    <text x="11" y="111" fill="#94A3B8" font-family="sans-serif" font-size="9.2">• Optional part splice/weld</text>
+  </g>
+  <line x1="836" y1="113" x2="854" y2="113" stroke="#34D399" stroke-width="1.7" marker-end="url(#arrGreen5)"/>
+
+  <!-- Stage 5: Dual-Layer Rig & Gate-3 -->
+  <g transform="translate(858, 50)">
+    <rect width="182" height="126" rx="10" fill="url(#cardGrad5)" stroke="#34D399" stroke-opacity="0.8" stroke-width="1.4"/>
+    <rect x="10" y="10" width="110" height="18" rx="9" fill="#064E3B" stroke="#34D399" stroke-opacity="0.6"/>
+    <text x="65" y="22.3" text-anchor="middle" fill="#A7F3D0" font-family="sans-serif" font-size="8.3" font-weight="700">STAGE 5 · CONTRACT</text>
+    <text x="11" y="46" fill="#F8FAFC" font-family="sans-serif" font-size="12" font-weight="700">Rig &amp; Gate-3 Audit</text>
+    <text x="11" y="63" fill="#CBD5E1" font-family="monospace" font-size="9">rig_contract + archetypes</text>
+    <text x="11" y="81" fill="#94A3B8" font-family="sans-serif" font-size="9.2">• Pure DEF-* + CTRL/MCH</text>
+    <text x="11" y="96" fill="#94A3B8" font-family="sans-serif" font-size="9.2">• Pure-LBS (&lt;=4 weights)</text>
+    <text x="11" y="111" fill="#94A3B8" font-family="sans-serif" font-size="9.2">• verify_glbs.py check</text>
+  </g>
+
+  <!-- Bottom Contract Bar -->
+  <g transform="translate(20, 192)">
+    <rect width="1020" height="46" rx="9" fill="#0B1220" stroke="#334155" stroke-width="1.1"/>
+    <text x="16" y="19" fill="#34D399" font-family="sans-serif" font-size="10.5" font-weight="700">DELIVERABLES &amp; UPSTREAM HANDOFF CONTRACT</text>
+    <text x="16" y="36" fill="#CBD5E1" font-family="monospace" font-size="9.6">character_rigged_rom.blend  +  rig_profile.json (→ BYOMocap)  +  character_model.glb  +  weapon / prop .glb (→ Godot 4 / Unity / Unreal)</text>
+  </g>
+</svg>

@@ -1,0 +1,27 @@
+# Python & uv
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# Secrets & local configs
+.env
+.env.*
+*rclone.conf
+
+# Blender & 3D outputs / model caches
+*.blend
+*.blend1
+*.blend2
+*.glb
+*.safetensors
+outputs/
+models/
+.local_cache/
+
+# OS & editor
+.DS_Store
+.vscode/
+.idea/
