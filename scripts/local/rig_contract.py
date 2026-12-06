@@ -15,6 +15,8 @@ import json
 import os
 from pathlib import Path
 
+DEFAULT_PURE_LBS_MAX_WEIGHTS = 4
+
 DEFAULT_SMPL_TO_CTRL = {
     "0": "CTRL-hips",
     "3": "CTRL-spine.001",
@@ -66,11 +68,17 @@ def build_byomocap_rig_profile(
     archetype: str = "biped_weapon",
     description: str = "",
 ) -> dict:
-    """Build a BYOMocap-compatible `rig_profile.json` dictionary from a BYORig character spec."""
+    """Build a BYOMocap-compatible `rig_profile.json` dictionary from a BYORig character spec.
+
+    Includes an advisory `engine_contract` metadata block recording Pure-LBS invariants,
+    weapon socket name, and Godot 4 import hints (additive metadata; non-breaking for BYOMocap
+    and not enforced by `verify_glbs.py`).
+    """
     ws = weapon_spec or {}
     weapon_enabled = ws.get("enabled")
     if weapon_enabled is None:
         weapon_enabled = archetype == "biped_weapon" or bool(weapon_mesh_name)
+    weapon_bone = (ws.get("weapon_bone") or "DEF-weapon_root") if weapon_enabled else ""
     profile: dict = {
         "name": name,
         "archetype": archetype,
@@ -87,27 +95,30 @@ def build_byomocap_rig_profile(
     if weapon_enabled:
         profile["weapon_spec"] = {
             "enabled": True,
-            "weapon_bone": ws.get("weapon_bone", "DEF-weapon_root"),
-            "parent_bone": ws.get("parent_bone", "DEF-spine.001"),
+            "weapon_bone": weapon_bone,
+            "parent_bone": ws.get("parent_bone") or "DEF-spine.001",
             "length_m": float(ws.get("length_m", 2.14)),
             "grip_radius_m": float(ws.get("grip_radius_m", 0.019)),
             "grip_l_rest_offset_y": float(ws.get("grip_l_rest_offset_y", 0.28)),
-            "ctrl_weapon_bone": ws.get("ctrl_weapon_bone", "CTRL-weapon"),
-            "mch_grip_r_bone": ws.get("mch_grip_r_bone", "MCH-grip.R"),
-            "mch_grip_l_bone": ws.get("mch_grip_l_bone", "MCH-grip.L"),
+            "ctrl_weapon_bone": ws.get("ctrl_weapon_bone") or "CTRL-weapon",
+            "mch_grip_r_bone": ws.get("mch_grip_r_bone") or "MCH-grip.R",
+            "mch_grip_l_bone": ws.get("mch_grip_l_bone") or "MCH-grip.L",
         }
     else:
         profile["weapon_spec"] = {"enabled": False}
+    engine_contract: dict = {
+        "pure_lbs_preserve_volume": False,
+        "pure_lbs_max_weights": DEFAULT_PURE_LBS_MAX_WEIGHTS,
+        "weapon_socket": weapon_bone,
+    }
     if archetype.startswith("biped"):
         profile["smpl_to_ctrl"] = dict(DEFAULT_SMPL_TO_CTRL)
         profile["def_bones"] = dict(DEFAULT_BIPED_DEF_BONES)
-    profile["engine_contract"] = {
-        "godot_humanoid_retarget": False,
-        "animations_importer": "animation_library",
-        "pure_lbs_preserve_volume": False,
-        "pure_lbs_max_weights": 4,
-        "weapon_socket": profile["weapon_spec"]["weapon_bone"] if weapon_enabled else "",
-    }
+        engine_contract["animations_importer"] = "animation_library"
+        engine_contract["godot_humanoid_retarget"] = False
+    else:
+        engine_contract["animations_importer"] = "scene"
+    profile["engine_contract"] = engine_contract
     return profile
 
 
@@ -144,7 +155,7 @@ def verify_pure_def_tree(arm_obj, def_prefix: str = "DEF-", ctrl_prefixes: tuple
 def enforce_pure_lbs_modifiers(
     meshes: list,
     arm_obj=None,
-    max_weights: int = 4,
+    max_weights: int = DEFAULT_PURE_LBS_MAX_WEIGHTS,
     clean_threshold: float = 0.01,
 ) -> None:
     """Enforce Pure-LBS (`use_deform_preserve_volume = False`) and <=4 weights/vert for game-engine parity."""
