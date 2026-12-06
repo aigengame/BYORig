@@ -12,6 +12,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "scripts" / "local"))
 sys.path.insert(0, str(REPO_ROOT / "scripts" / "colab"))
 
+import audit_topology as topo_mod  # noqa: E402
+import build_biped_cage as cage_mod  # noqa: E402
 import pack_pbr_orm as orm  # noqa: E402
 import prepare_views as pv  # noqa: E402
 import rig_contract as rc  # noqa: E402
@@ -256,3 +258,79 @@ def test_unwrap_uv_pure_python_metrics_and_validation() -> None:
     ]:
         with pytest.raises(ValueError):
             uv_mod.unwrap_mesh_uv(None, **bad_kwargs)
+
+
+def test_biped_cage_8zone_pure_quad_invariants_and_joint_audit(tmp_path: Path) -> None:
+    lm_path = REPO_ROOT / "configs" / "landmarks" / "biped_humanoid.example.json"
+    landmarks = cage_mod.load_biped_landmarks(lm_path)
+    verts, quads, meta = cage_mod.build_biped_cage_mesh_data(landmarks, forearm_rings=6, shin_rings=4)
+
+    # 1. Global pure-quad, watertight, consistent winding, zero asymmetry
+    chk = cage_mod.verify_pure_quad_watertight(verts, quads)
+    assert chk["quad_ratio_pct"] == 100.0
+    assert chk["is_watertight"] is True
+    assert chk["boundary_edges"] == 0
+    assert chk["non_manifold_edges"] == 0
+    assert chk["flipped_shared_edges"] == 0
+    assert chk["loose_verts"] == 0
+    assert chk["degenerate_faces"] == 0
+    assert chk["connected_components"] == 1
+    assert chk["asymmetric_verts"] == 0
+
+    # 2. Verify TRUE 3-outside / 1-inside diamond hinge invariants at elbows & knees
+    adj: dict[int, set[int]] = {}
+    for q in quads:
+        for i in range(4):
+            u, v = q[i], q[(i + 1) % 4]
+            adj.setdefault(u, set()).add(v)
+            adj.setdefault(v, set()).add(u)
+
+    for side in ("L", "R"):
+        elbow = meta["arms"][side]["elbow_hinge"]
+        knee = meta["legs"][side]["knee_hinge"]
+        assert elbow["outer_rings"] == 3 and elbow["inner_rings"] == 1
+        assert len(elbow["outer_apex_chain"]) == 5 and len(elbow["inner_crease_chain"]) == 3
+        assert knee["outer_rings"] == 3 and knee["inner_rings"] == 1
+        assert len(knee["outer_apex_chain"]) == 5 and len(knee["inner_crease_chain"]) == 3
+        # Lateral diamond transition poles must have valence 5
+        for pole_vi in elbow["diamond_poles"] + knee["diamond_poles"]:
+            assert len(adj[pole_vi]) == 5
+        assert meta["arms"][side]["armpit_buffer_rings"] >= 3
+        assert meta["arms"][side]["forearm_twist_rings"] == 6
+        assert meta["legs"][side]["oblique_hip_rings"] >= 3
+        assert meta["legs"][side]["shin_rings"] == 4
+
+    # 3. Standalone hinge limb primitive is strictly watertight & pure quad
+    v_limb, q_limb, _ = cage_mod.build_hinge_limb_mesh_data(
+        landmarks["shoulder_l"], landmarks["elbow_l"], landmarks["wrist_l"], outer_dir=(0.0, 1.0, 0.0)
+    )
+    chk_limb = cage_mod.verify_pure_quad_watertight(v_limb, q_limb)
+    assert chk_limb["is_watertight"] is True
+    assert chk_limb["flipped_shared_edges"] == 0
+    assert chk_limb["quad_ratio_pct"] == 100.0
+
+    # 4. Landmark-aware joint topology audit PASSES on generated cage & FAILS on coarse cube
+    edges = list({(min(q[i], q[(i + 1) % 4]), max(q[i], q[(i + 1) % 4])) for q in quads for i in range(4)})
+    jrep_ok = topo_mod.audit_biped_joint_topology(verts, edges, landmarks)
+    assert jrep_ok["status"] == "PASS"
+    assert jrep_ok["failures"] == []
+    json.dumps(jrep_ok, allow_nan=False)
+
+    # Coarse 8-vertex cube covering the same bounding box must FAIL joint readiness checks
+    cube_verts = [
+        (x, y, z) for x in (-0.5, 0.5) for y in (-0.2, 0.2) for z in (0.0, 1.8)
+    ]
+    cube_edges = [(0, 1), (1, 3), (3, 2), (2, 0), (4, 5), (5, 7), (7, 6), (6, 4), (0, 4), (1, 5), (2, 6), (3, 7)]
+    jrep_bad = topo_mod.audit_biped_joint_topology(cube_verts, cube_edges, landmarks)
+    assert jrep_bad["status"] == "FAIL"
+    assert len(jrep_bad["failures"]) > 0
+
+    # 5. Parameter & landmark validation
+    with pytest.raises(ValueError):
+        cage_mod.build_biped_cage_mesh_data(landmarks, forearm_rings=2)
+    bad_lm_path = tmp_path / "bad_lm.json"
+    bad_lm_path.write_text(json.dumps({"landmarks": {"hips": [0.0, 0.0, 1.0]}}), encoding="utf-8")
+    with pytest.raises(ValueError):
+        cage_mod.load_biped_landmarks(bad_lm_path)
+    with pytest.raises(ValueError):
+        topo_mod.load_biped_landmarks_json(bad_lm_path)
