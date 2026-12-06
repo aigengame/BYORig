@@ -67,8 +67,9 @@
 3. **Stage 3 — Manifest 驱动的多视角 3D 与 PBR 纹理生成 + Gate-2 审计（[`scripts/colab/run_multiview_3d.py`](scripts/colab/run_multiview_3d.py)、[`scripts/local/audit_raw_glbs.py`](scripts/local/audit_raw_glbs.py)）**：
    - **默认模型栈**：基于声明式 JSON 清单（[`configs/manifests/`](configs/manifests/)）调用 ComfyUI 原生 **Pixal3D Multi-View + TRELLIS.2 + BiRefNet**；`run_multiview_3d.py` 提交等效无头 API Prompt（交互式 ComfyUI GUI 参考模板见 [`workflows/3d_pixal3d_multi_views_official.json`](workflows/3d_pixal3d_multi_views_official.json)），一步同时合成高模 3D 几何与内嵌 `2048×2048` 全套 PBR 贴图（`Base Color`、`Metallic`、`Roughness`、`Normal`、`AO`）。按显存自动选择 **BF16**（`>= 36 GB`，G4）或 **INT8 ConvRot**（`24 GB`，L4），节点缺失严格 fail-closed。
    - **模型可自由替换**：Stage 3 仅通过 `raw/<part>.glb` 文件契约与下游解耦——用户可按需替换为 **Hunyuan3D-2/2.1**、**TripoSG / Tripo3D**、**Meshy / Rodin** 或手工雕刻高模，无缝接入 Stage 4–5（详见 [`docs/MODEL_DOWNLOADS.md`](docs/MODEL_DOWNLOADS.md)）。本地 Blender 5.2 Gate-2 审计自动按 Z 轴高度（人形）或最大维度（非人形道具/生物）归一化并渲染多视图 QC。
-4. **Stage 4 — 重拓扑、着装 Shrinkwrap、水密审计、PBR ORM 聚合与可选精细部位拼接（[`scripts/local/retopo_bake_core.py`](scripts/local/retopo_bake_core.py)、[`scripts/local/fit_garment.py`](scripts/local/fit_garment.py)、[`scripts/local/audit_topology.py`](scripts/local/audit_topology.py)、[`scripts/local/pack_pbr_orm.py`](scripts/local/pack_pbr_orm.py)、[`scripts/local/splice_parts.py`](scripts/local/splice_parts.py)）**：
-   - **重拓扑与 Cycles `EMIT` PBR 重烘焙（`retopo_bake_core.py`）**：资产无关的 Blender 5.2 函数库，提供原始 GLB 归一化、无扭转管状四边面生成（`build_tube_rings_bmesh`，适用于四肢、尾巴、长棍及柱状道具）、开放边界平滑、双遍 Shrinkwrap，以及**无阴影 Cycles `EMIT` Albedo + Normal + Roughness + AO + 可选 Metallic 烘焙**，并默认自动聚合 glTF 2.0 **ORM** 贴图（`R=AO, G=Roughness, B=Metallic`）。
+4. **Stage 4 — 重拓扑、UV 展平、着装 Shrinkwrap、水密审计、PBR 烘焙/ORM 聚合与可选精细部位拼接（[`scripts/local/retopo_bake_core.py`](scripts/local/retopo_bake_core.py)、[`scripts/local/unwrap_uv.py`](scripts/local/unwrap_uv.py)、[`scripts/local/fit_garment.py`](scripts/local/fit_garment.py)、[`scripts/local/audit_topology.py`](scripts/local/audit_topology.py)、[`scripts/local/pack_pbr_orm.py`](scripts/local/pack_pbr_orm.py)、[`scripts/local/splice_parts.py`](scripts/local/splice_parts.py)）**：
+   - **重拓扑与 Cycles `EMIT` PBR 重烘焙（`retopo_bake_core.py`）**：资产无关的 Blender 5.2 函数库，提供原始 GLB 归一化、无扭转管状四边面生成（`build_tube_rings_bmesh`，适用于四肢、尾巴、长棍及柱状道具）、开放边界平滑、双遍 Shrinkwrap，以及**无阴影 Cycles `EMIT` Albedo + Normal + Roughness + AO + 可选 Metallic 烘焙**，并默认自动聚合 glTF 2.0 **ORM** 贴图（`R=AO, G=Roughness, B=Metallic`）。UV 展平统一复用 `unwrap_uv.py`，并支持 `reunwrap=False` 以在重烘焙时保留手工精调 UV。
+   - **独立 UV 展平与 UV 质量审计（`unwrap_uv.py`）**：可复用 Blender 5.2 CLI 与函数库，支持 `--method smart`（硬表面/道具自动 Smart UV Project）与 `--method seam`（按已有 Seam 或 `--auto-seam-angle` 锐边标缝执行 Angle-Based LSCM 展开）、纹素密度归一（`average_islands_scale`）、轮廓装箱（`pack_islands`），以及 fail-closed `--audit-only` UV 门禁审计（UV 岛数量、`[0, 1]^2` 越界检查、零面积退化 UV 面、UV 覆盖率 %）。
    - **可选着装 Shrinkwrap 与防穿模贴合工具（`fit_garment.py`）**：独立 CLI，同时支持向高模扫描贴合（`--mode surface`）与相对内层素体的外表面防穿模净空贴合（`--mode outside-clearance --offset-m 0.005`，仅把穿入素体的衣片推回外部并保留自然褶皱），并支持一键同步素体→服装 Pure-LBS 权重（`--sync-weights`）。
    - **可选水密性与流形拓扑审计（`audit_topology.py`）**：零外部依赖的 Blender `bmesh` CLI，可审计任意 `.blend` / `.glb`：对闭合素体/武器/焊接体启用 `--expect-watertight` 硬检水密性；对合法的开放式服装壳（如短袖短打/护腕）支持精确统计开放边界环数（`--max-boundary-loops`）并硬检 `0` 非流形边、孤立顶点、碎面孤岛与四边面占比。
    - **独立 PBR ORM 通道聚合工具（`pack_pbr_orm.py`）**：纯 Python（`Pillow + NumPy`）独立 CLI，将分散的 AO / Roughness / Metallic 贴图聚合为标准 `*_orm.png`（直接适配 glTF 2.0 / Godot 4 / Unity / Unreal，GPU 贴图采样开销降至 1/3）。
@@ -199,28 +200,37 @@ blender -b --python scripts/local/audit_raw_glbs.py -- \
   --out-dir outputs/stage3/qc
 ```
 
-### 4. Stage 4 & 5 — 重拓扑/贴合/拓扑/ORM/拼接、双层绑骨与 Gate-3A/3B 门禁
+### 4. Stage 4 & 5 — 重拓扑/UV/贴合/拓扑/ORM/拼接、双层绑骨与 Gate-3A/3B 门禁
 > 说明：重拓扑与 Cycles 烘焙（`scripts/local/retopo_bake_core.py`）以及蒙皮归一化/glTF 导出（`scripts/local/rig_contract.py`）作为可复用 Blender Python 核心库，由具体项目的资产组装脚本调用，将 `outputs/stage3/raw/*.glb` 组装为 `outputs/assembled.blend` 并导出 `outputs/character_model.glb` / `outputs/weapon_staff.glb`。以下为可直接独立执行的 Stage 4–5 CLI：
 
 ```bash
-# Stage 4A（独立 PBR ORM 通道聚合 — 纯 Python，glTF 2.0 标准 R=AO / G=Roughness / B=Metallic）
+# Stage 4A（独立 UV 展平与质量审计 — 支持 smart / seam LSCM + 纹素密度归一 + 轮廓装箱）
+blender -b --python scripts/local/unwrap_uv.py -- \
+  --in outputs/assembled.blend --out outputs/unwrapped.blend \
+  --method smart --margin 0.008 --json-out outputs/uv_audit.json
+
+# 或只审计已有手工 UV 不改写（配合烘焙时传 reunwrap=False 保留手工 UV）
+blender -b --python scripts/local/unwrap_uv.py -- \
+  --in outputs/unwrapped.blend --audit-only --min-coverage-pct 30
+
+# Stage 4B（独立 PBR ORM 通道聚合 — 纯 Python，glTF 2.0 标准 R=AO / G=Roughness / B=Metallic）
 uv run --no-sync python scripts/local/pack_pbr_orm.py \
   --ao textures/asset_ao.png \
   --roughness textures/asset_roughness.png \
   --metallic textures/asset_metallic.png \
   --out textures/asset_orm.png
 
-# Stage 4B（可选着装 Shrinkwrap 与防穿模外表面净空贴合）
+# Stage 4C（可选着装 Shrinkwrap 与防穿模外表面净空贴合）
 blender -b --python scripts/local/fit_garment.py -- \
   --blend-in outputs/assembled.blend --blend-out outputs/fitted.blend \
   --garment Character_Tunic --target Character_Body \
   --mode outside-clearance --offset-m 0.005 --sync-weights
 
-# Stage 4C（可选水密性与流形拓扑审计 — 闭合资产启用 --expect-watertight，开放服装用 --max-boundary-loops）
+# Stage 4D（可选水密性与流形拓扑审计 — 闭合资产启用 --expect-watertight，开放服装用 --max-boundary-loops）
 blender -b --python scripts/local/audit_topology.py -- \
   --in outputs/weapon_staff.glb --expect-watertight
 
-# Stage 4D（可选精细部位拼接 — 支持 tuck-core / tuck-stub / weld / sync-weights）
+# Stage 4E（可选精细部位拼接 — 支持 tuck-core / tuck-stub / weld / sync-weights）
 blender -b --python scripts/local/splice_parts.py -- \
   --blend-in outputs/assembled.blend --blend-out outputs/spliced.blend \
   --mode tuck-core --base Character_Body --detail Character_Head --cavity-center 0,0,1.65

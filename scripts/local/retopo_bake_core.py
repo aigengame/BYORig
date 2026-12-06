@@ -6,12 +6,19 @@ garment, weapon, and prop assembly recipes. Zero hardcoded project paths or char
 from __future__ import annotations
 
 import math
+import sys
 from pathlib import Path
 
 import bmesh
 import bpy
 import numpy as np
 from mathutils import Vector
+
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+import unwrap_uv as uv_mod  # noqa: E402
 
 
 def check_blender_version() -> None:
@@ -315,25 +322,26 @@ def unwrap_and_cycles_bake_pbr(
     bake_metallic: bool = False,
     bake_ao: bool = True,
     pack_orm: bool = True,
+    reunwrap: bool = True,
+    uv_method: str = "smart",
+    uv_margin: float = 0.008,
 ):
-    """Smart-UV unwrap `low_obj` and Cycles-bake Albedo (EMIT), Normal, Roughness, optional AO & Metallic,
-    and optionally pack `R=AO / G=Roughness / B=Metallic` into a single glTF 2.0 ORM texture."""
+    """Unwrap `low_obj` (or preserve existing UVs when `reunwrap=False`) and Cycles-bake Albedo (EMIT),
+    Normal, Roughness, optional AO & Metallic, plus optional glTF 2.0 ORM packing."""
     tex_dir_p = Path(tex_dir)
     tex_dir_p.mkdir(parents=True, exist_ok=True)
 
-    bpy.ops.object.select_all(action="DESELECT")
-    low_obj.select_set(True)
-    bpy.context.view_layer.objects.active = low_obj
-    if not low_obj.data.uv_layers:
-        low_obj.data.uv_layers.new(name="UVMap")
-    bpy.ops.object.mode_set(mode="EDIT")
-    bpy.ops.mesh.select_all(action="SELECT")
-    bpy.ops.uv.smart_project(angle_limit=math.radians(66.0), island_margin=0.008)
-    bpy.ops.object.mode_set(mode="OBJECT")
-    if uv_v_max < 0.999:
-        uv_data = low_obj.data.uv_layers.active.data
-        for luv in uv_data:
-            luv.uv.y *= uv_v_max
+    if reunwrap:
+        uv_mod.unwrap_mesh_uv(
+            low_obj,
+            method=uv_method,
+            margin=uv_margin,
+            uv_v_max=uv_v_max,
+        )
+    elif not low_obj.data.uv_layers:
+        raise ValueError(
+            f"Mesh {low_obj.name!r} has no UV layer and reunwrap=False; unwrap via unwrap_uv.py first."
+        )
 
     mat = bpy.data.materials.new(f"Mat_{tex_prefix}")
     mat.use_nodes = True

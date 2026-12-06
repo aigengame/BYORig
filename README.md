@@ -67,8 +67,9 @@ Every stage is decoupled via explicit file contracts (`.png`, `.json`, `.glb`, `
 3. **Stage 3 — Manifest-Driven Multi-View 3D & PBR Texture Generation + Gate-2 Audit ([`scripts/colab/run_multiview_3d.py`](scripts/colab/run_multiview_3d.py), [`scripts/local/audit_raw_glbs.py`](scripts/local/audit_raw_glbs.py))**:
    - **Default stack**: ComfyUI native **Pixal3D Multi-View + TRELLIS.2 + BiRefNet** driven by a declarative JSON manifest ([`configs/manifests/`](configs/manifests/)); `run_multiview_3d.py` submits an equivalent headless API prompt (see [`workflows/3d_pixal3d_multi_views_official.json`](workflows/3d_pixal3d_multi_views_official.json) for the interactive ComfyUI GUI reference template). Synthesizes **both** high-poly 3D geometry **and** full `2048×2048` PBR textures (`Base Color`, `Metallic`, `Roughness`, `Normal`, `AO`) in a single pass—auto-selecting full-precision **BF16** (`>= 36 GB`, G4) or **INT8 ConvRot** (`24 GB`, L4) with strict fail-closed node verification.
    - **Swappable 3D generators**: Decoupled strictly by the `raw/<part>.glb` contract—swap in **Hunyuan3D-2/2.1**, **TripoSG / Tripo3D**, **Meshy / Rodin**, or manual DCC sculpts without modifying Stages 4–5 (see [`docs/MODEL_DOWNLOADS.md`](docs/MODEL_DOWNLOADS.md)). Local Blender 5.2 Gate-2 audit normalizes by Z-height (`humanoid_body`) or max extent (`prop`/`creature`) and renders multi-view QC sheets.
-4. **Stage 4 — Retopology, Garment Shrinkwrap, Watertight Audit, PBR ORM Packing & Optional Part Splicing ([`scripts/local/retopo_bake_core.py`](scripts/local/retopo_bake_core.py), [`scripts/local/fit_garment.py`](scripts/local/fit_garment.py), [`scripts/local/audit_topology.py`](scripts/local/audit_topology.py), [`scripts/local/pack_pbr_orm.py`](scripts/local/pack_pbr_orm.py), [`scripts/local/splice_parts.py`](scripts/local/splice_parts.py))**:
-   - **Retopo & Cycles `EMIT` PBR Re-Baking (`retopo_bake_core.py`)**: Asset-agnostic Blender 5.2 library providing raw GLB normalization, twist-free parallel-transport quad tube cages (`build_tube_rings_bmesh` — for limbs, tails, staves, or tubular props), open-boundary Laplacian smoothing, multi-pass shrinkwrap, and shadowless **Cycles `EMIT` Albedo + Normal + Roughness + AO + optional Metallic** baking with automatic glTF 2.0 **ORM** channel packing (`R=AO, G=Roughness, B=Metallic`).
+4. **Stage 4 — Retopology, UV Unwrapping, Garment Shrinkwrap, Watertight Audit, PBR Baking/ORM Packing & Optional Part Splicing ([`scripts/local/retopo_bake_core.py`](scripts/local/retopo_bake_core.py), [`scripts/local/unwrap_uv.py`](scripts/local/unwrap_uv.py), [`scripts/local/fit_garment.py`](scripts/local/fit_garment.py), [`scripts/local/audit_topology.py`](scripts/local/audit_topology.py), [`scripts/local/pack_pbr_orm.py`](scripts/local/pack_pbr_orm.py), [`scripts/local/splice_parts.py`](scripts/local/splice_parts.py))**:
+   - **Retopo & Cycles `EMIT` PBR Re-Baking (`retopo_bake_core.py`)**: Asset-agnostic Blender 5.2 library providing raw GLB normalization, twist-free parallel-transport quad tube cages (`build_tube_rings_bmesh` — for limbs, tails, staves, or tubular props), open-boundary Laplacian smoothing, multi-pass shrinkwrap, and shadowless **Cycles `EMIT` Albedo + Normal + Roughness + AO + optional Metallic** baking with automatic glTF 2.0 **ORM** channel packing (`R=AO, G=Roughness, B=Metallic`). Delegates UV layout to `unwrap_uv.py` and supports `reunwrap=False` to preserve artist-authored UVs on re-bake.
+   - **Modular UV Unwrapping & UV Quality Audit (`unwrap_uv.py`)**: Reusable Blender 5.2 CLI & library supporting `--method smart` (Smart UV Project for props/hard-surface) and `--method seam` (Angle-Based LSCM respecting artist seams, with optional `--auto-seam-angle` sharp-edge marking for organic/garment meshes), texel-density normalization (`average_islands_scale`), contour packing (`pack_islands`), and fail-closed `--audit-only` UV checks (island count, `[0, 1]^2` bounds, zero-area UV faces, tile coverage %).
    - **Optional Garment Shrinkwrap & Anti-Poke-Through Fitting (`fit_garment.py`)**: Standalone CLI supporting `ON_SURFACE` high-poly projection (`--mode surface`) and `OUTSIDE_SURFACE` anti-poke-through body clearance (`--mode outside-clearance --offset-m 0.005`), plus optional boundary smoothing and KDTree body→garment Pure-LBS weight sync (`--sync-weights`).
    - **Optional Watertight & Manifold Topology Auditor (`audit_topology.py`)**: Zero-external-dep Blender `bmesh` CLI auditing `.blend` or `.glb` meshes for strict watertightness (`--expect-watertight` for closed bodies/props/welded meshes), exact open boundary loop counts (`--max-boundary-loops` for valid open cloth shells like tunics/cuffs), `0` non-manifold edges, loose vertices, disconnected islands, and quad ratio %.
    - **Standalone PBR ORM Packer (`pack_pbr_orm.py`)**: Pure-Python (`Pillow + NumPy`) CLI packing separate AO / Roughness / Metallic maps into a single glTF 2.0 / Godot / Unity / Unreal `*_orm.png` texture (3× fewer GPU texture fetches).
@@ -199,28 +200,37 @@ blender -b --python scripts/local/audit_raw_glbs.py -- \
   --out-dir outputs/stage3/qc
 ```
 
-### 4. Stage 4 & 5 — Retopo/Fit/Topo/ORM/Splice, Dual-Layer Rig & Gate-3A/3B
+### 4. Stage 4 & 5 — Retopo/UV/Fit/Topo/ORM/Splice, Dual-Layer Rig & Gate-3A/3B
 > Note: Retopology/Cycles baking (`scripts/local/retopo_bake_core.py`) and mesh skinning/glTF export (`scripts/local/rig_contract.py`) are reusable Blender Python libraries invoked by your project's asset assembly script to turn `outputs/stage3/raw/*.glb` into `outputs/assembled.blend` and exported `outputs/character_model.glb` / `outputs/weapon_staff.glb`. Below are the standalone Stage 4–5 CLIs:
 
 ```bash
-# Stage 4A (Standalone ORM Packer — pure Python, glTF 2.0 R=AO / G=Roughness / B=Metallic)
+# Stage 4A (Standalone UV Unwrapping & UV Quality Audit — smart or seam LSCM + texel normalization + packing)
+blender -b --python scripts/local/unwrap_uv.py -- \
+  --in outputs/assembled.blend --out outputs/unwrapped.blend \
+  --method smart --margin 0.008 --json-out outputs/uv_audit.json
+
+# Or audit existing artist-authored UVs without modifying them (before baking with reunwrap=False)
+blender -b --python scripts/local/unwrap_uv.py -- \
+  --in outputs/unwrapped.blend --audit-only --min-coverage-pct 30
+
+# Stage 4B (Standalone ORM Packer — pure Python, glTF 2.0 R=AO / G=Roughness / B=Metallic)
 uv run --no-sync python scripts/local/pack_pbr_orm.py \
   --ao textures/asset_ao.png \
   --roughness textures/asset_roughness.png \
   --metallic textures/asset_metallic.png \
   --out textures/asset_orm.png
 
-# Stage 4B (Optional Garment Shrinkwrap & Anti-Poke-Through Clearance over Body)
+# Stage 4C (Optional Garment Shrinkwrap & Anti-Poke-Through Clearance over Body)
 blender -b --python scripts/local/fit_garment.py -- \
   --blend-in outputs/assembled.blend --blend-out outputs/fitted.blend \
   --garment Character_Tunic --target Character_Body \
   --mode outside-clearance --offset-m 0.005 --sync-weights
 
-# Stage 4C (Optional Watertight & Manifold Topology Audit — solid props/bodies or open garments)
+# Stage 4D (Optional Watertight & Manifold Topology Audit — solid props/bodies or open garments)
 blender -b --python scripts/local/audit_topology.py -- \
   --in outputs/weapon_staff.glb --expect-watertight
 
-# Stage 4D (Optional Modular Part Splicing — tuck-core / tuck-stub / weld / sync-weights)
+# Stage 4E (Optional Modular Part Splicing — tuck-core / tuck-stub / weld / sync-weights)
 blender -b --python scripts/local/splice_parts.py -- \
   --blend-in outputs/assembled.blend --blend-out outputs/spliced.blend \
   --mode tuck-core --base Character_Body --detail Character_Head --cavity-center 0,0,1.65
