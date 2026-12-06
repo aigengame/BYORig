@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.1](https://github.com/aigengame/BYORig/compare/v0.1.0...v0.1.1) (2026-12-06)
+
+
+### Features
+
+* **contract:** add engine_contract metadata and 4-domain asset taxonomy docs ([#2](https://github.com/aigengame/BYORig/issues/2)) ([e5bc9bb](https://github.com/aigengame/BYORig/commit/e5bc9bbdd920e60c0125a28b3488b70dfb887c74))
+
 ## 0.1.0 (2026-12-05)
 
 
