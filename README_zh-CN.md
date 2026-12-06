@@ -250,16 +250,29 @@ uv run --no-sync python scripts/local/verify_glbs.py \
   --attach-parent DEF-spine.001
 ```
 
-### 5. 无缝对接 `BYOMocap` 生产动作
-将角色网格绑定至 `outputs/hero_rigged.blend` 中的骨架并执行 `rig_contract.enforce_pure_lbs_modifiers()` 后，将 `outputs/hero_rigged.blend` 与自动生成的 `outputs/hero_rig_profile.json` 直接送入 **[BYOMocap](https://github.com/aigengame/BYOMocap)** 的耦合 IK 重定向器：
+### 5. 无缝对接 `BYOMocap` 与下游引擎（Godot 4）
+将角色网格绑定至 `outputs/hero_rigged.blend` 中的骨架、执行 `rig_contract.enforce_pure_lbs_modifiers()` 并通过 `rig_contract.py` 导出角色/武器 `.glb`（Stage 4 示例使用 `character_model.glb` / `weapon_staff.glb` 单资产路径；多资产项目可直接向 `rig_contract.py` 与 `verify_glbs.py` 传入下方 `snake_case` 命名）。随后将 `outputs/hero_rigged.blend` 与自动生成的 `outputs/hero_rig_profile.json` 送入 **[BYOMocap](https://github.com/aigengame/BYOMocap)** 的耦合 IK 重定向器：
 
 ```bash
+# 推荐纯动作库导出（需 BYOMocap PR #8 / >= v0.6.0）：
+# 若使用 BYOMocap v0.5.0，请将 `--anims-out ...` 替换为 `--export-glb-dir outputs/godot_export`。
 blender -b --python /path/to/BYOMocap/scripts/local/retarget_coupled_ik.py -- \
   --blend-in outputs/hero_rigged.blend \
   --rig-profile outputs/hero_rig_profile.json \
   --config path/to/action_recipe.json \
-  --export-glb-dir outputs/godot_export
+  --anims-out outputs/anim_hero_combat.glb
 ```
+
+#### 推荐下游资产分类、命名规范（`snake_case`）与引擎契约
+多资产游戏项目推荐按 **资产域**（`characters/`、`creatures/`、`weapons/`、`props/`；`anim_*.glb` 动作库随所属角色目录放置或归入 `animations/`）组织，并采用 `<prefix>_<subject>[_<variant_or_idx>][_<role_or_channel>].<ext>`：
+
+| 资产域 | 前缀 | 推荐示例 | 下游引擎契约（Godot 4） |
+|---|---|---|---|
+| **人形角色** | `chr_` | `chr_hero_base.glb` | `Import As: Scene` — 仅含蒙皮网格 + PBR + 纯 `DEF-*` 骨架（`0` 动画）+ 抽象武器挂载骨 `DEF-weapon_root -> DEF-spine.001`（武装人形） |
+| **非人形生物** | `crt_` | `crt_tiger_iron_tail.glb` | `Import As: Scene` — 自定义 Pure-LBS 非人形骨架（合包动作时 Gate-3B 传入 `--allow-animations`） |
+| **武器装备** | `wpn_` | `wpn_staff_polearm.glb` | `Import As: Scene` — 调用 `export_static_prop_glb()` 前先将原点 `(0,0,0)` 对齐右手握持中心且 `scale=1.0`，运行时挂入 `BoneAttachment3D("DEF-weapon_root")` |
+| **场景道具** | `prop_` | `prop_crate_wood_001.glb` | `Import As: Scene` — 水密静态/交互道具 |
+| **动作库**（`BYOMocap`） | `anim_` | `anim_hero_combat.glb` | `Import As: Animation Library`（独立产出 `.res`、60fps；迭代招式无需重导角色模型；**关闭 Humanoid Retarget** 以保 64 骨武装人形扭转/辅助骨与 6-DOF `DEF-weapon_root` 零失真；仅外接第三方动作时按需使用 `BoneMap`） |
 
 ---
 

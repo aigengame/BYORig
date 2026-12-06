@@ -250,16 +250,29 @@ uv run --no-sync python scripts/local/verify_glbs.py \
   --attach-parent DEF-spine.001
 ```
 
-### 5. Seamless Handoff to `BYOMocap`
-After skinning your character meshes to the armature in `outputs/hero_rigged.blend` (enforcing `rig_contract.enforce_pure_lbs_modifiers()`), pass `outputs/hero_rigged.blend` and `outputs/hero_rig_profile.json` directly into **[BYOMocap](https://github.com/aigengame/BYOMocap)**'s Coupled-IK retargeter:
+### 5. Seamless Handoff to `BYOMocap` & Downstream Engines (Godot 4)
+Skin your character meshes to the armature in `outputs/hero_rigged.blend` (enforcing `rig_contract.enforce_pure_lbs_modifiers()`) and export your character/weapon `.glb` files via `rig_contract.py` (Step 4 uses generic single-asset filenames such as `character_model.glb` / `weapon_staff.glb`; multi-asset projects can pass the `snake_case` names below directly to `rig_contract.py` and `verify_glbs.py`). Then pass `outputs/hero_rigged.blend` and `outputs/hero_rig_profile.json` into **[BYOMocap](https://github.com/aigengame/BYOMocap)**'s Coupled-IK retargeter:
 
 ```bash
+# Recommended animation-only export (BYOMocap PR #8 / >= v0.6.0):
+# For BYOMocap v0.5.0, replace `--anims-out ...` with `--export-glb-dir outputs/godot_export`.
 blender -b --python /path/to/BYOMocap/scripts/local/retarget_coupled_ik.py -- \
   --blend-in outputs/hero_rigged.blend \
   --rig-profile outputs/hero_rig_profile.json \
   --config path/to/action_recipe.json \
-  --export-glb-dir outputs/godot_export
+  --anims-out outputs/anim_hero_combat.glb
 ```
+
+#### Recommended Downstream Asset Taxonomy, Naming (`snake_case`) & Engine Contract
+For multi-asset game projects, group exports by **asset domain** (`characters/`, `creatures/`, `weapons/`, `props/`; place `anim_*.glb` libraries beside their owning character folder or in a dedicated `animations/` folder) using `<prefix>_<subject>[_<variant_or_idx>][_<role_or_channel>].<ext>`:
+
+| Domain | Prefix | Recommended Example | Downstream Engine Contract (Godot 4) |
+|---|---|---|---|
+| **Characters** | `chr_` | `chr_hero_base.glb` | `Import As: Scene` — skinned meshes + PBR + pure `DEF-*` skeleton (`0` anims) + abstract `DEF-weapon_root -> DEF-spine.001` socket (armed biped) |
+| **Creatures** | `crt_` | `crt_tiger_iron_tail.glb` | `Import As: Scene` — custom non-humanoid Pure-LBS skeleton (pass `--allow-animations` in Gate-3B when clips are bundled) |
+| **Weapons** | `wpn_` | `wpn_staff_polearm.glb` | `Import As: Scene` — static mesh authored with `(0,0,0)` at right-hand grip center and `scale=1.0` prior to `export_static_prop_glb()`, mounted via `BoneAttachment3D("DEF-weapon_root")` |
+| **Props** | `prop_` | `prop_crate_wood_001.glb` | `Import As: Scene` — watertight static/interactive environment prop |
+| **Motion Libs** (`BYOMocap`) | `anim_` | `anim_hero_combat.glb` | `Import As: Animation Library` (standalone `.res`, 60fps; iterating moves requires zero model reimport; keep **Humanoid Retarget OFF** so armed 64-bone twist/helper bones and 6-DOF `DEF-weapon_root` stay 1:1 intact; reserve `BoneMap` for optional third-party animations) |
 
 ---
 

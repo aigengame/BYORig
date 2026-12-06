@@ -146,7 +146,11 @@ def build_dual_layer_biped_armature(spec: dict, finger_bones: dict | None = None
     """Build landmark-driven Dual-Layer Biped Armature (`DEF-*` pure tree + `CTRL/MCH` control/IK layer)."""
     lm = {k: Vector(v) for k, v in spec["landmarks"].items()}
     ws = spec.get("weapon_spec", {})
-    weapon_enabled = bool(ws.get("enabled", True))
+    archetype = spec.get("archetype", "biped_weapon")
+    weapon_enabled = ws.get("enabled")
+    if weapon_enabled is None:
+        weapon_enabled = archetype == "biped_weapon" or bool(spec.get("weapon_mesh_name"))
+    weapon_enabled = bool(weapon_enabled)
     arm_name = spec.get("armature_name", "Character_Rig")
     arm_data_name = spec.get("armature_data_name", f"{arm_name}_Armature")
 

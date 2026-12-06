@@ -42,8 +42,42 @@ def test_rig_profile_contract_matches_byomocap_schema() -> None:
     assert required_top_keys.issubset(prof.keys())
     assert len(prof["smpl_to_ctrl"]) == 20
     assert prof["weapon_spec"]["ctrl_weapon_bone"] == "CTRL-weapon"
+    assert prof["engine_contract"] == {
+        "pure_lbs_preserve_volume": False,
+        "pure_lbs_max_weights": rc.DEFAULT_PURE_LBS_MAX_WEIGHTS,
+        "weapon_socket": "DEF-weapon_root",
+        "animations_importer": "animation_library",
+        "godot_humanoid_retarget": False,
+    }
 
-    # Non-humanoid archetype omits SMPL mapping and bogus weapon bones cleanly
+    # Unarmed biped & custom/None weapon_bone normalization
+    unarmed = rc.build_byomocap_rig_profile(
+        name="citizen_unarmed",
+        armature_name="Citizen_Rig",
+        archetype="biped_weapon",
+        weapon_spec={"enabled": False},
+    )
+    assert unarmed["weapon_spec"] == {"enabled": False}
+    assert unarmed["engine_contract"]["weapon_socket"] == ""
+    assert unarmed["engine_contract"]["animations_importer"] == "animation_library"
+
+    null_bone = rc.build_byomocap_rig_profile(
+        name="guard_null_bone",
+        armature_name="Guard_Rig",
+        archetype="biped_weapon",
+        weapon_spec={"enabled": True, "weapon_bone": None},
+    )
+    assert null_bone["engine_contract"]["weapon_socket"] == "DEF-weapon_root"
+
+    custom_bone = rc.build_byomocap_rig_profile(
+        name="knight_sword",
+        armature_name="Knight_Rig",
+        archetype="biped_weapon",
+        weapon_spec={"enabled": True, "weapon_bone": "DEF-weapon_r"},
+    )
+    assert custom_bone["engine_contract"]["weapon_socket"] == "DEF-weapon_r"
+
+    # Non-humanoid archetype omits SMPL mapping, humanoid retarget flag, and uses scene importer
     q_prof = rc.build_byomocap_rig_profile(
         name="tiger_quadruped",
         armature_name="Tiger_Rig",
@@ -52,6 +86,12 @@ def test_rig_profile_contract_matches_byomocap_schema() -> None:
     assert "smpl_to_ctrl" not in q_prof
     assert q_prof["archetype"] == "quadruped"
     assert q_prof["weapon_spec"] == {"enabled": False}
+    assert q_prof["engine_contract"] == {
+        "pure_lbs_preserve_volume": False,
+        "pure_lbs_max_weights": rc.DEFAULT_PURE_LBS_MAX_WEIGHTS,
+        "weapon_socket": "",
+        "animations_importer": "scene",
+    }
 
 
 def test_prepare_views_splits_prop_and_humanoid_sheets(tmp_path: Path) -> None:
