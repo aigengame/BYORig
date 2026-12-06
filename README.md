@@ -58,7 +58,7 @@
   <img src="assets/byorig-pipeline.svg" alt="BYORig Modular 5-Stage Pipeline Architecture — ImageGen Sheets, View Prep, Multi-View 3D, Retopo &amp; PBR Bake, Dual-Layer Rig &amp; Gate-3 Contract" width="100%" />
 </p>
 
-Every stage is decoupled via explicit file contracts (`.png`, `.json`, `.glb`, `.blend`) and composed from **Standalone Modular CLIs** (`uv run --no-sync python ...` or headless **Blender 5.2 LTS+**) plus reusable Blender Python core libraries (`retopo_bake_core.py`, `rig_contract.py`). Gate-1 and Gate-2 produce quantitative diagnostic audits + visual QC sheets, while Gate-3A, Gate-3B, and `audit_topology.py` enforce hard fail-closed assertions:
+Every stage is decoupled via explicit file contracts (`.png`, `.json`, `.glb`, `.blend`) and composed from **Standalone Modular CLIs** (`uv run --no-sync python ...` or headless **Blender 5.2 LTS+**) plus reusable Blender Python core libraries (`retopo_bake_core.py`, `rig_contract.py`). Gate-1 and Gate-2 produce quantitative diagnostic audits + visual QC sheets, while Gate-3A, Gate-3B, `unwrap_uv.py`, and `audit_topology.py` enforce hard fail-closed gates:
 
 1. **Stage 1 — Multi-View Concept Sheet Generation ([`docs/IMAGEGEN_GUIDE.md`](docs/IMAGEGEN_GUIDE.md))**:
    - Generate **de-lit, orthographic 4-view turnarounds** (for humanoids & creatures) or **modular exploded/callout breakdown sheets** (for garments, weapons & props) using your preferred ImageGen model—enforcing flat shadowless diffuse lighting, solid neutral grey background, bilateral symmetry, 35°–45° A-Pose with clear armpit gaps (humanoids), and separated unheld parts.
@@ -69,7 +69,7 @@ Every stage is decoupled via explicit file contracts (`.png`, `.json`, `.glb`, `
    - **Swappable 3D generators**: Decoupled strictly by the `raw/<part>.glb` contract—swap in **Hunyuan3D-2/2.1**, **TripoSG / Tripo3D**, **Meshy / Rodin**, or manual DCC sculpts without modifying Stages 4–5 (see [`docs/MODEL_DOWNLOADS.md`](docs/MODEL_DOWNLOADS.md)). Local Blender 5.2 Gate-2 audit normalizes by Z-height (`humanoid_body`) or max extent (`prop`/`creature`) and renders multi-view QC sheets.
 4. **Stage 4 — Retopology, UV Unwrapping, Garment Shrinkwrap, Watertight Audit, PBR Baking/ORM Packing & Optional Part Splicing ([`scripts/local/retopo_bake_core.py`](scripts/local/retopo_bake_core.py), [`scripts/local/unwrap_uv.py`](scripts/local/unwrap_uv.py), [`scripts/local/fit_garment.py`](scripts/local/fit_garment.py), [`scripts/local/audit_topology.py`](scripts/local/audit_topology.py), [`scripts/local/pack_pbr_orm.py`](scripts/local/pack_pbr_orm.py), [`scripts/local/splice_parts.py`](scripts/local/splice_parts.py))**:
    - **Retopo & Cycles `EMIT` PBR Re-Baking (`retopo_bake_core.py`)**: Asset-agnostic Blender 5.2 library providing raw GLB normalization, twist-free parallel-transport quad tube cages (`build_tube_rings_bmesh` — for limbs, tails, staves, or tubular props), open-boundary Laplacian smoothing, multi-pass shrinkwrap, and shadowless **Cycles `EMIT` Albedo + Normal + Roughness + AO + optional Metallic** baking with automatic glTF 2.0 **ORM** channel packing (`R=AO, G=Roughness, B=Metallic`). Delegates UV layout to `unwrap_uv.py` and supports `reunwrap=False` to preserve artist-authored UVs on re-bake.
-   - **Modular UV Unwrapping & UV Quality Audit (`unwrap_uv.py`)**: Reusable Blender 5.2 CLI & library supporting `--method smart` (Smart UV Project for props/hard-surface) and `--method seam` (Angle-Based LSCM respecting artist seams, with optional `--auto-seam-angle` sharp-edge marking for organic/garment meshes), texel-density normalization (`average_islands_scale`), contour packing (`pack_islands`), and fail-closed `--audit-only` UV checks (island count, `[0, 1]^2` bounds, zero-area UV faces, tile coverage %).
+   - **Modular UV Unwrapping & UV Quality Audit (`unwrap_uv.py`)**: Reusable Blender 5.2 CLI & library supporting `--method smart` (Smart UV Project for props/hard-surface) and `--method seam` (Angle-Based ABF++ unwrap respecting artist seams, with optional `--auto-seam-angle` sharp-edge marking for organic/garment meshes), texel-density normalization (`average_islands_scale`), contour packing (`pack_islands`), and fail-closed `--audit-only` UV checks (island count, `[0, 1]^2` bounds, zero-area UV faces, cumulative UV area coverage %).
    - **Optional Garment Shrinkwrap & Anti-Poke-Through Fitting (`fit_garment.py`)**: Standalone CLI supporting `ON_SURFACE` high-poly projection (`--mode surface`) and `OUTSIDE_SURFACE` anti-poke-through body clearance (`--mode outside-clearance --offset-m 0.005`), plus optional boundary smoothing and KDTree body→garment Pure-LBS weight sync (`--sync-weights`).
    - **Optional Watertight & Manifold Topology Auditor (`audit_topology.py`)**: Zero-external-dep Blender `bmesh` CLI auditing `.blend` or `.glb` meshes for strict watertightness (`--expect-watertight` for closed bodies/props/welded meshes), exact open boundary loop counts (`--max-boundary-loops` for valid open cloth shells like tunics/cuffs), `0` non-manifold edges, loose vertices, disconnected islands, and quad ratio %.
    - **Standalone PBR ORM Packer (`pack_pbr_orm.py`)**: Pure-Python (`Pillow + NumPy`) CLI packing separate AO / Roughness / Metallic maps into a single glTF 2.0 / Godot / Unity / Unreal `*_orm.png` texture (3× fewer GPU texture fetches).
@@ -204,14 +204,14 @@ blender -b --python scripts/local/audit_raw_glbs.py -- \
 > Note: Retopology/Cycles baking (`scripts/local/retopo_bake_core.py`) and mesh skinning/glTF export (`scripts/local/rig_contract.py`) are reusable Blender Python libraries invoked by your project's asset assembly script to turn `outputs/stage3/raw/*.glb` into `outputs/assembled.blend` and exported `outputs/character_model.glb` / `outputs/weapon_staff.glb`. Below are the standalone Stage 4–5 CLIs:
 
 ```bash
-# Stage 4A (Standalone UV Unwrapping & UV Quality Audit — smart or seam LSCM + texel normalization + packing)
-blender -b --python scripts/local/unwrap_uv.py -- \
+# Stage 4A (Standalone UV Unwrapping & UV Quality Audit — smart or seam ABF++ + texel normalization + packing)
+blender -b --python-exit-code 1 --python scripts/local/unwrap_uv.py -- \
   --in outputs/assembled.blend --out outputs/unwrapped.blend \
   --method smart --margin 0.008 --json-out outputs/uv_audit.json
 
 # Or audit existing artist-authored UVs without modifying them (before baking with reunwrap=False)
-blender -b --python scripts/local/unwrap_uv.py -- \
-  --in outputs/unwrapped.blend --audit-only --min-coverage-pct 30
+blender -b --python-exit-code 1 --python scripts/local/unwrap_uv.py -- \
+  --in outputs/unwrapped.blend --audit-only --min-coverage-pct 30 --max-coverage-pct 100.5
 
 # Stage 4B (Standalone ORM Packer — pure Python, glTF 2.0 R=AO / G=Roughness / B=Metallic)
 uv run --no-sync python scripts/local/pack_pbr_orm.py \
@@ -264,8 +264,7 @@ uv run --no-sync python scripts/local/verify_glbs.py \
 Skin your character meshes to the armature in `outputs/hero_rigged.blend` (enforcing `rig_contract.enforce_pure_lbs_modifiers()`) and export your character/weapon `.glb` files via `rig_contract.py` (Step 4 uses generic single-asset filenames such as `character_model.glb` / `weapon_staff.glb`; multi-asset projects can pass the `snake_case` names below directly to `rig_contract.py` and `verify_glbs.py`). Then pass `outputs/hero_rigged.blend` and `outputs/hero_rig_profile.json` into **[BYOMocap](https://github.com/aigengame/BYOMocap)**'s Coupled-IK retargeter:
 
 ```bash
-# Recommended animation-only export (BYOMocap PR #8 / >= v0.6.0):
-# For BYOMocap v0.5.0, replace `--anims-out ...` with `--export-glb-dir outputs/godot_export`.
+# Animation-only export:
 blender -b --python /path/to/BYOMocap/scripts/local/retarget_coupled_ik.py -- \
   --blend-in outputs/hero_rigged.blend \
   --rig-profile outputs/hero_rig_profile.json \

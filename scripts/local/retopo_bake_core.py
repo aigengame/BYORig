@@ -331,6 +331,9 @@ def unwrap_and_cycles_bake_pbr(
     tex_dir_p = Path(tex_dir)
     tex_dir_p.mkdir(parents=True, exist_ok=True)
 
+    if bpy.context.mode != "OBJECT":
+        bpy.ops.object.mode_set(mode="OBJECT")
+
     if reunwrap:
         uv_mod.unwrap_mesh_uv(
             low_obj,
