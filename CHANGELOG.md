@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.2](https://github.com/aigengame/BYORig/compare/v0.1.1...v0.1.2) (2026-12-06)
+
+
+### Features
+
+* **uv:** add standalone Stage 4 unwrap_uv.py CLI and wire retopo_bake_core ([#4](https://github.com/aigengame/BYORig/issues/4)) ([a801fb6](https://github.com/aigengame/BYORig/commit/a801fb6626fbf888de018c5321ff0279a355f70f))
+
 ## [0.1.1](https://github.com/aigengame/BYORig/compare/v0.1.0...v0.1.1) (2026-12-06)
 
 
