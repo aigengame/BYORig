@@ -16,6 +16,7 @@ import pack_pbr_orm as orm  # noqa: E402
 import prepare_views as pv  # noqa: E402
 import rig_contract as rc  # noqa: E402
 import run_multiview_3d as rm3d  # noqa: E402
+import unwrap_uv as uv_mod  # noqa: E402
 
 
 def test_rig_profile_contract_matches_byomocap_schema() -> None:
@@ -186,3 +187,72 @@ def test_pack_pbr_orm_channels_and_clamping(tmp_path: Path) -> None:
     # pack_orm_arrays infers shape from provided array when size is omitted
     inferred = orm.pack_orm_arrays(ao=np.full((32, 48), 0.5, dtype=np.float32))
     assert inferred.shape == (32, 48, 3)
+
+
+def test_unwrap_uv_pure_python_metrics_and_validation() -> None:
+    # Two separated square UV islands (each 0.4 x 0.4 = 0.16 area -> 32.0% coverage), 0 OOB, 0 degen
+    island_a_f1 = [(0.05, 0.05), (0.45, 0.05), (0.45, 0.25), (0.05, 0.25)]
+    island_a_f2 = [(0.05, 0.25), (0.45, 0.25), (0.45, 0.45), (0.05, 0.45)]  # shares edge with f1 -> 1 island
+    island_b_f1 = [(0.55, 0.55), (0.95, 0.55), (0.95, 0.95), (0.55, 0.95)]  # separate island
+    m = uv_mod.compute_uv_metrics_from_polygons([island_a_f1, island_a_f2, island_b_f1])
+    assert m["faces"] == 3
+    assert m["uv_islands"] == 2
+    assert m["coverage_pct"] == 32.0
+    assert m["out_of_bounds_loops"] == 0
+    assert m["degenerate_uv_faces"] == 0
+    assert m["u_range"] == [0.05, 0.95]
+    assert m["v_range"] == [0.05, 0.95]
+
+    # Single-corner touching squares must stay 2 distinct islands (edge-based connectivity)
+    corner_a = [(0.1, 0.1), (0.5, 0.1), (0.5, 0.5), (0.1, 0.5)]
+    corner_b = [(0.5, 0.5), (0.9, 0.5), (0.9, 0.9), (0.5, 0.9)]
+    m_corner = uv_mod.compute_uv_metrics_from_polygons([corner_a, corner_b])
+    assert m_corner["uv_islands"] == 2
+
+    # Detect out-of-bounds UV loop & degenerate zero-area face
+    bad_oob = [(0.1, 0.1), (1.05, 0.1), (0.5, 0.5)]
+    bad_degen = [(0.2, 0.2), (0.2, 0.2), (0.4, 0.4)]
+    m_bad = uv_mod.compute_uv_metrics_from_polygons([bad_oob, bad_degen])
+    assert m_bad["out_of_bounds_loops"] == 1
+    assert m_bad["degenerate_uv_faces"] == 1
+
+    # Non-finite UV values (NaN / Inf) and empty polygons must not crash or emit non-JSON Infinity
+    bad_nan = [(0.0, 0.0), (float("nan"), 0.5), (0.5, 0.5)]
+    bad_inf = [(0.0, 0.0), (float("inf"), 0.5), (0.5, 0.5)]
+    m_nonfinite = uv_mod.compute_uv_metrics_from_polygons([bad_nan, bad_inf])
+    assert m_nonfinite["out_of_bounds_loops"] == 2
+    assert m_nonfinite["degenerate_uv_faces"] == 2
+    json.dumps(m_nonfinite, allow_nan=False)
+
+    m_empty_poly = uv_mod.compute_uv_metrics_from_polygons([[]])
+    assert m_empty_poly["u_range"] == [0.0, 0.0]
+    assert m_empty_poly["v_range"] == [0.0, 0.0]
+    json.dumps(m_empty_poly, allow_nan=False)
+
+    # Empty mesh edge case
+    m_empty = uv_mod.compute_uv_metrics_from_polygons([])
+    assert m_empty["faces"] == 0
+    assert m_empty["uv_islands"] == 0
+    assert m_empty["coverage_pct"] == 0.0
+
+    # Pure-Python parameter validation (runs before `import bpy` inside unwrap_mesh_uv)
+    uv_mod.validate_unwrap_params(method="smart", angle_limit_deg=66.0, margin=0.008, uv_v_max=0.9)
+    uv_mod.validate_unwrap_params(method="seam", auto_seam_angle_deg=50.0, margin=0.0, uv_v_max=1.0)
+    for bad_kwargs in [
+        {"method": "invalid"},
+        {"margin": -0.01},
+        {"margin": 0.5},
+        {"margin": float("nan")},
+        {"uv_v_max": 0.0},
+        {"uv_v_max": 1.1},
+        {"uv_v_max": float("nan")},
+        {"angle_limit_deg": 0.0},
+        {"angle_limit_deg": 90.0},
+        {"angle_limit_deg": float("nan")},
+        {"method": "smart", "auto_seam_angle_deg": 45.0},
+        {"method": "seam", "auto_seam_angle_deg": 0.0},
+        {"method": "seam", "auto_seam_angle_deg": 181.0},
+        {"method": "seam", "auto_seam_angle_deg": float("nan")},
+    ]:
+        with pytest.raises(ValueError):
+            uv_mod.unwrap_mesh_uv(None, **bad_kwargs)
