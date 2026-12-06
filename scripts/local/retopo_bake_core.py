@@ -1,10 +1,12 @@
+#!/usr/bin/env python3
 """BYORig — Stage 4 Asset-Agnostic Retopology, UV & Cycles EMIT PBR Baking Primitives.
 
-Reusable Blender 5.2 LTS+ library consumed by project-specific character, creature,
-garment, weapon, and prop assembly recipes. Zero hardcoded project paths or character assumptions.
+Reusable Blender 5.2 LTS+ library & standalone single-part PBR baking CLI consumed by
+character, creature, garment, weapon, and prop pipelines. Zero hardcoded project paths.
 """
 from __future__ import annotations
 
+import argparse
 import math
 import sys
 from pathlib import Path
@@ -392,11 +394,18 @@ def unwrap_and_cycles_bake_pbr(
             bpy.ops.object.select_all(action="DESELECT")
             high_obj.hide_viewport = False
             high_obj.hide_render = False
+            high_obj.hide_set(False)
             low_obj.hide_viewport = False
             low_obj.hide_render = False
+            low_obj.hide_set(False)
             high_obj.select_set(True)
             low_obj.select_set(True)
             bpy.context.view_layer.objects.active = low_obj
+            if not high_obj.select_get() or not low_obj.select_get():
+                raise RuntimeError(
+                    f"Cannot select high={high_obj.name!r} / low={low_obj.name!r} for Cycles bake "
+                    "(check if their collection is excluded from the active ViewLayer)."
+                )
             bpy.ops.object.bake(type=btype)
 
             if ch == "albedo" and (
@@ -520,3 +529,90 @@ def unwrap_and_cycles_bake_pbr(
     nt.links.new(imgs["normal"][1].outputs["Color"], nmap.inputs["Color"])
     nt.links.new(nmap.outputs["Normal"], bsdf.inputs["Normal"])
     return mat
+
+
+def main() -> None:
+    check_blender_version()
+
+    argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
+    ap = argparse.ArgumentParser(
+        description="BYORig — Stage 4 Standalone Single-Part Cycles EMIT PBR & ORM Baker (wraps unwrap_and_cycles_bake_pbr)"
+    )
+    ap.add_argument("--blend-in", required=True, help="Input .blend containing spatially aligned high and low meshes")
+    ap.add_argument("--high", required=True, help="Name of high-poly source MESH object in --blend-in")
+    ap.add_argument("--low", required=True, help="Name of low-poly target MESH object in --blend-in")
+    ap.add_argument("--tex-prefix", required=True, help="Single-segment output texture prefix (e.g. asset_body)")
+    ap.add_argument("--tex-dir", required=True, help="Output directory for baked PBR & ORM PNG maps")
+    ap.add_argument("--blend-out", default="", help="Optional output .blend path with wired baked PBR/ORM material")
+    ap.add_argument("--res", type=int, default=2048, help="Bake resolution in pixels (default: 2048)")
+    ap.add_argument("--cage-extrusion", type=float, default=0.05, help="Cycles ray cage extrusion in meters (default: 0.05)")
+    ap.add_argument(
+        "--no-reunwrap",
+        action="store_true",
+        help="Preserve existing UVs on --low (reunwrap=False; fail closed if --low has no UV layer)",
+    )
+    ap.add_argument(
+        "--uv-method",
+        choices=uv_mod.VALID_UV_METHODS,
+        default="smart",
+        help="UV unwrap method when re-unwrapping (default: smart)",
+    )
+    ap.add_argument("--uv-margin", type=float, default=0.008, help="UV island margin when re-unwrapping (default: 0.008)")
+    ap.add_argument("--uv-v-max", type=float, default=1.0, help="Max V cap in (0, 1] when re-unwrapping (default: 1.0)")
+    ap.add_argument("--bake-metallic", action="store_true", help="Also bake Metallic channel via Cycles EMIT")
+    ap.add_argument("--no-ao", action="store_true", help="Skip Ambient Occlusion bake")
+    ap.add_argument("--no-orm", action="store_true", help="Skip glTF 2.0 ORM channel packing (*_orm.png)")
+    args = ap.parse_args(argv)
+
+    in_p = Path(args.blend_in)
+    if in_p.suffix.lower() != ".blend":
+        raise ValueError(f"--blend-in must be a .blend file, got {in_p.suffix!r}")
+    if not in_p.exists():
+        raise FileNotFoundError(f"Input .blend not found: {in_p}")
+    if args.blend_out and Path(args.blend_out).suffix.lower() != ".blend":
+        raise ValueError(f"--blend-out must be a .blend file, got {Path(args.blend_out).suffix!r}")
+    if args.high == args.low:
+        raise ValueError(f"--high and --low must be distinct objects, both were {args.high!r}")
+    if not args.tex_prefix or "/" in args.tex_prefix or "\\" in args.tex_prefix or ".." in args.tex_prefix:
+        raise ValueError(f"--tex-prefix must be a clean single filename segment, got {args.tex_prefix!r}")
+    if args.res < 16:
+        raise ValueError(f"--res must be >= 16, got {args.res}")
+    if not math.isfinite(args.cage_extrusion) or args.cage_extrusion < 0.0:
+        raise ValueError(f"--cage-extrusion must be finite and >= 0.0, got {args.cage_extrusion}")
+    if not args.no_reunwrap:
+        uv_mod.validate_unwrap_params(method=args.uv_method, margin=args.uv_margin, uv_v_max=args.uv_v_max)
+
+    bpy.ops.wm.open_mainfile(filepath=str(in_p))
+    high_obj = bpy.data.objects.get(args.high)
+    low_obj = bpy.data.objects.get(args.low)
+    if high_obj is None or high_obj.type != "MESH":
+        raise RuntimeError(f"High-poly MESH {args.high!r} not found in {in_p.name}")
+    if low_obj is None or low_obj.type != "MESH":
+        raise RuntimeError(f"Low-poly MESH {args.low!r} not found in {in_p.name}")
+
+    unwrap_and_cycles_bake_pbr(
+        high_obj=high_obj,
+        low_obj=low_obj,
+        tex_prefix=args.tex_prefix,
+        tex_dir=args.tex_dir,
+        res=args.res,
+        cage_extrusion=args.cage_extrusion,
+        uv_v_max=args.uv_v_max,
+        bake_metallic=args.bake_metallic,
+        bake_ao=not args.no_ao,
+        pack_orm=not args.no_orm,
+        reunwrap=not args.no_reunwrap,
+        uv_method=args.uv_method,
+        uv_margin=args.uv_margin,
+    )
+
+    if args.blend_out:
+        out_p = Path(args.blend_out)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        bpy.ops.wm.save_as_mainfile(filepath=str(out_p))
+        print(f"SAVED_BAKED_BLEND={out_p}", flush=True)
+    print("BYORIG_BAKE_PBR=OK", flush=True)
+
+
+if __name__ == "__main__":
+    main()
