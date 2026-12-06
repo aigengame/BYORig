@@ -42,6 +42,13 @@ def test_rig_profile_contract_matches_byomocap_schema() -> None:
     assert required_top_keys.issubset(prof.keys())
     assert len(prof["smpl_to_ctrl"]) == 20
     assert prof["weapon_spec"]["ctrl_weapon_bone"] == "CTRL-weapon"
+    assert prof["engine_contract"] == {
+        "godot_humanoid_retarget": False,
+        "animations_importer": "animation_library",
+        "pure_lbs_preserve_volume": False,
+        "pure_lbs_max_weights": 4,
+        "weapon_socket": "DEF-weapon_root",
+    }
 
     # Non-humanoid archetype omits SMPL mapping and bogus weapon bones cleanly
     q_prof = rc.build_byomocap_rig_profile(
@@ -52,6 +59,8 @@ def test_rig_profile_contract_matches_byomocap_schema() -> None:
     assert "smpl_to_ctrl" not in q_prof
     assert q_prof["archetype"] == "quadruped"
     assert q_prof["weapon_spec"] == {"enabled": False}
+    assert q_prof["engine_contract"]["weapon_socket"] == ""
+    assert q_prof["engine_contract"]["godot_humanoid_retarget"] is False
 
 
 def test_prepare_views_splits_prop_and_humanoid_sheets(tmp_path: Path) -> None:

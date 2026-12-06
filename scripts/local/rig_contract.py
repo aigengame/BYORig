@@ -101,6 +101,13 @@ def build_byomocap_rig_profile(
     if archetype.startswith("biped"):
         profile["smpl_to_ctrl"] = dict(DEFAULT_SMPL_TO_CTRL)
         profile["def_bones"] = dict(DEFAULT_BIPED_DEF_BONES)
+    profile["engine_contract"] = {
+        "godot_humanoid_retarget": False,
+        "animations_importer": "animation_library",
+        "pure_lbs_preserve_volume": False,
+        "pure_lbs_max_weights": 4,
+        "weapon_socket": profile["weapon_spec"]["weapon_bone"] if weapon_enabled else "",
+    }
     return profile
 
 

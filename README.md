@@ -250,16 +250,27 @@ uv run --no-sync python scripts/local/verify_glbs.py \
   --attach-parent DEF-spine.001
 ```
 
-### 5. Seamless Handoff to `BYOMocap`
-After skinning your character meshes to the armature in `outputs/hero_rigged.blend` (enforcing `rig_contract.enforce_pure_lbs_modifiers()`), pass `outputs/hero_rigged.blend` and `outputs/hero_rig_profile.json` directly into **[BYOMocap](https://github.com/aigengame/BYOMocap)**'s Coupled-IK retargeter:
+### 5. Seamless Handoff to `BYOMocap` & Downstream Engines (Godot 4)
+After skinning your character meshes to the armature in `outputs/hero_rigged.blend` (enforcing `rig_contract.enforce_pure_lbs_modifiers()`) and exporting `chr_<name>_base.glb` / `wpn_<name>.glb` via `rig_contract.py`, pass `outputs/hero_rigged.blend` and `outputs/hero_rig_profile.json` directly into **[BYOMocap](https://github.com/aigengame/BYOMocap)**'s Coupled-IK retargeter using animation-only export (`--anims-out`):
 
 ```bash
 blender -b --python /path/to/BYOMocap/scripts/local/retarget_coupled_ik.py -- \
   --blend-in outputs/hero_rigged.blend \
   --rig-profile outputs/hero_rig_profile.json \
   --config path/to/action_recipe.json \
-  --export-glb-dir outputs/godot_export
+  --anims-out outputs/anim_hero_combat.glb
 ```
+
+#### Recommended Downstream Asset Taxonomy & Naming (`snake_case`)
+For multi-asset game projects, organize exports orthogonally by **asset domain** (`characters/`, `creatures/`, `weapons/`, `props/`) using `[prefix]_[subject]_[variant_or_idx]_[channel_or_role].[ext]`:
+
+| Domain | Prefix | Canonical Export Example | Downstream Engine Contract (Godot 4) |
+|---|---|---|---|
+| **Characters** | `chr_` | `chr_hero_base.glb` | `Import As: Scene` — skinned meshes + PBR + pure `DEF-*` skeleton (`0` anims) + abstract `DEF-weapon_root -> DEF-spine.001` socket |
+| **Creatures** | `crt_` | `crt_tiger_iron_tail.glb` | `Import As: Scene` — custom non-humanoid Pure-LBS skeleton (`--allow-animations` if clips are bundled) |
+| **Weapons** | `wpn_` | `wpn_staff_qimei.glb` | `Import As: Scene` — static mesh with `(0,0,0)` at right-hand grip center (`scale=1.0`), mounted via `BoneAttachment3D("DEF-weapon_root")` |
+| **Props** | `prop_` | `prop_crate_wood_001.glb` | `Import As: Scene` — watertight static/interactive environment prop |
+| **Motion Libs** (`BYOMocap`) | `anim_` | `anim_hero_combat.glb` | `Import As: Animation Library` (`.res`, 60fps, **Humanoid Retarget OFF** so 64-bone twist/helper bones & 6-DOF `DEF-weapon_root` stay 1:1 intact; optional `BoneMap` only for external third-party animations) |
 
 ---
 
