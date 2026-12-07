@@ -48,7 +48,7 @@
 | :---: | :---: | :---: |
 | ![Tiger 4-View Turnaround](showcase/tiger/tiger_4view_input.png) | ![Tiger 3D PBR Assembly](showcase/tiger/tiger_3d_pbr.png) | ![Tiger 52-Bone Pounce Animation](showcase/tiger/tiger_pounce.gif) |
 
-> **v0.1.0 Archetype Scope Note**: Stages 1–4 (`docs/IMAGEGEN_GUIDE.md`, `prepare_views.py`, `run_multiview_3d.py`, `audit_raw_glbs.py`, `retopo_bake_core.py`), `rig_contract.py`, and `verify_glbs.py` support **all** asset types (`humanoid`, `quadruped`, `creature`, `garment`, `prop`) out of the box. In `v0.1.0`, the built-in procedural rig builder ships with the Biped Dual-Layer archetype (`rig_biped_core.py`), while quadruped/creature rigs (such as `Tiger`) plug into the exact same `rig_contract.py` + `verify_glbs.py` contract layer (dedicated `rig_quadruped_core.py` archetype planned for `v0.2`).
+> **Archetype Scope Note**: Stages 1–3 (`docs/IMAGEGEN_GUIDE.md`, `prepare_views.py`, `run_multiview_3d.py`, `audit_raw_glbs.py`), Stage 4's asset-agnostic CLIs (`retopo_bake_core.py`, `unwrap_uv.py`, `fit_garment.py`, `audit_topology.py`, `pack_pbr_orm.py`, `splice_parts.py`), `rig_contract.py`, and `verify_glbs.py` support **all** asset types (`humanoid`, `quadruped`, `creature`, `garment`, `prop`) out of the box. The parametric pure-quad base cage (`build_biped_cage.py`), `docs/TOPOLOGY_CONTRACT.md`, `audit_topology.py --landmarks`, and the built-in procedural rig builder (`rig_biped_core.py`) currently target the Biped archetype, while quadruped/creature assets plug into the exact same Stage 4 asset-agnostic CLIs and `rig_contract.py` + `verify_glbs.py` contract layer (dedicated quadruped topology & `rig_quadruped_core.py` archetype tracked for `v0.2` in `#8`).
 
 ---
 
@@ -58,7 +58,7 @@
   <img src="assets/byorig-pipeline.svg" alt="BYORig Modular 5-Stage Pipeline Architecture — ImageGen Sheets, View Prep, Multi-View 3D, Retopo &amp; PBR Bake, Dual-Layer Rig &amp; Gate-3 Contract" width="100%" />
 </p>
 
-Every stage is decoupled via explicit file contracts (`.png`, `.json`, `.glb`, `.blend`) and composed from **Standalone Modular CLIs** (`uv run --no-sync python ...` or headless **Blender 5.2 LTS+**) plus reusable Blender Python core libraries (`retopo_bake_core.py`, `rig_contract.py`). Gate-1 and Gate-2 produce quantitative diagnostic audits + visual QC sheets, while Gate-3A, Gate-3B, `unwrap_uv.py`, and `audit_topology.py` enforce hard fail-closed gates:
+Every stage is decoupled via explicit file contracts (`.png`, `.json`, `.glb`, `.blend`) and composed from **Standalone Modular CLIs** (`uv run --no-sync python ...` or headless **Blender 5.2 LTS+**) plus reusable Blender Python core libraries (`retopo_bake_core.py`, `rig_contract.py`). Gate-1 and Gate-2 produce quantitative diagnostic audits + visual QC sheets, while Gate-3A, Gate-3B, `build_biped_cage.py`, `unwrap_uv.py`, and `audit_topology.py` enforce hard fail-closed gates:
 
 1. **Stage 1 — Multi-View Concept Sheet Generation ([`docs/IMAGEGEN_GUIDE.md`](docs/IMAGEGEN_GUIDE.md))**:
    - Generate **de-lit, orthographic 4-view turnarounds** (for humanoids & creatures) or **modular exploded/callout breakdown sheets** (for garments, weapons & props) using your preferred ImageGen model—enforcing flat shadowless diffuse lighting, solid neutral grey background, bilateral symmetry, 35°–45° A-Pose with clear armpit gaps (humanoids), and separated unheld parts.
@@ -67,11 +67,12 @@ Every stage is decoupled via explicit file contracts (`.png`, `.json`, `.glb`, `
 3. **Stage 3 — Manifest-Driven Multi-View 3D & PBR Texture Generation + Gate-2 Audit ([`scripts/colab/run_multiview_3d.py`](scripts/colab/run_multiview_3d.py), [`scripts/local/audit_raw_glbs.py`](scripts/local/audit_raw_glbs.py))**:
    - **Default stack**: ComfyUI native **Pixal3D Multi-View + TRELLIS.2 + BiRefNet** driven by a declarative JSON manifest ([`configs/manifests/`](configs/manifests/)); `run_multiview_3d.py` submits an equivalent headless API prompt (see [`workflows/3d_pixal3d_multi_views_official.json`](workflows/3d_pixal3d_multi_views_official.json) for the interactive ComfyUI GUI reference template). Synthesizes **both** high-poly 3D geometry **and** full `2048×2048` PBR textures (`Base Color`, `Metallic`, `Roughness`, `Normal`, `AO`) in a single pass—auto-selecting full-precision **BF16** (`>= 36 GB`, G4) or **INT8 ConvRot** (`24 GB`, L4) with strict fail-closed node verification.
    - **Swappable 3D generators**: Decoupled strictly by the `raw/<part>.glb` contract—swap in **Hunyuan3D-2/2.1**, **TripoSG / Tripo3D**, **Meshy / Rodin**, or manual DCC sculpts without modifying Stages 4–5 (see [`docs/MODEL_DOWNLOADS.md`](docs/MODEL_DOWNLOADS.md)). Local Blender 5.2 Gate-2 audit normalizes by Z-height (`humanoid_body`) or max extent (`prop`/`creature`) and renders multi-view QC sheets.
-4. **Stage 4 — Retopology, UV Unwrapping, Garment Shrinkwrap, Watertight Audit, PBR Baking/ORM Packing & Optional Part Splicing ([`scripts/local/retopo_bake_core.py`](scripts/local/retopo_bake_core.py), [`scripts/local/unwrap_uv.py`](scripts/local/unwrap_uv.py), [`scripts/local/fit_garment.py`](scripts/local/fit_garment.py), [`scripts/local/audit_topology.py`](scripts/local/audit_topology.py), [`scripts/local/pack_pbr_orm.py`](scripts/local/pack_pbr_orm.py), [`scripts/local/splice_parts.py`](scripts/local/splice_parts.py))**:
+4. **Stage 4 — Retopology, Joint Topology Contract, UV Unwrapping, Garment Shrinkwrap, Watertight & Joint Audit, PBR Baking/ORM Packing & Optional Part Splicing ([`docs/TOPOLOGY_CONTRACT.md`](docs/TOPOLOGY_CONTRACT.md), [`scripts/local/build_biped_cage.py`](scripts/local/build_biped_cage.py), [`scripts/local/retopo_bake_core.py`](scripts/local/retopo_bake_core.py), [`scripts/local/unwrap_uv.py`](scripts/local/unwrap_uv.py), [`scripts/local/fit_garment.py`](scripts/local/fit_garment.py), [`scripts/local/audit_topology.py`](scripts/local/audit_topology.py), [`scripts/local/pack_pbr_orm.py`](scripts/local/pack_pbr_orm.py), [`scripts/local/splice_parts.py`](scripts/local/splice_parts.py))**:
+   - **Parametric Pure-Quad Biped Cage & 8-Zone Topology Contract (`build_biped_cage.py`, [`docs/TOPOLOGY_CONTRACT.md`](docs/TOPOLOGY_CONTRACT.md))**: Deterministic, Stage 5 landmarks JSON-driven pure-Python quad-mesh generator (zero binary `.blend` templates in Git) producing a 100% pure-quad, strictly watertight, bilaterally symmetric biped base cage with shoulder-strap roof + 3 concentric armpit buffer rings, true 3-outside/1-inside pure-quad diamond elbows & knees, 6 uniform forearm twist rings, 4 uniform axial shin & neck rings, oblique pelvic/hip loops, wrist/ankle rings, and optional `--high-poly` Shrinkwrap onto Stage 3 scans.
    - **Retopo & Cycles `EMIT` PBR Re-Baking (`retopo_bake_core.py`)**: Asset-agnostic Blender 5.2 library & single-part baking CLI providing raw GLB normalization, twist-free parallel-transport quad tube cages (`build_tube_rings_bmesh` — for limbs, tails, staves, or tubular props), open-boundary Laplacian smoothing, multi-pass shrinkwrap, and shadowless **Cycles `EMIT` Albedo + Normal + Roughness + AO + optional Metallic** baking with automatic glTF 2.0 **ORM** channel packing (`R=AO, G=Roughness, B=Metallic`). Delegates UV layout to `unwrap_uv.py` and supports `reunwrap=False` (`--no-reunwrap`) to preserve artist-authored UVs on re-bake.
    - **Modular UV Unwrapping & UV Quality Audit (`unwrap_uv.py`)**: Reusable Blender 5.2 CLI & library supporting `--method smart` (Smart UV Project for props/hard-surface) and `--method seam` (Angle-Based ABF++ unwrap respecting artist seams, with optional `--auto-seam-angle` sharp-edge marking for organic/garment meshes), texel-density normalization (`average_islands_scale`), contour packing (`pack_islands`), and fail-closed `--audit-only` UV checks (island count, `[0, 1]^2` bounds, zero-area UV faces, cumulative UV area coverage %).
    - **Optional Garment Shrinkwrap & Anti-Poke-Through Fitting (`fit_garment.py`)**: Standalone CLI supporting `ON_SURFACE` high-poly projection (`--mode surface`) and `OUTSIDE_SURFACE` anti-poke-through body clearance (`--mode outside-clearance --offset-m 0.005`), plus optional boundary smoothing and KDTree body→garment Pure-LBS weight sync (`--sync-weights`).
-   - **Optional Watertight & Manifold Topology Auditor (`audit_topology.py`)**: Zero-external-dep Blender `bmesh` CLI auditing `.blend` or `.glb` meshes for strict watertightness (`--expect-watertight` for closed bodies/props/welded meshes), exact open boundary loop counts (`--max-boundary-loops` for valid open cloth shells like tunics/cuffs), `0` non-manifold edges, loose vertices, disconnected islands, and quad ratio %.
+   - **Watertight, Manifold & Landmark-Aware Joint Topology Auditor (`audit_topology.py`)**: Zero-external-dep Blender `bmesh` CLI auditing `.blend` or `.glb` meshes for strict watertightness (`--expect-watertight` for closed bodies/props/welded meshes), exact open boundary loop counts (`--max-boundary-loops` for valid open cloth shells like tunics/cuffs), `0` non-manifold edges/verts, loose vertices, degenerate faces, disconnected islands, and quad ratio %, plus optional `--landmarks <json>` / `--strict-joints` quantitative biped joint-readiness verification (upper-arm/forearm/shin axial ring coverage & circumferential spread, 7 joint-core spheres, and cross-joint spanning-edge limits).
    - **Standalone PBR ORM Packer (`pack_pbr_orm.py`)**: Pure-Python (`Pillow + NumPy`) CLI packing separate AO / Roughness / Metallic maps into a single glTF 2.0 / Godot / Unity / Unreal `*_orm.png` texture (3× fewer GPU texture fetches).
    - **Optional High-Detail Part Splicing (`splice_parts.py`)**: Reusable Blender 5.2 toolkit for attaching separately generated high-detail heads, articulated hands, paws, or armor onto a base body via **Strategy A — Seam Concealment** (`tuck_cylindrical_stub` inside cuffs/bracers, `tuck_interior_core` inside head/helmet cavities with zero open holes), **Strategy B — Physical Watertight Welding** (`weld_boundary_parts` for exposed bare-skin seams), and **KDTree Pure-LBS Seam Weight Synchronization** (`sync_seam_weights_kdtree`) so spliced parts deform in 100% lockstep.
 5. **Stage 5 — Dual-Layer Rigging, Unified Contract & Dual Gate-3 Validation ([`scripts/local/rig_contract.py`](scripts/local/rig_contract.py), [`scripts/local/rig_biped_core.py`](scripts/local/rig_biped_core.py), [`scripts/local/verify_glbs.py`](scripts/local/verify_glbs.py))**:
@@ -200,11 +201,17 @@ blender -b --python scripts/local/audit_raw_glbs.py -- \
   --out-dir outputs/stage3/qc
 ```
 
-### 4. Stage 4 & 5 — Retopo/UV/Fit/Topo/ORM/Splice, Dual-Layer Rig & Gate-3A/3B
+### 4. Stage 4 & 5 — Cage/Retopo/UV/Bake/ORM/Fit/Topo/Splice, Dual-Layer Rig & Gate-3A/3B
 > Note: Retopology/Cycles baking (`scripts/local/retopo_bake_core.py`) and mesh skinning/glTF export (`scripts/local/rig_contract.py`) are reusable Blender Python libraries invoked by your project's asset assembly script to turn `outputs/stage3/raw/*.glb` into `outputs/assembled.blend` and exported `outputs/character_model.glb` / `outputs/weapon_staff.glb`. Below are the standalone Stage 4–5 CLIs:
 
 ```bash
-# Stage 4A (Standalone UV Unwrapping & UV Quality Audit — smart or seam ABF++ + texel normalization + packing)
+# Stage 4A (Parametric 100% Pure-Quad Biped Base Cage — 8-zone Pure-LBS topology + optional high-poly Shrinkwrap)
+blender -b --python-exit-code 1 --python scripts/local/build_biped_cage.py -- \
+  --landmarks configs/landmarks/biped_humanoid.example.json \
+  --high-poly outputs/stage3/raw/raw_hero_body_apose.glb \
+  --out outputs/retopo_body.blend
+
+# Stage 4B (Standalone UV Unwrapping, UV Quality Audit & Single-Part Cycles PBR Re-Bake)
 blender -b --python-exit-code 1 --python scripts/local/unwrap_uv.py -- \
   --in outputs/assembled.blend --out outputs/unwrapped.blend \
   --method smart --margin 0.008 --json-out outputs/uv_audit.json
@@ -219,24 +226,25 @@ blender -b --python-exit-code 1 --python scripts/local/retopo_bake_core.py -- \
   --tex-prefix asset_part --tex-dir outputs/textures --res 2048 --no-reunwrap \
   --blend-out outputs/baked.blend
 
-# Stage 4B (Standalone ORM Packer — pure Python, glTF 2.0 R=AO / G=Roughness / B=Metallic)
+# Stage 4C (Standalone ORM Packer — pure Python, glTF 2.0 R=AO / G=Roughness / B=Metallic)
 uv run --no-sync python scripts/local/pack_pbr_orm.py \
   --ao textures/asset_ao.png \
   --roughness textures/asset_roughness.png \
   --metallic textures/asset_metallic.png \
   --out textures/asset_orm.png
 
-# Stage 4C (Optional Garment Shrinkwrap & Anti-Poke-Through Clearance over Body)
+# Stage 4D (Optional Garment Shrinkwrap & Anti-Poke-Through Clearance over Body)
 blender -b --python scripts/local/fit_garment.py -- \
   --blend-in outputs/assembled.blend --blend-out outputs/fitted.blend \
   --garment Character_Tunic --target Character_Body \
   --mode outside-clearance --offset-m 0.005 --sync-weights
 
-# Stage 4D (Optional Watertight & Manifold Topology Audit — solid props/bodies or open garments)
-blender -b --python scripts/local/audit_topology.py -- \
-  --in outputs/weapon_staff.glb --expect-watertight
+# Stage 4E (Watertight, Manifold & Optional Landmark-Aware Joint Topology Audit — use --landmarks --strict-joints for biped bodies, --max-boundary-loops for open garments)
+blender -b --python-exit-code 1 --python scripts/local/audit_topology.py -- \
+  --in outputs/retopo_body.blend --expect-watertight \
+  --landmarks configs/landmarks/biped_humanoid.example.json --strict-joints
 
-# Stage 4E (Optional Modular Part Splicing — tuck-core / tuck-stub / weld / sync-weights)
+# Stage 4F (Optional Modular Part Splicing — tuck-core / tuck-stub / weld / sync-weights)
 blender -b --python scripts/local/splice_parts.py -- \
   --blend-in outputs/assembled.blend --blend-out outputs/spliced.blend \
   --mode tuck-core --base Character_Body --detail Character_Head --cavity-center 0,0,1.65
