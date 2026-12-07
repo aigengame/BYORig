@@ -606,9 +606,12 @@ def test_articulated_hand_cage_wrist_weld_and_audit() -> None:
             assert st["boundary_edges"] == 16 * n_hands
             bl = n_hands
 
-        # Verify diamond hinges on all 5 fingers (PIP & DIP / thumb MCP & IP)
+        # Verify diamond hinges on all 5 fingers (MCP, PIP & DIP on fingers 2-5; MCP & IP on thumb)
         for s_key in (("L", "R") if side == "both" else (side,)):
             for fn in ("thumb", "index", "middle", "ring", "pinky"):
+                if fn != "thumb":
+                    assert meta["hands"][s_key]["fingers"][fn]["mcp_hinge"]["outer_rings"] == 3
+                    assert meta["hands"][s_key]["fingers"][fn]["mcp_hinge"]["inner_rings"] == 1
                 assert meta["hands"][s_key]["fingers"][fn]["pip_hinge"]["outer_rings"] == 3
                 assert meta["hands"][s_key]["fingers"][fn]["pip_hinge"]["inner_rings"] == 1
                 assert meta["hands"][s_key]["fingers"][fn]["dip_hinge"]["outer_rings"] == 3
@@ -623,8 +626,26 @@ def test_articulated_hand_cage_wrist_weld_and_audit() -> None:
             wrist_mode=wm,
             boundary_loops=bl,
             boundary_edges=st["boundary_edges"],
+            boundary_loop_edge_counts=[16] * n_hands if wm == "open" else [],
         )
         assert au["status"] == "PASS", (side, wm, h_scale, au["failures"])
+
+    # 2b. Planar A-pose (elbow_l.y == wrist_l.y) & backward-wrist (wrist_l.y > elbow_l.y) dorsal +Y mirror invariance (REV-1)
+    for el_y, wr_y in ((0.0, 0.0), (-0.02, 0.05)):
+        lm_pose = dict(lm)
+        lm_pose["elbow_l"] = (lm["elbow_l"][0], el_y, lm["elbow_l"][2])
+        lm_pose["wrist_l"] = (lm["wrist_l"][0], wr_y, lm["wrist_l"][2])
+        lay_p = topo_mod.compute_biped_finger_layout(lm_pose["wrist_l"], lm_pose["elbow_l"], sides=("L", "R"))
+        lat_l, lat_r = lay_p["frames"]["L"]["lat"], lay_p["frames"]["R"]["lat"]
+        assert lat_l[1] > 0.0 and lat_r[1] > 0.0
+        assert abs(lat_l[0] + lat_r[0]) < 1e-9 and abs(lat_l[1] - lat_r[1]) < 1e-9
+        pv, pq, _ = hand_mod.build_hand_cage_mesh_data(lm_pose, side="both", wrist_mode="open")
+        pst = cage_mod.verify_pure_quad_watertight(pv, pq)
+        assert pst["quad_ratio_pct"] == 100.0 and pst["asymmetric_verts"] == 0 and pst["boundary_edges"] == 32
+        pau = topo_mod.audit_hand_joint_topology(
+            pv, _q2e(pq), lm_pose, side="both", wrist_mode="open", boundary_loop_edge_counts=[16, 16]
+        )
+        assert pau["status"] == "PASS", (el_y, wr_y, pau["failures"])
 
     # 3. Exact vertex-for-vertex 16-vert wrist match between build_biped_cage(open_wrist=True) & build_hand_cage(open)
     bv, bq, bmeta = cage_mod.build_biped_cage_mesh_data(lm, open_wrist=True)
@@ -643,11 +664,29 @@ def test_articulated_hand_cage_wrist_weld_and_audit() -> None:
     assert mitten_au["status"] == "FAIL"
     assert len(mitten_au["failures"]) >= 20
 
-    # 5. Wrist boundary contract mismatch MUST fail
+    # 5. Wrist boundary contract mismatches MUST fail (mode mismatch, asymmetric 14+18 loops, off-wrist centroid, omitted counts)
     ov, oq, _ = hand_mod.build_hand_cage_mesh_data(lm, side="both", wrist_mode="open")
     bad_wm = topo_mod.audit_hand_joint_topology(ov, _q2e(oq), lm, side="both", wrist_mode="closed-stub", boundary_loops=2, boundary_edges=32)
     assert bad_wm["status"] == "FAIL"
     assert bad_wm["wrist_contract"]["pass"] is False
+
+    bad_asym = topo_mod.audit_hand_joint_topology(
+        ov, _q2e(oq), lm, side="both", wrist_mode="open", boundary_loop_edge_counts=[14, 18]
+    )
+    assert bad_asym["status"] == "FAIL"
+    assert bad_asym["wrist_contract"]["pass"] is False
+
+    bad_centroid = topo_mod.audit_hand_joint_topology(
+        ov, _q2e(oq), lm, side="both", wrist_mode="open",
+        boundary_loop_edge_counts=[16, 16],
+        boundary_loop_centroids=[lm["wrist_l"], (0.0, 0.0, 0.0)],
+    )
+    assert bad_centroid["status"] == "FAIL"
+    assert bad_centroid["wrist_contract"]["pass"] is False
+
+    bad_omitted = topo_mod.audit_hand_joint_topology(ov, _q2e(oq), lm, side="both", wrist_mode="open")
+    assert bad_omitted["status"] == "FAIL"
+    assert bad_omitted["wrist_contract"]["pass"] is False
 
     # 6. Invalid parameter rejection
     with pytest.raises(ValueError):

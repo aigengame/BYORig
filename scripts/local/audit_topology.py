@@ -12,8 +12,9 @@ Reusable Blender 5.2 LTS+ library & CLI (zero external dependencies) auditing `.
     and cross-joint spanning-edge checks (including edges straddling the joint zone boundary).
   - Optional `--audit-hands` articulated hand deformation & wrist-splicing contract audit (aligned with
     `docs/TOPOLOGY_CONTRACT.md` Section 7 & Stage 5's 30 procedural finger deform bones): audits all
-    5 fingers x 3 phalanges (`15` segments + `15` joint spheres per hand) and verifies the exact
-    `16`-vertex wrist boundary contract (`--wrist-mode open` for weld or `closed-stub` for conceal).
+    5 fingers x 3 phalanges (`15` segments + `15` finger joint spheres + `1` `palm.L/R` sphere per hand)
+    and verifies the exact `16`-vertex wrist boundary contract (`--wrist-mode open` per-loop check for
+    weld, `closed-stub` for `0` boundary loops/edges, or `any` default).
     Pass `--strict-joints` to promote joint/hand diagnostics into a fail-closed CLI gate (`exit 1`).
 
 Pure-Python helpers (`load_biped_landmarks`, `load_quadruped_spec`, `compute_biped_finger_layout`,
@@ -677,10 +678,11 @@ def compute_biped_finger_layout(
         W = _mirror_x(wrist_l, sgn)
         fwd = _vnorm(_vsub(W, E), fallback=(sgn, 0.0, 0.0))
         lat_raw = _vcross(fwd, (0.0, 0.0, 1.0))
-        lat = _vnorm(lat_raw, fallback=(sgn, 0.0, 0.0))
-        if _vdot(lat, (sgn, 0.0, 0.0)) < 0.0:
+        lat = _vnorm(lat_raw, fallback=(0.0, 1.0, 0.0))
+        # Orient dorsal axis consistently toward +Y (posterior in BYORig: +X=Left, -Y=Front, +Z=Up)
+        if lat[1] < -1e-6 or (abs(lat[1]) <= 1e-6 and _vdot(lat, (sgn, 0.0, 0.0)) < 0.0):
             lat = _vscale3(lat, -1.0)
-        palm_up = _vnorm(_vcross(lat, fwd), fallback=(0.0, 0.0, 1.0))
+        palm_up = _vnorm(_vcross(fwd, lat) if sgn > 0.0 else _vcross(lat, fwd), fallback=(0.0, 0.0, 1.0))
         if palm_up[2] < 0.0:
             palm_up = _vscale3(palm_up, -1.0)
 
@@ -735,6 +737,8 @@ def audit_hand_joint_topology(
     wrist_mode: str = "any",
     boundary_loops: int | None = None,
     boundary_edges: int | None = None,
+    boundary_loop_edge_counts: list[int] | None = None,
+    boundary_loop_centroids: list[Vec3] | None = None,
 ) -> dict:
     """Pure-Python articulated hand joint density & 16-vert wrist splicing boundary audit (zero `bpy`)."""
     if side not in ("both", "L", "R"):
@@ -766,56 +770,97 @@ def audit_hand_joint_topology(
         joint_specs.append((f"palm.{s}", palm_ctr, 0.048 * hand_scale, 16))
 
     rep = _audit_segments_and_joints(verts, edges, seg_specs, joint_specs)
+    eff_loops = len(boundary_loop_edge_counts) if boundary_loop_edge_counts is not None else boundary_loops
+    eff_edges = sum(boundary_loop_edge_counts) if boundary_loop_edge_counts is not None else boundary_edges
     rep["wrist_contract"] = {
         "wrist_mode": wrist_mode,
         "sides": list(sides),
-        "boundary_loops": boundary_loops,
-        "boundary_edges": boundary_edges,
+        "boundary_loops": eff_loops,
+        "boundary_edges": eff_edges,
+        "boundary_loop_edge_counts": list(boundary_loop_edge_counts) if boundary_loop_edge_counts is not None else None,
         "pass": True,
     }
-    if wrist_mode == "open" and boundary_loops is not None and boundary_edges is not None:
+    if wrist_mode in ("open", "closed-stub") and (eff_loops is None or eff_edges is None):
+        rep["wrist_contract"]["pass"] = False
+        rep["failures"].append(
+            f"wrist contract ({wrist_mode}): boundary_loops/boundary_edges (or boundary_loop_edge_counts) "
+            "must be provided to verify wrist boundary contract"
+        )
+        rep["status"] = "FAIL"
+    elif wrist_mode == "open":
         exp_loops = len(sides)
         exp_edges = 16 * len(sides)
-        if boundary_loops != exp_loops or boundary_edges != exp_edges:
+        if eff_loops != exp_loops or eff_edges != exp_edges:
             rep["wrist_contract"]["pass"] = False
             rep["failures"].append(
                 f"wrist contract (open): expected {exp_loops} loop(s) / {exp_edges} boundary edges "
-                f"(16/wrist), got {boundary_loops} loop(s) / {boundary_edges} edges"
+                f"(16/wrist), got {eff_loops} loop(s) / {eff_edges} edges"
             )
             rep["status"] = "FAIL"
-    elif (
-        wrist_mode == "closed-stub"
-        and boundary_loops is not None
-        and boundary_edges is not None
-        and (boundary_loops != 0 or boundary_edges != 0)
-    ):
+        elif boundary_loop_edge_counts is not None and sorted(boundary_loop_edge_counts) != [16] * exp_loops:
+            rep["wrist_contract"]["pass"] = False
+            rep["failures"].append(
+                f"wrist contract (open): each wrist boundary loop must have exactly 16 edges, "
+                f"got per-loop counts {sorted(boundary_loop_edge_counts)}"
+            )
+            rep["status"] = "FAIL"
+        elif boundary_loop_centroids is not None and len(boundary_loop_centroids) == exp_loops:
+            max_wrist_dist = max(0.08, 0.14 * hand_scale)
+            unmatched_idx = set(range(len(boundary_loop_centroids)))
+            for s in sides:
+                w_pt = layout["frames"][s]["wrist"]
+                best_i = min(unmatched_idx, key=lambda idx: _vlen(_vsub(boundary_loop_centroids[idx], w_pt)))
+                dist = _vlen(_vsub(boundary_loop_centroids[best_i], w_pt))
+                if dist > max_wrist_dist:
+                    rep["wrist_contract"]["pass"] = False
+                    rep["failures"].append(
+                        f"wrist contract (open): nearest boundary loop to wrist.{s} is {dist:.4f}m away "
+                        f"(max {max_wrist_dist:.4f}m)"
+                    )
+                    rep["status"] = "FAIL"
+                else:
+                    unmatched_idx.remove(best_i)
+    elif wrist_mode == "closed-stub" and (eff_loops != 0 or eff_edges != 0):
         rep["wrist_contract"]["pass"] = False
         rep["failures"].append(
-            f"wrist contract (closed-stub): expected strictly watertight 0 boundary loops/edges, "
-            f"got {boundary_loops} loop(s) / {boundary_edges} edges"
+            f"wrist contract (closed-stub): expected 0 boundary loops/edges "
+            f"(pair with --expect-watertight for full watertightness), got {eff_loops} loop(s) / {eff_edges} edges"
         )
         rep["status"] = "FAIL"
     return rep
 
 
-def _count_boundary_loops(bm) -> int:
+def _extract_boundary_loops(bm, matrix_world=None) -> tuple[int, list[int], list[Vec3]]:
+    """Extract boundary loop count, per-loop edge counts, and world-space loop centroids."""
     b_edges = [e for e in bm.edges if e.is_boundary]
     visited: set[int] = set()
-    loops = 0
+    edge_counts: list[int] = []
+    centroids: list[Vec3] = []
     for e in b_edges:
         if e.index in visited:
             continue
-        loops += 1
         q = deque([e])
         visited.add(e.index)
+        loop_edges = 0
+        loop_verts: dict[int, object] = {}
         while q:
             cur = q.popleft()
+            loop_edges += 1
             for v in cur.verts:
+                loop_verts[v.index] = v
                 for ne in v.link_edges:
                     if ne.is_boundary and ne.index not in visited:
                         visited.add(ne.index)
                         q.append(ne)
-    return loops
+        edge_counts.append(loop_edges)
+        if loop_verts:
+            pts = [
+                tuple(matrix_world @ v.co) if matrix_world is not None else tuple(v.co)
+                for v in loop_verts.values()
+            ]
+            n = float(len(pts))
+            centroids.append((sum(p[0] for p in pts) / n, sum(p[1] for p in pts) / n, sum(p[2] for p in pts) / n))
+    return len(edge_counts), edge_counts, centroids
 
 
 def _count_connected_components(bm) -> int:
@@ -860,7 +905,10 @@ def audit_mesh_topology(obj) -> dict:
     non_manifold_verts = sum(1 for v in bm.verts if (not v.is_manifold) and (not v.is_boundary))
     loose_verts = sum(1 for v in bm.verts if len(v.link_edges) == 0)
     degen_faces = sum(1 for f in bm.faces if f.calc_area() < 1e-10)
-    boundary_loops = _count_boundary_loops(bm) if boundary_edges > 0 else 0
+    if boundary_edges > 0:
+        boundary_loops, boundary_loop_edge_counts, boundary_loop_centroids = _extract_boundary_loops(bm, obj.matrix_world)
+    else:
+        boundary_loops, boundary_loop_edge_counts, boundary_loop_centroids = 0, [], []
     components = _count_connected_components(bm) if n_verts > 0 else 0
     bm.free()
 
@@ -881,6 +929,8 @@ def audit_mesh_topology(obj) -> dict:
         "is_watertight": is_watertight,
         "boundary_edges": boundary_edges,
         "boundary_loops": boundary_loops,
+        "boundary_loop_edge_counts": boundary_loop_edge_counts,
+        "boundary_loop_centroids": [[round(c, 5) for c in pt] for pt in boundary_loop_centroids],
         "non_manifold_edges": non_manifold_edges,
         "non_manifold_verts": non_manifold_verts,
         "loose_verts": loose_verts,
@@ -920,9 +970,9 @@ def main() -> None:
         "--wrist-mode",
         choices=("any", "open", "closed-stub"),
         default="any",
-        help="Wrist boundary contract for --audit-hands: 'open' (16-vert weld loop) or 'closed-stub' (watertight)",
+        help="Wrist boundary contract for --audit-hands: 'any' (default, no boundary check), 'open' (exact 16-vert weld loop/wrist), or 'closed-stub' (0 boundary loops/edges; pair with --expect-watertight for full watertightness)",
     )
-    ap.add_argument("--hand-scale", type=float, default=None, help="Optional hand scale override (defaults to landmarks JSON hand_scale or 1.0)")
+    ap.add_argument("--hand-scale", type=float, default=None, help="Optional hand scale override (defaults to landmarks JSON hand_scale or 1.0; recommended 0.7-1.5)")
     ap.add_argument("--json-out", default="", help="Optional output path for JSON topology report")
     args = ap.parse_args(argv)
 
@@ -942,7 +992,11 @@ def main() -> None:
         else:
             landmarks_data = load_biped_landmarks(args.landmarks)
             if isinstance(raw_lm, dict) and "hand_scale" in raw_lm:
-                hand_scale_val = float(raw_lm["hand_scale"])
+                raw_hs = raw_lm["hand_scale"]
+                if isinstance(raw_hs, bool):
+                    raise ValueError(f"hand_scale must be a number, got bool {raw_hs!r}")
+                if raw_hs is not None:
+                    hand_scale_val = float(raw_hs)
     if args.hand_scale is not None:
         hand_scale_val = float(args.hand_scale)
 
@@ -991,6 +1045,8 @@ def main() -> None:
                     wrist_mode=args.wrist_mode,
                     boundary_loops=rep["boundary_loops"],
                     boundary_edges=rep["boundary_edges"],
+                    boundary_loop_edge_counts=rep["boundary_loop_edge_counts"],
+                    boundary_loop_centroids=rep["boundary_loop_centroids"],
                 )
             elif landmarks_archetype == "quadruped":
                 jrep = audit_quadruped_joint_topology(verts_world, edges_idx, landmarks_data)

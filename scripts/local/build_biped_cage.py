@@ -2,15 +2,16 @@
 """BYORig — Stage 4 Parametric Pure-Quad Biped Base Cage CLI & Joint Primitives (`build_biped_cage.py`).
 
 Deterministic, landmark-driven pure-Python quad-mesh generator + Blender 5.2 LTS+ CLI (zero binary `.blend`
-templates in Git, zero external Python dependencies) producing a 100% pure-quad, strictly watertight,
-bilaterally symmetric humanoid base cage aligned with `docs/TOPOLOGY_CONTRACT.md` & `rig_biped_core.py`:
+templates in Git, zero external Python dependencies) producing a 100% pure-quad, bilaterally symmetric
+humanoid base cage (strictly watertight by default, or with exact 16-vert `--open-wrist` loops for
+modular hand welding) aligned with `docs/TOPOLOGY_CONTRACT.md` & `rig_biped_core.py`:
 
   1. Shoulder, Clavicle & Armpit: 4-quad shoulder-strap roof + 16-vert rectangular armhole (4-valent
                                   axillary floor center; 5-poles on armhole corners) + 3 concentric
                                   shoulder-cap/armpit buffer rings
   2. Elbow Hinge (L/R):          TRUE 3-outside / 1-inside pure-quad diamond reduction (olecranon vs antecubital)
   3. Upper Arm & Forearm:        4 uniform upper-arm rings + 6 uniform equidistant forearm twist rings
-  4. Wrist (L/R):                3 tight concentric wrist rings + 4x4 pure-quad distal hand cap
+  4. Wrist (L/R):                3 tight concentric wrist rings + 4x4 pure-quad distal hand cap (or exact 16-vert `--open-wrist` loops)
   5. Hip, Pelvis & Glutes:       quad-width perineal bridge + 3 oblique pelvic/brief-line hip rings
   6. Knee Hinge (L/R):           TRUE 3-outside / 1-inside pure-quad diamond reduction (patella vs popliteal)
   7. Shin & Ankle (L/R):         4 uniform axial shin rings + 3 concentric ankle rings + pure-quad foot block
@@ -604,7 +605,7 @@ def _build_arms(
     open_wrist: bool = False,
 ) -> dict[str, dict]:
     """Build mirrored L/R arms: 3 outward shoulder-cap rings, 4 upper-arm, 3-out/1-in diamond elbow,
-    `forearm_rings` uniform twist rings, 3 wrist rings, and 4x4 pure-quad hand cap."""
+    `forearm_rings` uniform twist rings, 3 wrist rings, and 4x4 pure-quad hand cap (or open 16-vert wrist loop when `open_wrist=True`)."""
     sh_l, el_l, wr_l = lm["shoulder_l"], lm["elbow_l"], lm["wrist_l"]
     armhole_l = [
         torso[7][4], torso[7][5], torso[7][6], torso[7][7], torso[7][8],

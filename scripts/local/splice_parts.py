@@ -244,6 +244,12 @@ def main() -> None:
     ap.add_argument("--joint-origin", default="0,0,0", help="World x,y,z joint origin for --mode tuck-stub")
     ap.add_argument("--proximal-dir", default="0,0,1", help="World x,y,z proximal axis direction for --mode tuck-stub")
     ap.add_argument("--max-radius-m", type=float, default=0.040, help="Max stub radius in meters for --mode tuck-stub")
+    ap.add_argument(
+        "--x-side-filter",
+        choices=("any", "L", "R"),
+        default="any",
+        help="Optional X-halfspace filter for --mode tuck-stub: 'L' (+X only), 'R' (-X only), or 'any' (default)",
+    )
     ap.add_argument("--shrink-ratio", type=float, default=0.82)
     ap.add_argument("--weld-dist-m", type=float, default=0.004)
     ap.add_argument("--sync-dist-m", type=float, default=0.045)
@@ -256,6 +262,7 @@ def main() -> None:
         return Vector(parts)
 
     bpy.ops.wm.open_mainfile(filepath=args.blend_in)
+    appended_detail = None
     if args.detail_blend:
         if not args.detail:
             ap.error("--detail-blend requires --detail <object_name>")
@@ -266,25 +273,34 @@ def main() -> None:
             if args.detail not in df.objects:
                 raise RuntimeError(f"Missing detail object {args.detail!r} in {detail_p} (available: {df.objects})")
             dt.objects = [args.detail]
-        for obj in dt.objects:
-            if obj is not None and obj.name not in bpy.context.scene.collection.objects:
-                bpy.context.scene.collection.objects.link(obj)
+        if not dt.objects or dt.objects[0] is None:
+            raise RuntimeError(f"Failed to append detail object {args.detail!r} from {detail_p}")
+        appended_detail = dt.objects[0]
+        if appended_detail.type != "MESH":
+            raise RuntimeError(
+                f"Appended detail object {args.detail!r} from {detail_p} is {appended_detail.type!r}, expected 'MESH'"
+            )
+        if appended_detail.name not in bpy.context.scene.collection.objects:
+            bpy.context.scene.collection.objects.link(appended_detail)
     base_obj = bpy.data.objects.get(args.base)
     if base_obj is None:
         raise RuntimeError(f"Missing base object {args.base!r} in {args.blend_in}")
 
+    resolved_detail = appended_detail if appended_detail is not None else (bpy.data.objects.get(args.detail) if args.detail else None)
     if args.mode == "tuck-stub":
-        target_obj = bpy.data.objects.get(args.detail) if args.detail else base_obj
+        target_obj = resolved_detail if args.detail else base_obj
         if target_obj is None:
             raise RuntimeError(f"Missing detail object {args.detail!r} in {args.blend_in}")
+        side_filter = {"any": None, "L": 1.0, "R": -1.0}[args.x_side_filter]
         tuck_cylindrical_stub(
             target_obj,
             joint_origin=_parse_vec3(args.joint_origin, "--joint-origin"),
             proximal_dir=_parse_vec3(args.proximal_dir, "--proximal-dir"),
             max_radius_m=args.max_radius_m,
+            x_side_filter=side_filter,
         )
     else:
-        detail_obj = bpy.data.objects.get(args.detail) if args.detail else None
+        detail_obj = resolved_detail
         if detail_obj is None:
             raise RuntimeError(f"Missing detail object {args.detail!r} in {args.blend_in}")
         if args.mode == "tuck-core":

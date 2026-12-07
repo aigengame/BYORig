@@ -11,10 +11,11 @@ finger deform bones (`scripts/local/rig_biped_core.py`):
   - Exact `16`-vertex open wrist boundary ring (`--wrist-mode open`) matching `build_biped_cage.py --open-wrist`
     vertex-for-vertex for watertight `splice_parts.py --mode weld`, OR watertight tapered forearm stub
     (`--wrist-mode closed-stub`) for `splice_parts.py --mode tuck-stub` inside bracers/cuffs
-  - Pure-quad palm expansion (`16 -> 20 -> 24 -> 28`) with 1-quad inter-finger web bridges (0 shared finger
-    corners), `2x2` palmar-radial thumb CMC pocket + 3 monotonic CMC collar rings, 8-vertex finger tubes,
-    TRUE 3-outside/1-inside pure-quad diamond hinges (`_bridge_diamond_hinge_8`) at every PIP & DIP joint
-    (and thumb MCP & IP), and `2x2` pure-quad fingertip domes (`_cap_loop_8`).
+  - Pure-quad palm expansion (`16 -> 20 -> 24 -> 28`) with 1-quad-wide (`1x2`) inter-finger web bridges
+    (0 shared finger corners), `2x2` palmar-radial thumb CMC pocket + 3 monotonic CMC collar rings,
+    8-vertex finger tubes, TRUE 3-outside/1-inside pure-quad diamond hinges (`_bridge_diamond_hinge_8`)
+    at every MCP, PIP & DIP joint of fingers 2-5 and thumb MCP & IP (aligned `0.0` deg to Stage 5 bone
+    flexion roll), and `2x2` pure-quad fingertip domes (`_cap_loop_8`).
 
 Pure-Python builder (`build_hand_cage_mesh_data`) runs without `bpy` for headless CI unit testing.
 """
@@ -33,22 +34,34 @@ if _SCRIPT_DIR not in sys.path:
 import audit_topology as topo_mod  # noqa: E402
 from audit_topology import (  # noqa: E402
     Vec3,
+    _vcross,
+    _vdot,
     _vlen,
     _vnorm,
     _vsub,
     check_blender_version,
     compute_biped_finger_layout,
-    load_biped_landmarks,
 )
 from build_biped_cage import (  # noqa: E402
     Quad,
     _load_high_poly_target,
     _QuadMeshBuilder,
-    _transport_frame,
     _vadd,
     _vlerp,
     _vscale,
     get_biped_wrist_ring_points,
+    load_biped_landmarks,
+)
+
+_OCTAGON_OFFSETS: tuple[tuple[float, float], ...] = (
+    (+0.72, -0.72),
+    (+1.00,  0.00),
+    (+0.72, +0.72),
+    ( 0.00, +1.00),
+    (-0.72, +0.72),
+    (-1.00,  0.00),
+    (-0.72, -0.72),
+    ( 0.00, -1.00),
 )
 
 
@@ -159,7 +172,7 @@ def _make_palm_ring(
     *,
     arch: float = 0.0,
     omit_palmar_radial: bool = False,
-) -> list[int]:
+) -> list[int | None]:
     """Create a `(2*d_segs + 4)`-vertex rounded rectangular palm cross-section ring oriented so
     `bridge_rings(prev, nxt)` along `+fwd` produces strictly outward normals:
       - `0..d_segs`: dorsal arc (`+lat`, ulnar `-palm_up` -> radial `+palm_up`)
@@ -167,7 +180,7 @@ def _make_palm_ring(
       - `d_segs+2 .. 2*d_segs+2`: palmar arc (`-lat`, radial `+palm_up` -> ulnar `-palm_up`)
       - `2*d_segs+3`: ulnar mid (`-palm_up`, `lat = 0`)
     """
-    ring: list[int] = []
+    ring: list[int | None] = []
     # Dorsal arc: u in [-1, +1] along palm_up (ulnar -> radial)
     for i in range(d_segs + 1):
         u = -1.0 + 2.0 * (i / d_segs)
@@ -182,7 +195,7 @@ def _make_palm_ring(
     # Palmar arc: u in [+1, -1] along palm_up (radial -> ulnar)
     for i in range(d_segs + 1):
         if omit_palmar_radial and i == 0:
-            ring.append(-1)
+            ring.append(None)
             continue
         u = 1.0 - 2.0 * (i / d_segs)
         t_lat = -half_t * math.sqrt(max(0.42, 1.0 - 0.50 * (u * u))) + arch * 0.45 * (1.0 - u * u)
@@ -196,8 +209,8 @@ def _make_palm_ring(
 
 def _bridge_palm_expand_4(
     b: _QuadMeshBuilder,
-    r_prev: list[int],
-    r_next: list[int],
+    r_prev: list[int | None],
+    r_next: list[int | None],
     d_prev: int,
     *,
     omit_thenar_window: bool = False,
@@ -210,13 +223,13 @@ def _bridge_palm_expand_4(
     if len(r_prev) != n_prev or len(r_next) != n_next:
         raise ValueError(f"Palm ring size mismatch: {len(r_prev)} vs {len(r_next)}")
 
-    def _emit_split_1_to_3(a: int, bb: int, c0: int, c1: int, c2: int, c3: int) -> None:
-        m1 = b.add_v(_vlerp(_vlerp(b.verts[a], b.verts[bb], 0.34), b.verts[c1], 0.46))
-        m2 = b.add_v(_vlerp(_vlerp(b.verts[a], b.verts[bb], 0.66), b.verts[c2], 0.46))
-        b.add_q(a, bb, m2, m1)
+    def _emit_split_1_to_3(a: int, v2: int, c0: int, c1: int, c2: int, c3: int) -> None:
+        m1 = b.add_v(_vlerp(_vlerp(b.verts[a], b.verts[v2], 0.34), b.verts[c1], 0.46))
+        m2 = b.add_v(_vlerp(_vlerp(b.verts[a], b.verts[v2], 0.66), b.verts[c2], 0.46))
+        b.add_q(a, v2, m2, m1)
         b.add_q(a, m1, c1, c0)
         b.add_q(m1, m2, c2, c1)
-        b.add_q(m2, bb, c3, c2)
+        b.add_q(m2, v2, c3, c2)
 
     split_d = d_prev // 2
     split_p = (d_prev + 2) + (d_prev // 2)
@@ -226,19 +239,23 @@ def _bridge_palm_expand_4(
     j_next = 0
     for j_prev in range(n_prev):
         a = r_prev[j_prev]
-        bb = r_prev[(j_prev + 1) % n_prev]
+        v2 = r_prev[(j_prev + 1) % n_prev]
         if j_prev in (split_d, split_p):
             c0 = r_next[j_next % n_next]
             c1 = r_next[(j_next + 1) % n_next]
             c2 = r_next[(j_next + 2) % n_next]
             c3 = r_next[(j_next + 3) % n_next]
-            _emit_split_1_to_3(a, bb, c0, c1, c2, c3)
+            if a is None or v2 is None or c0 is None or c1 is None or c2 is None or c3 is None:
+                raise RuntimeError("Unexpected omitted vertex in palm 1->3 split edge")
+            _emit_split_1_to_3(a, v2, c0, c1, c2, c3)
             j_next += 3
         else:
             c0 = r_next[j_next % n_next]
             c1 = r_next[(j_next + 1) % n_next]
             if not (omit_thenar_window and j_prev in thenar_edges):
-                b.add_q(a, bb, c1, c0)
+                if a is None or v2 is None or c0 is None or c1 is None:
+                    raise RuntimeError("Unexpected omitted vertex in bridged palm quad")
+                b.add_q(a, v2, c1, c0)
             j_next += 1
 
 
@@ -260,20 +277,9 @@ def _make_finger_ring_8(
       - `6`: palmar-ulnar  (`-lat, -palm_up`)
       - `7`: ulnar-mid     (` 0,   -palm_up`)
     """
-    diag = 0.72
-    offsets = (
-        (+diag, -diag),
-        (+1.00,  0.00),
-        (+diag, +diag),
-        ( 0.00, +1.00),
-        (-diag, +diag),
-        (-1.00,  0.00),
-        (-diag, -diag),
-        ( 0.00, -1.00),
-    )
     return [
         b.add_v(_vadd(center, _vadd(_vscale(lat, ol * r_lat), _vscale(palm_up, ou * r_up))))
-        for ol, ou in offsets
+        for ol, ou in _OCTAGON_OFFSETS
     ]
 
 
@@ -289,8 +295,8 @@ def _build_single_finger(
     *,
     is_thumb: bool = False,
 ) -> dict:
-    """Grow a 3-phalanx 8-vertex pure-quad finger with TRUE 3-out/1-in diamond hinges at PIP & DIP
-    (or MCP & IP for thumb) + 2x2 fingertip dome."""
+    """Grow a 3-phalanx 8-vertex pure-quad finger with TRUE 3-out/1-in diamond hinges at MCP, PIP & DIP
+    (or radial CMC collar + diamond MCP & IP for thumb) + 2x2 fingertip dome."""
     h1, t1 = b1["head"], b1["tail"]
     h2, t2 = b2["head"], b2["tail"]
     h3, t3 = b3["head"], b3["tail"]
@@ -305,6 +311,7 @@ def _build_single_finger(
     r_tip = base_radius * 0.64
 
     prev = sock_8
+    mcp_meta = None
     if is_thumb:
         sock_pts = [b.verts[vi] for vi in sock_8]
         # First full thumb ring sits cleanly distal to palm_2 (t=0.72 along thumb.01)
@@ -314,10 +321,7 @@ def _build_single_finger(
                 p_exit,
                 _vadd(_vscale(lat_ax, ol * r1 * 1.02), _vscale(up_ax, ou * r1 * 1.02)),
             )
-            for ol, ou in (
-                (0.72, -0.72), (1.0, 0.0), (0.72, 0.72), (0.0, 1.0),
-                (-0.72, 0.72), (-1.0, 0.0), (-0.72, -0.72), (0.0, -1.0),
-            )
+            for ol, ou in _OCTAGON_OFFSETS
         ]
         # Match cyclic phase of sock_8 to tgt_r0 (preserving outward winding of sock_8!)
         best_sh = min(
@@ -336,8 +340,14 @@ def _build_single_finger(
         b.bridge_rings(prev, nxt)
         prev = nxt
     else:
-        # Knuckle MCP collar ring + 2 uniform proximal phalanx (.01) rings
-        for frac, r_mul in ((0.06, 1.06), (0.44, 1.00), (0.82, 0.95)):
+        # TRUE 3-outside / 1-inside diamond MCP knuckle hinge at h1 + 2 uniform proximal phalanx (.01) rings
+        mcp_dist = _make_finger_ring_8(b, _vlerp(h1, t1, 0.24), lat_ax, up_ax, r1 * 1.02, r1 * 0.98)
+        mcp_meta = _bridge_diamond_hinge_8(
+            b, prev, mcp_dist, j_in=j_in, hinge_center=h1, outer_dir=dorsal_out,
+            outer_bulge=r1 * 0.14, inner_pinch=r1 * 0.08,
+        )
+        prev = mcp_dist
+        for frac, r_mul in ((0.54, 0.98), (0.82, 0.95)):
             rad = r1 * r_mul
             nxt = _make_finger_ring_8(b, _vlerp(h1, t1, frac), lat_ax, up_ax, rad, rad * 0.96)
             b.bridge_rings(prev, nxt)
@@ -372,7 +382,7 @@ def _build_single_finger(
         b.bridge_rings(prev, nxt)
         prev = nxt
     _cap_loop_8(b, prev, f_dir, dome_depth=r_tip * 0.55)
-    return {"pip_hinge": pip_meta, "dip_hinge": dip_meta, "rings_per_phalanx": 2}
+    return {"mcp_hinge": mcp_meta, "pip_hinge": pip_meta, "dip_hinge": dip_meta, "rings_per_phalanx": 2}
 
 
 def _build_left_hand_mesh(
@@ -473,19 +483,26 @@ def _build_left_hand_mesh(
     # On palm_root (d=6): indices 7 (mid-rad), 8 (pal-rad), 9 (pal-1)
     # On palm_1    (d=8): corners 9 (mid-rad), 11 (pal-1) (index 10 pal-rad omitted!)
     # On palm_2    (d=10): indices 11 (mid-rad), 12 (pal-rad), 13 (pal-1)
-    thumb_sock = [
+    thumb_sock_raw = [
         palm_root[7], palm_root[8], palm_root[9],
         palm_1[11], palm_2[13], palm_2[12], palm_2[11], palm_1[9],
     ]
+    thumb_sock = [vi for vi in thumb_sock_raw if vi is not None]
+    if len(thumb_sock) != 8:
+        raise RuntimeError(f"Expected 8 vertices in thumb CMC socket, got {len(thumb_sock)}")
 
     # Distal Knuckle Wall (`12 x 2` grid bounded by 28-vert knuckle ring):
     # top[0..12] = knuckle[0..12] (ulnar -> radial), bot[0..12] = knuckle[26..14] (ulnar -> radial)
     # Bays: pinky (0..2), web (2..3), ring (3..5), web (5..6), middle (6..8), web (8..9), index (9..11), radial_margin (11..12)
-    top = [knuckle[i] for i in range(13)]
-    bot = [knuckle[26 - i] for i in range(13)]
-    mid: list[int] = [-1] * 13
-    mid[0] = knuckle[27]   # ulnar mid
-    mid[12] = knuckle[13]  # radial mid
+    knuckle_solid = [vi for vi in knuckle if vi is not None]
+    palm_3_solid = [vi for vi in palm_3 if vi is not None]
+    if len(knuckle_solid) != 28 or len(palm_3_solid) != 28:
+        raise RuntimeError("Expected 28 solid vertices on palm_3 and knuckle rings")
+    top = [knuckle_solid[i] for i in range(13)]
+    bot = [knuckle_solid[26 - i] for i in range(13)]
+    mid: list[int | None] = [None] * 13
+    mid[0] = knuckle_solid[27]   # ulnar mid
+    mid[12] = knuckle_solid[13]  # radial mid
     # Interior web/bay-boundary mid vertices (omit bay centers 1, 4, 7, 10 -> 0 loose verts!)
     for col in (2, 3, 5, 6, 8, 9, 11):
         p_t = b.verts[top[col]]
@@ -495,8 +512,11 @@ def _build_left_hand_mesh(
 
     # Close the 4 solid columns (3 inter-finger webs + radial index margin) with 8 pure quads
     for web_c in (2, 5, 8, 11):
-        b.add_q(top[web_c], top[web_c + 1], mid[web_c + 1], mid[web_c])
-        b.add_q(mid[web_c], mid[web_c + 1], bot[web_c + 1], bot[web_c])
+        m_c, m_n = mid[web_c], mid[web_c + 1]
+        if m_c is None or m_n is None:
+            raise RuntimeError(f"Missing web mid vertex at column {web_c}")
+        b.add_q(top[web_c], top[web_c + 1], m_n, m_c)
+        b.add_q(m_c, m_n, bot[web_c + 1], bot[web_c])
 
     # Grow all 4 planar fingers (pinky, ring, middle, index) from their exact 8-vertex sockets
     finger_meta: dict[str, dict] = {}
@@ -507,11 +527,14 @@ def _build_left_hand_mesh(
         ("index",  9, 0.0070 * hand_scale),
     )
     for fn, c0, f_rad in finger_bays:
+        m_r, m_l = mid[c0 + 2], mid[c0]
+        if m_r is None or m_l is None:
+            raise RuntimeError(f"Missing finger socket mid vertex for {fn}")
         sock_8 = [
             top[c0], top[c0 + 1], top[c0 + 2],
-            mid[c0 + 2],
+            m_r,
             bot[c0 + 2], bot[c0 + 1], bot[c0],
-            mid[c0],
+            m_l,
         ]
         finger_meta[fn] = _build_single_finger(
             b,
@@ -525,9 +548,14 @@ def _build_left_hand_mesh(
             is_thumb=False,
         )
 
-    # Grow thumb from its radial-palmar 8-vertex CMC socket using parallel-transported thumb frame
+    # Grow thumb from its radial-palmar 8-vertex CMC socket aligned 0.0 deg to Stage 5 DEF-thumb roll axis
     tb1 = bones["DEF-thumb.01.L"]
-    t_lat, t_up, _ = _transport_frame(lat, palm_up, fwd, tb1["dir"])
+    t_dir = tb1["dir"]
+    z_raw = tb1["z_axis"]
+    z_perp = _vnorm(_vsub(z_raw, _vscale(t_dir, _vdot(z_raw, t_dir))), fallback=palm_up)
+    # 1-inside crease (j_in=5, -t_lat) aligns with bone local +Z (z_perp); 3-outside dorsal bulge aligns with -z_perp
+    t_lat = _vscale(z_perp, -1.0)
+    t_up = _vnorm(_vcross(t_dir, t_lat), fallback=palm_up)
     finger_meta["thumb"] = _build_single_finger(
         b,
         thumb_sock,
@@ -570,14 +598,14 @@ def build_hand_cage_mesh_data(
     if side in ("both", "L"):
         off = len(verts)
         verts.extend(lv)
-        quads.extend((a + off, bb + off, c + off, d + off) for a, bb, c, d in lq)
+        quads.extend((a + off, v2 + off, c + off, d + off) for a, v2, c, d in lq)
         sides_meta["L"] = lmeta
 
     if side in ("both", "R"):
         off = len(verts)
         verts.extend((-x, y, z) for x, y, z in lv)
         # Reverse winding on mirrored X hand to preserve outward normals & 0 flipped edges
-        quads.extend((a + off, d + off, c + off, bb + off) for a, bb, c, d in lq)
+        quads.extend((a + off, d + off, c + off, v2 + off) for a, v2, c, d in lq)
         sides_meta["R"] = lmeta
 
     meta = {
@@ -640,7 +668,7 @@ def main() -> None:
         default="open",
         help="'open' (exact 16-vert weld loop matching build_biped_cage --open-wrist) or 'closed-stub' (watertight tuck stub)",
     )
-    ap.add_argument("--hand-scale", type=float, default=None, help="Optional hand scale override (defaults to landmarks JSON hand_scale or 1.0)")
+    ap.add_argument("--hand-scale", type=float, default=None, help="Optional hand scale override (defaults to landmarks JSON hand_scale or 1.0; recommended 0.7-1.5)")
     ap.add_argument("--high-poly", default="", help="Optional high-poly .glb/.gltf/.blend target mesh for Shrinkwrap")
     ap.add_argument("--high-mesh", default="", help="Optional mesh name inside --high-poly .blend")
     ap.add_argument("--smooth-iters", type=int, default=2, help="Intermediate Laplacian smooth iters during Shrinkwrap, >= 0 (default: 2)")
@@ -654,10 +682,111 @@ def main() -> None:
         raise ValueError(f"--smooth-iters must be >= 0, got {args.smooth_iters}")
 
     raw_lm = json.loads(Path(args.landmarks).read_text(encoding="utf-8"))
+    if isinstance(raw_lm, dict) and raw_lm.get("archetype") == "quadruped":
+        raise ValueError("build_hand_cage.py requires a biped landmarks JSON, got archetype='quadruped'")
     landmarks = load_biped_landmarks(args.landmarks)
-    hand_scale = float(args.hand_scale) if args.hand_scale is not None else float(raw_lm.get("hand_scale", 1.0))
+    if args.hand_scale is not None:
+        hand_scale = float(args.hand_scale)
+    else:
+        raw_hs = raw_lm.get("hand_scale") if isinstance(raw_lm, dict) else None
+        if isinstance(raw_hs, bool):
+            raise ValueError(f"hand_scale must be a number, got bool {raw_hs!r}")
+        hand_scale = 1.0 if raw_hs is None else float(raw_hs)
 
     bpy.ops.wm.read_factory_settings(use_empty=True)
+
+    def _bbox_stats(pts: list[Vec3]) -> tuple[Vec3, Vec3, float]:
+        xs = [p[0] for p in pts]
+        ys = [p[1] for p in pts]
+        zs = [p[2] for p in pts]
+        spans = (max(xs) - min(xs), max(ys) - min(ys), max(zs) - min(zs))
+        ctr = (0.5 * (min(xs) + max(xs)), 0.5 * (min(ys) + max(ys)), 0.5 * (min(zs) + max(zs)))
+        return ctr, spans, max(spans)
+
+    def _align_mesh_to_ref(obj, ref_pts: list[Vec3]) -> None:
+        from mathutils import Vector
+
+        bpy.ops.object.select_all(action="DESELECT")
+        obj.select_set(True)
+        bpy.context.view_layer.objects.active = obj
+        bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+        pts = [tuple(obj.matrix_world @ v.co) for v in obj.data.vertices]
+        cur_ctr, _, cur_max = _bbox_stats(pts)
+        ref_ctr, _, ref_max = _bbox_stats(ref_pts)
+        scale_f = ref_max / max(cur_max, 1e-6)
+        obj.location = Vector((-cur_ctr[0], -cur_ctr[1], -cur_ctr[2]))
+        bpy.ops.object.transform_apply(location=True, rotation=False, scale=False)
+        obj.scale = (scale_f, scale_f, scale_f)
+        bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+        obj.location = Vector(ref_ctr)
+        bpy.ops.object.transform_apply(location=True, rotation=False, scale=False)
+
+    # Load high-poly target BEFORE creating hand_obj so source object names never get disambiguated to '.001'
+    high_obj = None
+    if args.high_poly:
+        hp = Path(args.high_poly)
+        if not hp.exists():
+            raise FileNotFoundError(f"High-poly target not found: {hp}")
+        if hp.suffix.lower() in (".glb", ".gltf"):
+            import bmesh
+
+            before = set(bpy.data.objects)
+            bpy.ops.import_scene.gltf(filepath=str(hp))
+            imported_meshes = [o for o in bpy.data.objects if o not in before and o.type == "MESH"]
+            if not imported_meshes:
+                raise RuntimeError(f"No mesh objects found in {hp}")
+            bpy.ops.object.select_all(action="DESELECT")
+            for o in imported_meshes:
+                o.select_set(True)
+            bpy.context.view_layer.objects.active = imported_meshes[0]
+            if len(imported_meshes) > 1:
+                bpy.ops.object.join()
+            high_obj = bpy.context.active_object
+            high_obj.name = f"{args.name}_HighPoly"
+            for o in list(bpy.data.objects):
+                if o not in before and o != high_obj:
+                    bpy.data.objects.remove(o, do_unlink=True)
+            bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+
+            raw_pts = [tuple(high_obj.matrix_world @ v.co) for v in high_obj.data.vertices]
+            _, (rx, ry, rz), _ = _bbox_stats(raw_pts)
+            # Use open-wrist palm+fingers reference bbox so forearm stub length never distorts scan scaling
+            if args.side in ("L", "R"):
+                ref_pts, _, _ = build_hand_cage_mesh_data(
+                    landmarks, hand_scale=hand_scale, side=args.side, wrist_mode="open"
+                )
+                _align_mesh_to_ref(high_obj, ref_pts)
+            elif rx > 2.5 * max(ry, rz, 1e-6):
+                ref_both, _, _ = build_hand_cage_mesh_data(
+                    landmarks, hand_scale=hand_scale, side="both", wrist_mode="open"
+                )
+                _align_mesh_to_ref(high_obj, ref_both)
+            else:
+                # Single-hand .glb scan passed with --side both: align to Left hand and mirror across X=0 for Right
+                ref_l, _, _ = build_hand_cage_mesh_data(
+                    landmarks, hand_scale=hand_scale, side="L", wrist_mode="open"
+                )
+                _align_mesh_to_ref(high_obj, ref_l)
+                mir_obj = high_obj.copy()
+                mir_obj.data = high_obj.data.copy()
+                bpy.context.scene.collection.objects.link(mir_obj)
+                mir_obj.scale = (-1.0, 1.0, 1.0)
+                bpy.ops.object.select_all(action="DESELECT")
+                mir_obj.select_set(True)
+                bpy.context.view_layer.objects.active = mir_obj
+                bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+                bm_m = bmesh.new()
+                bm_m.from_mesh(mir_obj.data)
+                bmesh.ops.recalc_face_normals(bm_m, faces=bm_m.faces)
+                bm_m.to_mesh(mir_obj.data)
+                bm_m.free()
+                bpy.ops.object.select_all(action="DESELECT")
+                high_obj.select_set(True)
+                mir_obj.select_set(True)
+                bpy.context.view_layer.objects.active = high_obj
+                bpy.ops.object.join()
+        else:
+            high_obj = _load_high_poly_target(hp, args.high_mesh, landmarks, args.name)
 
     hand_obj, meta = create_hand_cage_object(
         landmarks,
@@ -667,44 +796,35 @@ def main() -> None:
         wrist_mode=args.wrist_mode,
     )
 
-    high_obj = None
-    if args.high_poly:
-        hp = Path(args.high_poly)
-        if not hp.exists():
-            raise FileNotFoundError(f"High-poly target not found: {hp}")
-        if hp.suffix.lower() in (".glb", ".gltf"):
-            import retopo_bake_core as rbc
-
-            # Align imported .glb/.gltf hand scan to the exact hand cage world bounding box
-            cage_pts = [tuple(hand_obj.matrix_world @ v.co) for v in hand_obj.data.vertices]
-            xs = [p[0] for p in cage_pts]
-            ys = [p[1] for p in cage_pts]
-            zs = [p[2] for p in cage_pts]
-            cage_max_span = max(max(xs) - min(xs), max(ys) - min(ys), max(zs) - min(zs))
-            cage_cx = 0.5 * (min(xs) + max(xs))
-            cage_cy = 0.5 * (min(ys) + max(ys))
-            cage_z_min = min(zs)
-
-            high_obj = rbc.load_raw_glb_normalized(
-                hp,
-                name=f"{args.name}_HighPoly",
-                target_h=cage_max_span,
-                z_min_target=cage_z_min,
-                normalize_by="max",
-            )
-            high_obj.location.x += cage_cx
-            high_obj.location.y += cage_cy
-            bpy.ops.object.select_all(action="DESELECT")
-            high_obj.select_set(True)
-            bpy.context.view_layer.objects.active = high_obj
-            bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
-        else:
-            high_obj = _load_high_poly_target(hp, args.high_mesh, landmarks, args.name)
-
     if high_obj is not None:
+        import bmesh
         import retopo_bake_core as rbc
 
-        rbc.shrinkwrap_clean(hand_obj, high_obj, offset=0.0, smooth_iters=args.smooth_iters)
+        pin_vg_name = None
+        if args.wrist_mode == "open":
+            # Pin exact 16-vert open wrist boundary seam (weight 0.0) with 0.5 1-ring transition so weld parity stays 0.000 mm
+            bm_pin = bmesh.new()
+            bm_pin.from_mesh(hand_obj.data)
+            bm_pin.verts.ensure_lookup_table()
+            b_idx = {v.index for v in bm_pin.verts if v.is_boundary}
+            ring1_idx = {
+                e.other_vert(v).index
+                for v in bm_pin.verts
+                if v.index in b_idx
+                for e in v.link_edges
+                if e.other_vert(v).index not in b_idx
+            }
+            bm_pin.free()
+            pin_vg_name = "_byorig_sw_pin"
+            vg = hand_obj.vertex_groups.new(name=pin_vg_name)
+            for vi in range(len(hand_obj.data.vertices)):
+                if vi in b_idx:
+                    continue
+                vg.add([vi], 0.5 if vi in ring1_idx else 1.0, "REPLACE")
+
+        rbc.shrinkwrap_clean(hand_obj, high_obj, offset=0.0, smooth_iters=args.smooth_iters, vgroup=pin_vg_name)
+        if pin_vg_name and pin_vg_name in hand_obj.vertex_groups:
+            hand_obj.vertex_groups.remove(hand_obj.vertex_groups[pin_vg_name])
         if out_p.suffix.lower() == ".glb":
             bpy.data.objects.remove(high_obj, do_unlink=True)
         else:
@@ -724,6 +844,8 @@ def main() -> None:
         wrist_mode=args.wrist_mode,
         boundary_loops=topo_rep["boundary_loops"],
         boundary_edges=topo_rep["boundary_edges"],
+        boundary_loop_edge_counts=topo_rep["boundary_loop_edge_counts"],
+        boundary_loop_centroids=[tuple(c) for c in topo_rep["boundary_loop_centroids"]],
     )
     summary = {"mesh": hand_obj.name, "meta": meta, "topology": topo_rep, "hand_audit": hand_rep}
     if args.json_out:
