@@ -48,7 +48,7 @@
 | :---: | :---: | :---: |
 | ![老虎四视图设定图](showcase/tiger/tiger_4view_input.png) | ![老虎 3D PBR 装配](showcase/tiger/tiger_3d_pbr.png) | ![老虎 52 骨一扑动画](showcase/tiger/tiger_pounce.gif) |
 
-> **`v0.1.0` 骨架原型边界说明**：Stage 1–4（`docs/IMAGEGEN_GUIDE.md`、`prepare_views.py`、`run_multiview_3d.py`、`audit_raw_glbs.py`、`retopo_bake_core.py`）、`rig_contract.py` 与 `verify_glbs.py` 开箱即支持全部资产类型（`humanoid` / `quadruped` / `creature` / `garment` / `prop`）。在 `v0.1.0` 中，内置程序化绑骨生成器默认提供人形双层骨架原型（`rig_biped_core.py`），四足/生物骨架（如 `Tiger`）直接接入同一套 `rig_contract.py` + `verify_glbs.py` 契约层（专用 `rig_quadruped_core.py` 原型计划于 `v0.2` 沉淀）。
+> **骨架与原型边界说明**：Stage 1–3（`docs/IMAGEGEN_GUIDE.md`、`prepare_views.py`、`run_multiview_3d.py`、`audit_raw_glbs.py`）、Stage 4 资产无关工具（`retopo_bake_core.py`、`unwrap_uv.py`、`fit_garment.py`、`audit_topology.py`、`pack_pbr_orm.py`、`splice_parts.py`）、`rig_contract.py` 与 `verify_glbs.py` 开箱即支持全部资产类型（`humanoid` / `quadruped` / `creature` / `garment` / `prop`）。当前参数化纯四边面基础笼（`build_biped_cage.py`）、`docs/TOPOLOGY_CONTRACT.md`、`audit_topology.py --landmarks` 与内置程序化绑骨生成器（`rig_biped_core.py`）面向人形（Biped）原型；四足/生物资产直接复用同一套 Stage 4 资产无关工具与 `rig_contract.py` + `verify_glbs.py` 契约层（专用四足拓扑与 `rig_quadruped_core.py` 原型计划于 `v0.2` 沉淀，见 `#8`）。
 
 ---
 
@@ -58,7 +58,7 @@
   <img src="assets/byorig-pipeline.svg" alt="BYORig 模块化五阶段管线架构：ImageGen 多视图、视图切分、多视角 3D、重拓扑烘焙、双层绑定与 Gate-3 契约" width="100%" />
 </p>
 
-每个阶段间仅通过显式文件契约（`.png` / `.json` / `.glb` / `.blend`）解耦，由**独立模块化 CLI**（`uv run --no-sync python ...` 或无头 **Blender 5.2 LTS+**）与可复用 Blender Python 核心库（`retopo_bake_core.py`、`rig_contract.py`）组合构成。其中 Gate-1 / Gate-2 提供定量诊断指标与多视角视觉 QC，Gate-3A / Gate-3B、`unwrap_uv.py` 与 `audit_topology.py` 执行 fail-closed 硬性门禁：
+每个阶段间仅通过显式文件契约（`.png` / `.json` / `.glb` / `.blend`）解耦，由**独立模块化 CLI**（`uv run --no-sync python ...` 或无头 **Blender 5.2 LTS+**）与可复用 Blender Python 核心库（`retopo_bake_core.py`、`rig_contract.py`）组合构成。其中 Gate-1 / Gate-2 提供定量诊断指标与多视角视觉 QC，Gate-3A / Gate-3B、`build_biped_cage.py`、`unwrap_uv.py` 与 `audit_topology.py` 执行 fail-closed 硬性门禁：
 
 1. **Stage 1 — 多视图转面图 / 拆解图生成（[`docs/IMAGEGEN_GUIDE.md`](docs/IMAGEGEN_GUIDE.md)）**：
    - 使用任意 ImageGen 工具生成**去光照正交四视图转面图**（针对人形与四足生物）或**分件正交拆解图**（针对服装、武器与道具）：强制无阴影平坦漫反射棚拍光、纯中性灰背景、严格对称与跨视角等比、人形采用 35°–45° A-Pose（确保腋下留白）且素体与宽松服装分件生成。
@@ -68,11 +68,11 @@
    - **默认模型栈**：基于声明式 JSON 清单（[`configs/manifests/`](configs/manifests/)）调用 ComfyUI 原生 **Pixal3D Multi-View + TRELLIS.2 + BiRefNet**；`run_multiview_3d.py` 提交等效无头 API Prompt（交互式 ComfyUI GUI 参考模板见 [`workflows/3d_pixal3d_multi_views_official.json`](workflows/3d_pixal3d_multi_views_official.json)），一步同时合成高模 3D 几何与内嵌 `2048×2048` 全套 PBR 贴图（`Base Color`、`Metallic`、`Roughness`、`Normal`、`AO`）。按显存自动选择 **BF16**（`>= 36 GB`，G4）或 **INT8 ConvRot**（`24 GB`，L4），节点缺失严格 fail-closed。
    - **模型可自由替换**：Stage 3 仅通过 `raw/<part>.glb` 文件契约与下游解耦——用户可按需替换为 **Hunyuan3D-2/2.1**、**TripoSG / Tripo3D**、**Meshy / Rodin** 或手工雕刻高模，无缝接入 Stage 4–5（详见 [`docs/MODEL_DOWNLOADS.md`](docs/MODEL_DOWNLOADS.md)）。本地 Blender 5.2 Gate-2 审计自动按 Z 轴高度（人形）或最大维度（非人形道具/生物）归一化并渲染多视图 QC。
 4. **Stage 4 — 重拓扑、关节拓扑契约、UV 展平、着装 Shrinkwrap、水密与关节审计、PBR 烘焙/ORM 聚合与可选精细部位拼接（[`docs/TOPOLOGY_CONTRACT.md`](docs/TOPOLOGY_CONTRACT.md)、[`scripts/local/build_biped_cage.py`](scripts/local/build_biped_cage.py)、[`scripts/local/retopo_bake_core.py`](scripts/local/retopo_bake_core.py)、[`scripts/local/unwrap_uv.py`](scripts/local/unwrap_uv.py)、[`scripts/local/fit_garment.py`](scripts/local/fit_garment.py)、[`scripts/local/audit_topology.py`](scripts/local/audit_topology.py)、[`scripts/local/pack_pbr_orm.py`](scripts/local/pack_pbr_orm.py)、[`scripts/local/splice_parts.py`](scripts/local/splice_parts.py)）**：
-   - **参数化纯四边面人形基础笼与 8 大形变区拓扑契约（`build_biped_cage.py`、[`docs/TOPOLOGY_CONTRACT.md`](docs/TOPOLOGY_CONTRACT.md)）**：零二进制 `.blend` 模板，直接消费 Stage 5 地标 JSON 确定性生成 100% 纯四边面、严格水密、左右镜像对称的人形基础笼——内置肩部背带式环流 + ≥3 圈腋下缓冲、**真·肘/膝外三内一菱形四边面**、前臂 6 圈/小腿 4 圈均匀扭转环、斜向骨盆/胯部环流及腕/踝/颈部环线，并支持 `--high-poly` 一键 Shrinkwrap 贴合 Stage 3 高模。
+   - **参数化纯四边面人形基础笼与 8 大形变区拓扑契约（`build_biped_cage.py`、[`docs/TOPOLOGY_CONTRACT.md`](docs/TOPOLOGY_CONTRACT.md)）**：零二进制 `.blend` 模板，直接消费 Stage 5 地标 JSON 的纯 Python 四边面网格生成器，确定性产出 100% 纯四边面、严格水密、左右镜像对称的人形基础笼——内置肩部背带式肩顶 + 3 圈同心腋下缓冲环、**真·肘/膝外三内一菱形四边面**、前臂 6 圈均匀扭转环、小腿与颈部各 4 圈均匀轴向环、斜向骨盆/胯部环流及腕/踝环线，并支持 `--high-poly` 一键 Shrinkwrap 贴合 Stage 3 高模。
    - **重拓扑与 Cycles `EMIT` PBR 重烘焙（`retopo_bake_core.py`）**：资产无关的 Blender 5.2 函数库与单件重烘焙 CLI，提供原始 GLB 归一化、无扭转管状四边面生成（`build_tube_rings_bmesh`，适用于四肢、尾巴、长棍及柱状道具）、开放边界平滑、双遍 Shrinkwrap，以及**无阴影 Cycles `EMIT` Albedo + Normal + Roughness + AO + 可选 Metallic 烘焙**，并默认自动聚合 glTF 2.0 **ORM** 贴图（`R=AO, G=Roughness, B=Metallic`）。UV 展平统一复用 `unwrap_uv.py`，并支持 `reunwrap=False`（`--no-reunwrap`）以在重烘焙时保留手工精调 UV。
    - **独立 UV 展平与 UV 质量审计（`unwrap_uv.py`）**：可复用 Blender 5.2 CLI 与函数库，支持 `--method smart`（硬表面/道具自动 Smart UV Project）与 `--method seam`（按已有 Seam 或面向有机体/服装网格的 `--auto-seam-angle` 锐边标缝执行 Angle-Based ABF++ 展开）、纹素密度归一（`average_islands_scale`）、轮廓装箱（`pack_islands`），以及 fail-closed `--audit-only` UV 门禁审计（UV 岛数量、`[0, 1]^2` 越界检查、零面积退化 UV 面、累计 UV 面积覆盖率 %）。
    - **可选着装 Shrinkwrap 与防穿模贴合工具（`fit_garment.py`）**：独立 CLI，同时支持向高模扫描贴合（`--mode surface`）与相对内层素体的外表面防穿模净空贴合（`--mode outside-clearance --offset-m 0.005`，仅把穿入素体的衣片推回外部并保留自然褶皱），并支持一键同步素体→服装 Pure-LBS 权重（`--sync-weights`）。
-   - **水密性、流形与地标关节拓扑审计（`audit_topology.py`）**：零外部依赖的 Blender `bmesh` CLI，可审计任意 `.blend` / `.glb`：对闭合素体/武器/焊接体启用 `--expect-watertight` 硬检水密性；对合法的开放式服装壳（如短袖短打/护腕）支持精确统计开放边界环数（`--max-boundary-loops`）并硬检 `0` 非流形边、孤立顶点、碎面孤岛与四边面占比；传入 `--landmarks <json>` / `--strict-joints` 可额外对人形 8 大形变区执行前臂/小腿扭转段环覆盖率、关节核密度与跨关节长边门禁校验。
+   - **水密性、流形与地标关节拓扑审计（`audit_topology.py`）**：零外部依赖的 Blender `bmesh` CLI，可审计任意 `.blend` / `.glb`：对闭合素体/武器/焊接体启用 `--expect-watertight` 硬检水密性；对合法的开放式服装壳（如短袖短打/护腕）支持精确统计开放边界环数（`--max-boundary-loops`）并硬检 `0` 非流形边/点、孤立顶点、退化面、碎面孤岛与四边面占比；传入 `--landmarks <json>` / `--strict-joints` 可额外对人形执行上臂/前臂/小腿轴向环覆盖率与周向分布、7 大关节核心球密度及跨关节长边门禁校验。
    - **独立 PBR ORM 通道聚合工具（`pack_pbr_orm.py`）**：纯 Python（`Pillow + NumPy`）独立 CLI，将分散的 AO / Roughness / Metallic 贴图聚合为标准 `*_orm.png`（直接适配 glTF 2.0 / Godot 4 / Unity / Unreal，GPU 贴图采样开销降至 1/3）。
    - **可选精细部位拼接工具（`splice_parts.py`）**：沉淀了跨人形/四足实战验证的两类接缝策略，用于将独立生成的精细头部、手部、爪部或护甲拼合到素体：**策略 A · 自然接缝隐蔽**（`tuck_cylindrical_stub` 将腕/踝/颈端自然收入护腕/衣领内部、`tuck_interior_core` 将未裁剪素体核收入精细头颅/护甲腔体，零锯齿破洞）、**策略 B · 物理边界焊接**（`weld_boundary_parts` 用于裸露皮肤无缝水密焊接），以及配套的 **KDTree Pure-LBS 接缝权重同步**（`sync_seam_weights_kdtree`），确保动画变形时接缝 100% 同步零穿模。
 5. **Stage 5 — 双层骨架绑定、统一契约与双重 Gate-3 门禁（[`scripts/local/rig_contract.py`](scripts/local/rig_contract.py)、[`scripts/local/rig_biped_core.py`](scripts/local/rig_biped_core.py)、[`scripts/local/verify_glbs.py`](scripts/local/verify_glbs.py)）**：
@@ -201,17 +201,17 @@ blender -b --python scripts/local/audit_raw_glbs.py -- \
   --out-dir outputs/stage3/qc
 ```
 
-### 4. Stage 4 & 5 — 重拓扑/UV/贴合/拓扑/ORM/拼接、双层绑骨与 Gate-3A/3B 门禁
+### 4. Stage 4 & 5 — 基础笼/重拓扑/UV/烘焙/ORM/贴合/拓扑/拼接、双层绑骨与 Gate-3A/3B 门禁
 > 说明：重拓扑与 Cycles 烘焙（`scripts/local/retopo_bake_core.py`）以及蒙皮归一化/glTF 导出（`scripts/local/rig_contract.py`）作为可复用 Blender Python 核心库，由具体项目的资产组装脚本调用，将 `outputs/stage3/raw/*.glb` 组装为 `outputs/assembled.blend` 并导出 `outputs/character_model.glb` / `outputs/weapon_staff.glb`。以下为可直接独立执行的 Stage 4–5 CLI：
 
 ```bash
-# Stage 4-0（参数化 100% 纯四边面人形基础笼 — 内置 8 大形变区 Pure-LBS 布线 + 可选高模 Shrinkwrap）
+# Stage 4A（参数化 100% 纯四边面人形基础笼 — 内置 8 大形变区 Pure-LBS 布线 + 可选高模 Shrinkwrap）
 blender -b --python-exit-code 1 --python scripts/local/build_biped_cage.py -- \
   --landmarks configs/landmarks/biped_humanoid.example.json \
   --high-poly outputs/stage3/raw/raw_hero_body_apose.glb \
   --out outputs/retopo_body.blend
 
-# Stage 4A（独立 UV 展平与质量审计 — 支持 smart / seam ABF++ + 纹素密度归一 + 轮廓装箱）
+# Stage 4B（独立 UV 展平、UV 质量审计与单件 Cycles PBR 重烘焙）
 blender -b --python-exit-code 1 --python scripts/local/unwrap_uv.py -- \
   --in outputs/assembled.blend --out outputs/unwrapped.blend \
   --method smart --margin 0.008 --json-out outputs/uv_audit.json
@@ -226,25 +226,25 @@ blender -b --python-exit-code 1 --python scripts/local/retopo_bake_core.py -- \
   --tex-prefix asset_part --tex-dir outputs/textures --res 2048 --no-reunwrap \
   --blend-out outputs/baked.blend
 
-# Stage 4B（独立 PBR ORM 通道聚合 — 纯 Python，glTF 2.0 标准 R=AO / G=Roughness / B=Metallic）
+# Stage 4C（独立 PBR ORM 通道聚合 — 纯 Python，glTF 2.0 标准 R=AO / G=Roughness / B=Metallic）
 uv run --no-sync python scripts/local/pack_pbr_orm.py \
   --ao textures/asset_ao.png \
   --roughness textures/asset_roughness.png \
   --metallic textures/asset_metallic.png \
   --out textures/asset_orm.png
 
-# Stage 4C（可选着装 Shrinkwrap 与防穿模外表面净空贴合）
+# Stage 4D（可选着装 Shrinkwrap 与防穿模外表面净空贴合）
 blender -b --python scripts/local/fit_garment.py -- \
   --blend-in outputs/assembled.blend --blend-out outputs/fitted.blend \
   --garment Character_Tunic --target Character_Body \
   --mode outside-clearance --offset-m 0.005 --sync-weights
 
-# Stage 4D（水密性、流形与可选地标关节拓扑门禁审计 — 闭合素体传 --landmarks --strict-joints，服装用 --max-boundary-loops）
+# Stage 4E（水密性、流形与可选地标关节拓扑门禁审计 — 闭合素体传 --landmarks --strict-joints，开放服装用 --max-boundary-loops）
 blender -b --python-exit-code 1 --python scripts/local/audit_topology.py -- \
   --in outputs/retopo_body.blend --expect-watertight \
   --landmarks configs/landmarks/biped_humanoid.example.json --strict-joints
 
-# Stage 4E（可选精细部位拼接 — 支持 tuck-core / tuck-stub / weld / sync-weights）
+# Stage 4F（可选精细部位拼接 — 支持 tuck-core / tuck-stub / weld / sync-weights）
 blender -b --python scripts/local/splice_parts.py -- \
   --blend-in outputs/assembled.blend --blend-out outputs/spliced.blend \
   --mode tuck-core --base Character_Body --detail Character_Head --cavity-center 0,0,1.65

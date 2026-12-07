@@ -265,17 +265,29 @@ def test_biped_cage_8zone_pure_quad_invariants_and_joint_audit(tmp_path: Path) -
     landmarks = cage_mod.load_biped_landmarks(lm_path)
     verts, quads, meta = cage_mod.build_biped_cage_mesh_data(landmarks, forearm_rings=6, shin_rings=4)
 
-    # 1. Global pure-quad, watertight, consistent winding, zero asymmetry
+    # 1. Global pure-quad, watertight, consistent winding, positive volume, zero asymmetry
     chk = cage_mod.verify_pure_quad_watertight(verts, quads)
     assert chk["quad_ratio_pct"] == 100.0
     assert chk["is_watertight"] is True
     assert chk["boundary_edges"] == 0
     assert chk["non_manifold_edges"] == 0
+    assert chk["non_manifold_verts"] == 0
     assert chk["flipped_shared_edges"] == 0
     assert chk["loose_verts"] == 0
     assert chk["degenerate_faces"] == 0
     assert chk["connected_components"] == 1
     assert chk["asymmetric_verts"] == 0
+    assert chk["signed_volume_m3"] > 0.0
+
+    # 1b. Scale invariance (0.9m child, 2.7m giant, shifted root Z) & Rodrigues >90 deg handedness
+    for scale, dz in ((0.5, 0.0), (1.5, 0.0), (1.0, 1.0)):
+        scaled_lm = {k: (v[0] * scale, v[1] * scale, v[2] * scale + dz) for k, v in landmarks.items()}
+        sv, sq, _ = cage_mod.build_biped_cage_mesh_data(scaled_lm)
+        schk = cage_mod.verify_pure_quad_watertight(sv, sq)
+        assert schk["is_watertight"] and schk["flipped_shared_edges"] == 0 and schk["asymmetric_verts"] == 0
+        assert schk["signed_volume_m3"] > 0.0
+    u1, v1, t1n = cage_mod._transport_frame((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), (0.0, -1.0, -0.5))
+    assert abs(cage_mod._vdot(cage_mod._vcross(u1, v1), t1n) - 1.0) < 1e-6
 
     # 2. Verify TRUE 3-outside / 1-inside diamond hinge invariants at elbows & knees
     adj: dict[int, set[int]] = {}
@@ -292,12 +304,11 @@ def test_biped_cage_8zone_pure_quad_invariants_and_joint_audit(tmp_path: Path) -
         assert len(elbow["outer_apex_chain"]) == 5 and len(elbow["inner_crease_chain"]) == 3
         assert knee["outer_rings"] == 3 and knee["inner_rings"] == 1
         assert len(knee["outer_apex_chain"]) == 5 and len(knee["inner_crease_chain"]) == 3
-        # Lateral diamond transition poles must have valence 5
         for pole_vi in elbow["diamond_poles"] + knee["diamond_poles"]:
             assert len(adj[pole_vi]) == 5
-        assert meta["arms"][side]["armpit_buffer_rings"] >= 3
+        assert meta["arms"][side]["armpit_buffer_rings"] == 3
         assert meta["arms"][side]["forearm_twist_rings"] == 6
-        assert meta["legs"][side]["oblique_hip_rings"] >= 3
+        assert meta["legs"][side]["oblique_hip_rings"] == 3
         assert meta["legs"][side]["shin_rings"] == 4
 
     # 3. Standalone hinge limb primitive is strictly watertight & pure quad
@@ -309,28 +320,47 @@ def test_biped_cage_8zone_pure_quad_invariants_and_joint_audit(tmp_path: Path) -
     assert chk_limb["flipped_shared_edges"] == 0
     assert chk_limb["quad_ratio_pct"] == 100.0
 
-    # 4. Landmark-aware joint topology audit PASSES on generated cage & FAILS on coarse cube
+    # 4. Landmark-aware joint topology audit PASSES on generated cage & FAILS on defects
     edges = list({(min(q[i], q[(i + 1) % 4]), max(q[i], q[(i + 1) % 4])) for q in quads for i in range(4)})
     jrep_ok = topo_mod.audit_biped_joint_topology(verts, edges, landmarks)
     assert jrep_ok["status"] == "PASS"
     assert jrep_ok["failures"] == []
     json.dumps(jrep_ok, allow_nan=False)
 
+    # Straddling cross-joint edge (+/-1.05r through elbow_l) must FAIL
+    el = landmarks["elbow_l"]
+    el_r = cage_mod._vlen(cage_mod._vsub(landmarks["wrist_l"], el)) * 0.32
+    v_straddle = [*verts, (el[0], el[1], el[2] - 1.05 * el_r), (el[0], el[1], el[2] + 1.05 * el_r)]
+    e_straddle = [*edges, (len(verts), len(verts) + 1)]
+    jrep_straddle = topo_mod.audit_biped_joint_topology(v_straddle, e_straddle, landmarks)
+    assert jrep_straddle["status"] == "FAIL"
+    assert any("elbow.L" in f for f in jrep_straddle["failures"])
+
+    # Non-finite NaN vertex must FAIL closed
+    jrep_nan = topo_mod.audit_biped_joint_topology([(float("nan"), 0.0, 1.0), *verts[1:]], edges, landmarks)
+    assert jrep_nan["status"] == "FAIL"
+
     # Coarse 8-vertex cube covering the same bounding box must FAIL joint readiness checks
-    cube_verts = [
-        (x, y, z) for x in (-0.5, 0.5) for y in (-0.2, 0.2) for z in (0.0, 1.8)
-    ]
+    cube_verts = [(x, y, z) for x in (-0.5, 0.5) for y in (-0.2, 0.2) for z in (0.0, 1.8)]
     cube_edges = [(0, 1), (1, 3), (3, 2), (2, 0), (4, 5), (5, 7), (7, 6), (6, 4), (0, 4), (1, 5), (2, 6), (3, 7)]
     jrep_bad = topo_mod.audit_biped_joint_topology(cube_verts, cube_edges, landmarks)
     assert jrep_bad["status"] == "FAIL"
     assert len(jrep_bad["failures"]) > 0
 
-    # 5. Parameter & landmark validation
+    # 5. Parameter & SSOT landmark validation
     with pytest.raises(ValueError):
         cage_mod.build_biped_cage_mesh_data(landmarks, forearm_rings=2)
+    with pytest.raises(ValueError):
+        cage_mod.build_biped_cage_mesh_data(landmarks, shin_rings=3)
     bad_lm_path = tmp_path / "bad_lm.json"
     bad_lm_path.write_text(json.dumps({"landmarks": {"hips": [0.0, 0.0, 1.0]}}), encoding="utf-8")
     with pytest.raises(ValueError):
         cage_mod.load_biped_landmarks(bad_lm_path)
     with pytest.raises(ValueError):
-        topo_mod.load_biped_landmarks_json(bad_lm_path)
+        topo_mod.load_biped_landmarks(bad_lm_path)
+    zero_x_lm = {k: list(v) for k, v in landmarks.items()}
+    zero_x_lm["shoulder_l"][0] = 0.0
+    zero_x_path = tmp_path / "zero_x_lm.json"
+    zero_x_path.write_text(json.dumps({"landmarks": zero_x_lm}), encoding="utf-8")
+    with pytest.raises(ValueError):
+        topo_mod.load_biped_landmarks(zero_x_path)
