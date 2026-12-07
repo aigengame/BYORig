@@ -1,0 +1,960 @@
+#!/usr/bin/env python3
+"""BYORig — Stage 5 Hybrid Rigify Quadruped Archetype CLI (`rig_quadruped_core.py`).
+
+Landmark-driven, game-engine-ready quadruped rig builder & Gate-3A ROM auditor for Blender 5.2 LTS+:
+  1. Procedural Rigify Meta-Rig built directly from validated `configs/landmarks/quadruped_*.json`
+     (`spines.basic_spine`, `spines.super_head`, optional `spines.basic_tail`, `basic.super_copy`
+     scapula/pelvis/jaw/ear, `limbs.front_paw`, `limbs.rear_paw`) using Blender's built-in
+     `addons_core/rigify` (zero external downloads, zero binary `.blend` templates in Git).
+  2. BYORig Game-Ready Post-Process:
+       - Injects `DEF-root` (`COPY_TRANSFORMS -> root`) and reparents EVERY `DEF-*` bone into a
+         100% pure `DEF-*` hierarchy (preserving Rigify driving constraints via `COPY_TRANSFORMS`
+         so zero `ORG-*`/`MCH-*`/`root` bones leak into glTF 2.0 `export_def_bones=True`).
+       - Disables `IK_Stretch = 0.0` on all 4 limbs and forces `bbone_segments = 1` on all `DEF-*`
+         bones for 1:1 Pure-LBS parity between Blender and Godot 4 / Unity / Unreal.
+       - Injects Pure-LBS anti-collapse local push helpers (`DEF-elbow_helper.L/R`,
+         `DEF-stifle_helper.L/R`, and `DEF-hock_helper.L/R` for `digitigrade` stance) driven by
+         joint flexion via `ROTATIONAL_DIFF`.
+  3. Automatic mesh skinning + Pure-LBS enforcement (`Preserve Volume = False`, `<= 4` weights/vert).
+  4. 120-frame Gate-3A Quadruped `ROM_Test` (pounce arch, gallop crouch + helper activation,
+     lateral spine sway + tail whip, optional jaw/ear test, symmetry & Pure-LBS/Pure-DEF checks).
+  5. Auto-emits BYOMocap-compatible `rig_profile.json` (`archetype: "quadruped"`) and optional
+     game-ready `.glb` via `rig_contract.export_rigged_model_glb()`.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import sys
+from pathlib import Path
+
+import bpy
+from mathutils import Euler, Vector
+
+SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, SCRIPT_DIR)
+
+import audit_topology as topo_mod  # noqa: E402
+import rig_contract as rc  # noqa: E402
+from build_quadruped_cage import _sample_polyline  # noqa: E402
+
+
+def check_blender_version() -> None:
+    if bpy.app.version < (5, 2, 0):
+        raise RuntimeError(
+            f"BYORig requires Blender 5.2 LTS+ (verified on 5.2.1 LTS), got {bpy.app.version_string}."
+        )
+
+
+def ensure_rigify_enabled() -> None:
+    """Enable Blender 5.2 LTS built-in `rigify` add-on safely under `--factory-startup -b`."""
+    if "rigify" not in bpy.context.preferences.addons:
+        bpy.ops.preferences.addon_enable(module="rigify")
+
+
+def _mir_x(v: Vector, sgn: float) -> Vector:
+    return Vector((v.x * sgn, v.y, v.z))
+
+
+def build_quadruped_metarig(spec: dict):
+    """Build a clean procedural Rigify Meta-Rig directly from a validated quadruped spec dict."""
+    lm = {k: Vector(v) for k, v in spec["landmarks"].items()}
+    tail_segs = int(spec["tail_segments"])
+
+    arm_data = bpy.data.armatures.new("BYORig_QuadMeta")
+    meta = bpy.data.objects.new("BYORig_QuadMeta", arm_data)
+    bpy.context.scene.collection.objects.link(meta)
+    bpy.ops.object.select_all(action="DESELECT")
+    meta.select_set(True)
+    bpy.context.view_layer.objects.active = meta
+
+    # Blender 5.2 Rigify requires bone collections with UI rows assigned
+    colls: dict[str, object] = {}
+    for row, cname in enumerate(("Torso", "Head", "Tail", "Front Legs", "Rear Legs"), start=1):
+        c = arm_data.collections.new(cname)
+        c.rigify_ui_row = row
+        colls[cname] = c
+
+    bpy.ops.object.mode_set(mode="EDIT")
+    eb = arm_data.edit_bones
+
+    def mk(name: str, head: Vector, tail: Vector, coll_name: str, parent: str | None = None, connect: bool = False):
+        b = eb.new(name)
+        b.head = head.copy()
+        b.tail = tail.copy()
+        if (b.tail - b.head).length < 1e-4:
+            b.tail = b.head + Vector((0.0, -0.05, 0.0))
+        if parent is not None:
+            b.parent = eb[parent]
+            b.use_connect = connect
+        colls[coll_name].assign(b)
+        return b
+
+    # 1. Spine (4 segments: hips -> spine_001 -> spine_002 -> spine_003 -> chest_front)
+    mk("spine", lm["hips"], lm["spine_001"], "Torso")
+    mk("spine.001", lm["spine_001"], lm["spine_002"], "Torso", "spine", True)
+    mk("spine.002", lm["spine_002"], lm["spine_003"], "Torso", "spine.001", True)
+    mk("spine.003", lm["spine_003"], lm["chest_front"], "Torso", "spine.002", True)
+
+    # 2. Neck + Head (4 segments: disconnected at spine.004 so basic_spine stops at spine.003)
+    mk("spine.004", lm["chest_front"], lm["neck_001"], "Head", "spine.003", False)
+    mk("spine.005", lm["neck_001"], lm["neck_002"], "Head", "spine.004", True)
+    mk("spine.006", lm["neck_002"], lm["head_base"], "Head", "spine.005", True)
+    mk("spine.007", lm["head_base"], lm["head_tip"], "Head", "spine.006", True)
+
+    # 3. Configurable Multi-Segment Tail (0 for tailless, or 2..10 segments along tail_points polyline)
+    if tail_segs > 0:
+        tpts = [Vector(p) for p in spec["tail_points"]]
+        samples = _sample_polyline(spec["tail_points"], tail_segs)
+        prev_pt = tpts[0]
+        prev_bn = "spine"
+        for i, (pos, _) in enumerate(samples, start=1):
+            bn = f"tail.{i:03d}"
+            mk(bn, prev_pt, Vector(pos), "Tail", prev_bn, connect=(i > 1))
+            prev_pt = Vector(pos)
+            prev_bn = bn
+
+    # 4. Optional Jaw (enabled automatically whenever jaw_base & jaw_tip exist in landmarks)
+    has_jaw = "jaw_base" in lm and "jaw_tip" in lm
+    if has_jaw:
+        mk("jaw", lm["jaw_base"], lm["jaw_tip"], "Head", "spine.007", False)
+
+    # 5. Mirrored L/R Forelimbs, Hindlimbs, and optional Ears
+    has_ears = "ear_l_base" in lm and "ear_l_tip" in lm
+    for side, sgn in (("L", +1.0), ("R", -1.0)):
+        sh, el, wr, fp, ft = (_mir_x(lm[k], sgn) for k in ("shoulder_l", "elbow_l", "wrist_l", "fore_paw_l", "fore_toe_l"))
+        sc_head = Vector((sh.x * 0.45, lm["chest_front"].y * 0.85, lm["chest_front"].z * 1.02))
+        mk(f"shoulder.{side}", sc_head, sh, "Front Legs", "spine.003", False)
+        mk(f"upper_arm.{side}", sh, el, "Front Legs", f"shoulder.{side}", False)
+        mk(f"forearm.{side}", el, wr, "Front Legs", f"upper_arm.{side}", True)
+        mk(f"hand.{side}", wr, fp, "Front Legs", f"forearm.{side}", True)
+        mk(f"f_toe.{side}", fp, ft, "Front Legs", f"hand.{side}", True)
+
+        hp, st, hk, rp, rt = (_mir_x(lm[k], sgn) for k in ("hip_l", "stifle_l", "hock_l", "hind_paw_l", "hind_toe_l"))
+        pv_head = Vector((hp.x * 0.45, lm["hips"].y, lm["hips"].z))
+        mk(f"pelvis.{side}", pv_head, hp, "Rear Legs", "spine", False)
+        mk(f"thigh.{side}", hp, st, "Rear Legs", f"pelvis.{side}", False)
+        mk(f"shin.{side}", st, hk, "Rear Legs", f"thigh.{side}", True)
+        mk(f"foot.{side}", hk, rp, "Rear Legs", f"shin.{side}", True)
+        mk(f"r_toe.{side}", rp, rt, "Rear Legs", f"foot.{side}", True)
+
+        if has_ears:
+            mk(f"ear.{side}", _mir_x(lm["ear_l_base"], sgn), _mir_x(lm["ear_l_tip"], sgn), "Head", "spine.007", False)
+
+    # Align limb bone rolls to sagittal plane (+Y) so primary hinge bend is cleanly along local +X
+    limb_prefixes = ("upper_arm.", "forearm.", "hand.", "f_toe.", "thigh.", "shin.", "foot.", "r_toe.")
+    for b in eb:
+        if b.name.startswith(limb_prefixes):
+            b.align_roll(Vector((0.0, 1.0, 0.0)))
+
+    # Configure Rigify rig types in Pose Mode
+    bpy.ops.object.mode_set(mode="POSE")
+    pb = meta.pose.bones
+    pb["spine"].rigify_type = "spines.basic_spine"
+    pb["spine.004"].rigify_type = "spines.super_head"
+    pb["spine.004"].rigify_parameters.connect_chain = True
+    if tail_segs > 0:
+        pb["tail.001"].rigify_type = "spines.basic_tail"
+        pb["tail.001"].rigify_parameters.connect_chain = False
+    if has_jaw:
+        pb["jaw"].rigify_type = "basic.super_copy"
+        pb["jaw"].rigify_parameters.super_copy_widget_type = "jaw"
+
+    for side in ("L", "R"):
+        pb[f"shoulder.{side}"].rigify_type = "basic.super_copy"
+        pb[f"pelvis.{side}"].rigify_type = "basic.super_copy"
+        pb[f"upper_arm.{side}"].rigify_type = "limbs.front_paw"
+        pb[f"upper_arm.{side}"].rigify_parameters.rotation_axis = "x"
+        pb[f"thigh.{side}"].rigify_type = "limbs.rear_paw"
+        pb[f"thigh.{side}"].rigify_parameters.rotation_axis = "x"
+        if has_ears:
+            pb[f"ear.{side}"].rigify_type = "basic.super_copy"
+
+    bpy.ops.object.mode_set(mode="OBJECT")
+    return meta
+
+
+def _nearest_def_ancestor(bone, def_set: set[str]) -> str:
+    """Resolve the nearest `DEF-*` ancestor for a Rigify `DEF-*` bone currently parented to `ORG-*`/`MCH-*`/`root`."""
+    explicit_map = {
+        "DEF-spine": "DEF-root",
+        "DEF-tail.001": "DEF-spine",
+        "DEF-pelvis.L": "DEF-spine",
+        "DEF-pelvis.R": "DEF-spine",
+        "DEF-thigh.L": "DEF-pelvis.L",
+        "DEF-thigh.R": "DEF-pelvis.R",
+        "DEF-shoulder.L": "DEF-spine.003",
+        "DEF-shoulder.R": "DEF-spine.003",
+        "DEF-upper_arm.L": "DEF-shoulder.L",
+        "DEF-upper_arm.R": "DEF-shoulder.R",
+        "DEF-jaw": "DEF-spine.007",
+        "DEF-ear.L": "DEF-spine.007",
+        "DEF-ear.R": "DEF-spine.007",
+    }
+    if bone.name in explicit_map and explicit_map[bone.name] in def_set:
+        return explicit_map[bone.name]
+    cur = bone.parent
+    while cur is not None:
+        if cur.name in def_set:
+            return cur.name
+        for pref in ("ORG-", "MCH-"):
+            if cur.name.startswith(pref):
+                cand = "DEF-" + cur.name[len(pref) :]
+                if cand in def_set and cand != bone.name:
+                    return cand
+        cur = cur.parent
+    return "DEF-root"
+
+
+def _add_rot_diff_push_driver(
+    arm_obj,
+    helper_name: str,
+    prox_bone: str,
+    dist_bone: str,
+    rest_angle_rad: float,
+    push_gain_m_per_rad: float,
+) -> None:
+    """Drive local `+Y` push of a Pure-LBS helper bone from 3D flexion angle increase (`ROTATIONAL_DIFF`)
+    between `prox_bone` and `dist_bone` (axis-agnostic, gimbal-free, works identically in IK and FK)."""
+    pbone = arm_obj.pose.bones[helper_name]
+    pbone.driver_remove("location", 1)
+    fcurve = pbone.driver_add("location", 1)
+    drv = fcurve.driver
+    drv.type = "SCRIPTED"
+    var = drv.variables.new()
+    var.name = "ang"
+    var.type = "ROTATION_DIFF"
+    var.targets[0].id = arm_obj
+    var.targets[0].bone_target = prox_bone
+    var.targets[1].id = arm_obj
+    var.targets[1].bone_target = dist_bone
+    drv.expression = f"max(0.0, ang - {rest_angle_rad:.6f}) * {push_gain_m_per_rad:.6f}"
+
+
+def postprocess_quadruped_rig(rig, spec: dict) -> dict:
+    """Convert raw Rigify output into a 100% Pure-DEF, Pure-LBS game-ready quadruped armature."""
+    lm = {k: Vector(v) for k, v in spec["landmarks"].items()}
+    stance = spec["stance"]
+    torso_len = max(0.2, (lm["hips"] - lm["chest_front"]).length)
+    root_z = lm.get("root_head", Vector((0.0, 0.0, 0.0))).z
+
+    bpy.ops.object.select_all(action="DESELECT")
+    rig.select_set(True)
+    bpy.context.view_layer.objects.active = rig
+
+    # Record non-DEF parents that must be preserved via COPY_TRANSFORMS (e.g. super_copy ORG-* bones)
+    needs_copy_transform: dict[str, str] = {}
+    reparent_plan: dict[str, str] = {}
+    def_set = {b.name for b in rig.data.bones if b.use_deform} | {"DEF-root"}
+    for b in rig.data.bones:
+        if not b.use_deform:
+            continue
+        if b.parent is None or not b.parent.use_deform:
+            pbone = rig.pose.bones[b.name]
+            has_transform_driver = any(c.type == "COPY_TRANSFORMS" for c in pbone.constraints)
+            if not has_transform_driver and b.parent is not None:
+                needs_copy_transform[b.name] = b.parent.name
+            reparent_plan[b.name] = _nearest_def_ancestor(b, def_set)
+
+    # Remove unused _rest_bone_angle helper (rest angle is measured from evaluated IK Pose Mode below)
+    # Edit Mode: insert DEF-root, reparent all non-DEF-parented DEF bones, and inject Pure-LBS helpers
+    bpy.ops.object.mode_set(mode="EDIT")
+    eb = rig.data.edit_bones
+
+    def_root = eb.new("DEF-root")
+    def_root.head = Vector((0.0, 0.0, root_z))
+    def_root.tail = Vector((0.0, -torso_len * 0.22, root_z))
+    def_root.use_deform = True
+    def_root.parent = None
+    if "DEF" in rig.data.collections:
+        rig.data.collections["DEF"].assign(def_root)
+
+    for bn, new_par in reparent_plan.items():
+        eb[bn].use_connect = False
+        eb[bn].parent = eb[new_par]
+
+    # Inject Pure-LBS anti-collapse joint push helper bones (proportional to limb length)
+    helper_specs: list[tuple[str, str, str, str, Vector, Vector, float]] = []
+    fore_seg = max(0.05, (lm["elbow_l"] - lm["shoulder_l"]).length)
+    hind_seg = max(0.05, (lm["stifle_l"] - lm["hip_l"]).length)
+    hock_seg = max(0.05, (lm["hock_l"] - lm["stifle_l"]).length)
+
+    for side, sgn in (("L", +1.0), ("R", -1.0)):
+        el = _mir_x(lm["elbow_l"], sgn)
+        st = _mir_x(lm["stifle_l"], sgn)
+        hk = _mir_x(lm["hock_l"], sgn)
+
+        # Elbow helper (posterior olecranon apex +Y)
+        el_prox = f"DEF-upper_arm.{side}.001" if f"DEF-upper_arm.{side}.001" in eb else f"DEF-upper_arm.{side}"
+        el_dist = f"DEF-forearm.{side}"
+        helper_specs.append((
+            f"DEF-elbow_helper.{side}",
+            el_dist,
+            el_prox,
+            el_dist,
+            el + Vector((0.0, fore_seg * 0.14, 0.0)),
+            Vector((0.0, 1.0, 0.0)),
+            fore_seg,
+        ))
+
+        # Stifle helper (anterior patella apex -Y)
+        st_prox = f"DEF-thigh.{side}.001" if f"DEF-thigh.{side}.001" in eb else f"DEF-thigh.{side}"
+        st_dist = f"DEF-shin.{side}"
+        helper_specs.append((
+            f"DEF-stifle_helper.{side}",
+            st_dist,
+            st_prox,
+            st_dist,
+            st + Vector((0.0, -hind_seg * 0.14, 0.0)),
+            Vector((0.0, -1.0, 0.0)),
+            hind_seg,
+        ))
+
+        # Digitigrade hock helper (posterior calcaneus apex +Y)
+        if stance == "digitigrade":
+            hk_prox = f"DEF-shin.{side}.001" if f"DEF-shin.{side}.001" in eb else f"DEF-shin.{side}"
+            hk_dist = f"DEF-foot.{side}"
+            helper_specs.append((
+                f"DEF-hock_helper.{side}",
+                hk_dist,
+                hk_prox,
+                hk_dist,
+                hk + Vector((0.0, hock_seg * 0.14, 0.0)),
+                Vector((0.0, 1.0, 0.0)),
+                hock_seg,
+            ))
+
+    for hname, par_name, _, _, head_pt, push_dir, seg_len in helper_specs:
+        hb = eb.new(hname)
+        hb.head = head_pt.copy()
+        hb.tail = head_pt + push_dir.normalized() * (seg_len * 0.18)
+        hb.use_deform = True
+        hb.parent = eb[par_name]
+        hb.use_connect = False
+        if "DEF" in rig.data.collections:
+            rig.data.collections["DEF"].assign(hb)
+
+    bpy.ops.object.mode_set(mode="OBJECT")
+
+    # Force bbone_segments = 1 on every DEF-* bone (1:1 WYSIWYG Pure-LBS parity)
+    for db in rig.data.bones:
+        if db.use_deform:
+            db.bbone_segments = 1
+
+    # Pose Mode: attach COPY_TRANSFORMS for DEF-root & reparented super_copy bones, disable IK_Stretch, attach helper drivers
+    bpy.ops.object.mode_set(mode="POSE")
+    pb = rig.pose.bones
+
+    c_root = pb["DEF-root"].constraints.new("COPY_TRANSFORMS")
+    c_root.target = rig
+    c_root.subtarget = "root"
+
+    for bn, orig_par in needs_copy_transform.items():
+        c = pb[bn].constraints.new("COPY_TRANSFORMS")
+        c.target = rig
+        c.subtarget = orig_par
+
+    # Disable IK_Stretch on all 4 limbs (rigid game-engine bone lengths) & default to IK (IK_FK = 0.0)
+    for limb_ctrl in ("upper_arm_parent.L", "upper_arm_parent.R", "thigh_parent.L", "thigh_parent.R"):
+        if limb_ctrl in pb:
+            if "IK_Stretch" in pb[limb_ctrl]:
+                pb[limb_ctrl]["IK_Stretch"] = 0.0
+            if "IK_FK" in pb[limb_ctrl]:
+                pb[limb_ctrl]["IK_FK"] = 0.0
+
+    # Evaluate rest pose first so ROTATION_DIFF helper rest baselines match evaluated IK frame 1 (0.00 cm at rest!)
+    bpy.ops.object.mode_set(mode="OBJECT")
+    bpy.context.view_layer.update()
+    bpy.ops.object.mode_set(mode="POSE")
+    pb = rig.pose.bones
+
+    # Attach ROTATION_DIFF push drivers to Pure-LBS helper bones using evaluated orthonormal rest-pose angle
+    helper_names: list[str] = []
+    for hname, _, prox_bn, dist_bn, _, _, seg_len in helper_specs:
+        q1 = pb[prox_bn].matrix.to_3x3().normalized().to_quaternion()
+        q2 = pb[dist_bn].matrix.to_3x3().normalized().to_quaternion()
+        rest_ang = q1.rotation_difference(q2).angle
+        push_gain = seg_len * 0.085  # proportional: ~2.5 cm push per 1 rad (~57 deg) extra flexion on a 0.30 m segment
+        _add_rot_diff_push_driver(rig, hname, prox_bn, dist_bn, rest_ang, push_gain)
+        helper_names.append(hname)
+
+    bpy.ops.object.mode_set(mode="OBJECT")
+    bpy.context.view_layer.update()
+
+    # Hard verification of Pure-DEF hierarchy invariant (0 non-DEF parents!)
+    tree_info = rc.verify_pure_def_tree(rig, def_prefix="DEF-", ctrl_prefixes=())
+    tree_info["helper_bones"] = helper_names
+    tree_info["stance"] = stance
+    return tree_info
+
+
+def build_hybrid_quadruped_rig(spec: dict):
+    """Build complete Hybrid Rigify + BYORig Game-Ready quadruped rig from validated spec."""
+    ensure_rigify_enabled()
+    arm_name = spec.get("armature_name", "Quadruped_Rig")
+    arm_data_name = spec.get("armature_data_name", f"{arm_name}_Armature")
+
+    meta = build_quadruped_metarig(spec)
+    bpy.ops.object.select_all(action="DESELECT")
+    meta.select_set(True)
+    bpy.context.view_layer.objects.active = meta
+
+    before_objs = set(bpy.data.objects)
+    bpy.ops.pose.rigify_generate()
+    after_objs = set(bpy.data.objects)
+    new_arms = [o for o in (after_objs - before_objs) if o.type == "ARMATURE"]
+    rig = new_arms[0] if new_arms else bpy.data.objects.get("RIG-BYORig_QuadMeta")
+    if rig is None:
+        raise RuntimeError("Rigify failed to produce a generated quadruped rig object.")
+
+    # Remove temporary metarig object & data so scene stays clean
+    meta_data = meta.data
+    bpy.data.objects.remove(meta, do_unlink=True)
+    if meta_data and meta_data.users == 0:
+        bpy.data.armatures.remove(meta_data)
+
+    # Rename generated rig & armature datablock cleanly
+    if arm_name in bpy.data.objects and bpy.data.objects[arm_name] != rig:
+        bpy.data.objects.remove(bpy.data.objects[arm_name], do_unlink=True)
+    rig.name = arm_name
+    rig.data.name = arm_data_name
+    rig["byorig_archetype"] = "quadruped"
+    rig["byorig_stance"] = spec["stance"]
+    rig["byorig_tail_segments"] = int(spec["tail_segments"])
+
+    info = postprocess_quadruped_rig(rig, spec)
+    print(
+        f"[QUAD-RIG] Built {rig.name}: stance={spec['stance']} def_bones={info['def_count']} "
+        f"helpers={len(info['helper_bones'])} tail_segments={spec['tail_segments']}",
+        flush=True,
+    )
+    return rig, info
+
+
+def bind_meshes_to_quadruped_rig(rig, meshes: list) -> int:
+    """Bind scene meshes to `rig` with Automatic Weights + KDTree fallback, then enforce Pure-LBS (<=4 weights/vert)."""
+    if not meshes:
+        return 0
+
+    # Temporarily disable helper bones from auto-heat weighting? No — keep helpers deformable so
+    # local joint vertices pick up subtle helper weights cleanly, OR bind all DEF-* bones together.
+    bound = 0
+    for obj in meshes:
+        if obj.type != "MESH" or obj.hide_render:
+            continue
+        obj.hide_viewport = False
+        # Clear any stale armature modifiers
+        for m in list(obj.modifiers):
+            if m.type == "ARMATURE":
+                obj.modifiers.remove(m)
+        obj.vertex_groups.clear()
+
+        bpy.ops.object.select_all(action="DESELECT")
+        obj.select_set(True)
+        rig.select_set(True)
+        bpy.context.view_layer.objects.active = rig
+        try:
+            bpy.ops.object.parent_set(type="ARMATURE_AUTO")
+        except RuntimeError:
+            bpy.ops.object.parent_set(type="ARMATURE_ENVELOPE")
+
+        # Fallback: assign any unweighted vertices to nearest DEF-* bone midpoint
+        def_bones = [b for b in rig.data.bones if b.use_deform and b.name != "DEF-root"]
+        mids = [(b.name, rig.matrix_world @ ((b.head_local + b.tail_local) * 0.5)) for b in def_bones]
+        mw_obj = obj.matrix_world
+        unweighted = 0
+        for v in obj.data.vertices:
+            if not v.groups or sum(g.weight for g in v.groups) < 1e-4:
+                co = mw_obj @ v.co
+                nearest_name = min(mids, key=lambda item: (item[1] - co).length_squared)[0]
+                vg = obj.vertex_groups.get(nearest_name) or obj.vertex_groups.new(name=nearest_name)
+                vg.add([v.index], 1.0, "REPLACE")
+                unweighted += 1
+        if unweighted:
+            print(f"[QUAD-SKIN] Assigned {unweighted} fallback vertices on {obj.name}", flush=True)
+        bound += 1
+
+    rc.enforce_pure_lbs_modifiers(meshes, arm_obj=rig, max_weights=rc.DEFAULT_PURE_LBS_MAX_WEIGHTS)
+    return bound
+
+
+def build_quadruped_rom_action(rig, spec: dict):
+    """Create 120-frame Gate-3A Quadruped `ROM_Test` action exercising spine, IK limbs, helpers, tail, and jaw/ears."""
+    lm = {k: Vector(v) for k, v in spec["landmarks"].items()}
+    fore_len = (lm["elbow_l"] - lm["shoulder_l"]).length + (lm["wrist_l"] - lm["elbow_l"]).length
+    hind_len = (lm["stifle_l"] - lm["hip_l"]).length + (lm["hock_l"] - lm["stifle_l"]).length
+    crouch_drop = min(fore_len, hind_len) * 0.34
+    reach_fwd = fore_len * 0.16
+
+    bpy.ops.object.select_all(action="DESELECT")
+    rig.select_set(True)
+    bpy.context.view_layer.objects.active = rig
+    bpy.ops.object.mode_set(mode="POSE")
+    pb = rig.pose.bones
+
+    if rig.animation_data is None:
+        rig.animation_data_create()
+    act = bpy.data.actions.get("ROM_Test") or bpy.data.actions.new("ROM_Test")
+    act.fcurves.clear() if hasattr(act, "fcurves") else None
+    rig.animation_data.action = act
+
+    # Reset all pose controls cleanly
+    for b in pb:
+        b.location = (0.0, 0.0, 0.0)
+        b.rotation_mode = "XYZ"
+        b.rotation_euler = (0.0, 0.0, 0.0)
+        b.scale = (1.0, 1.0, 1.0)
+    for limb_ctrl in ("upper_arm_parent.L", "upper_arm_parent.R", "thigh_parent.L", "thigh_parent.R"):
+        if limb_ctrl in pb:
+            pb[limb_ctrl]["IK_Stretch"] = 0.0
+            pb[limb_ctrl]["IK_FK"] = 0.0
+
+    key_ctrls = [
+        "torso", "hips", "chest", "spine_fk.001", "spine_fk.002", "neck", "head",
+        "shoulder.L", "shoulder.R", "hand_ik.L", "hand_ik.R", "foot_ik.L", "foot_ik.R",
+    ]
+    if "jaw" in pb:
+        key_ctrls.append("jaw")
+    for s in ("L", "R"):
+        if f"ear.{s}" in pb:
+            key_ctrls.append(f"ear.{s}")
+    tail_ctrls = sorted(
+        [b.name for b in pb if b.name.startswith("tail.") and b.name[5:].isdigit()],
+    )
+    key_ctrls.extend(tail_ctrls)
+
+    def _kf_all(frame: int) -> None:
+        for cn in key_ctrls:
+            if cn not in pb:
+                continue
+            b = pb[cn]
+            b.keyframe_insert(data_path="location", frame=frame)
+            b.keyframe_insert(data_path="rotation_euler", frame=frame)
+
+    def _reset_pose() -> None:
+        for cn in key_ctrls:
+            if cn not in pb:
+                continue
+            pb[cn].location = (0.0, 0.0, 0.0)
+            pb[cn].rotation_euler = Euler((0.0, 0.0, 0.0), "XYZ")
+
+    # Frame 1: Neutral rest stance
+    _reset_pose()
+    _kf_all(1)
+
+    # Frame 25: Pounce arch (chest pitch + scapula protraction + slight forepaw reach)
+    _reset_pose()
+    if "chest" in pb:
+        pb["chest"].rotation_euler = Euler((math.radians(-14.0), 0.0, 0.0), "XYZ")
+    if "hips" in pb:
+        pb["hips"].rotation_euler = Euler((math.radians(12.0), 0.0, 0.0), "XYZ")
+    if "neck" in pb:
+        pb["neck"].rotation_euler = Euler((math.radians(14.0), 0.0, 0.0), "XYZ")
+    for side in ("L", "R"):
+        if f"shoulder.{side}" in pb:
+            pb[f"shoulder.{side}"].rotation_euler = Euler((math.radians(-12.0), 0.0, 0.0), "XYZ")
+        if f"hand_ik.{side}" in pb:
+            pb[f"hand_ik.{side}"].location = Vector((0.0, -reach_fwd, reach_fwd * 0.25))
+    _kf_all(25)
+
+    # Frame 35: Return to rest
+    _reset_pose()
+    _kf_all(35)
+
+    # Frame 50: Deep gallop crouch (drop torso in world -Z via torso bone local space while paws stay planted!)
+    _reset_pose()
+    if "torso" in pb:
+        # Convert world (0, 0, -crouch_drop) into torso bone local space cleanly
+        torso_mat_inv = rig.data.bones["torso"].matrix_local.to_3x3().inverted()
+        pb["torso"].location = torso_mat_inv @ Vector((0.0, 0.0, -crouch_drop))
+    _kf_all(50)
+
+    # Frame 65: Return to rest
+    _reset_pose()
+    _kf_all(65)
+
+    # Frame 78: Lateral spine sway + sinusoidal tail whip
+    _reset_pose()
+    if "spine_fk.001" in pb:
+        pb["spine_fk.001"].rotation_euler = Euler((0.0, 0.0, math.radians(16.0)), "XYZ")
+    if "spine_fk.002" in pb:
+        pb["spine_fk.002"].rotation_euler = Euler((0.0, 0.0, math.radians(14.0)), "XYZ")
+    if "head" in pb:
+        pb["head"].rotation_euler = Euler((0.0, 0.0, math.radians(-18.0)), "XYZ")
+    for idx, tbn in enumerate(tail_ctrls):
+        ang = math.radians(24.0 if idx < max(1, len(tail_ctrls) // 2) else -18.0)
+        pb[tbn].rotation_euler = Euler((0.0, 0.0, ang), "XYZ")
+    _kf_all(78)
+
+    # Frame 95: Return to rest
+    _reset_pose()
+    _kf_all(95)
+
+    # Frame 110: Roar (jaw open) + ear swivel/flatten (when optional bones are present)
+    _reset_pose()
+    if "head" in pb:
+        pb["head"].rotation_euler = Euler((math.radians(-10.0), 0.0, 0.0), "XYZ")
+    if "jaw" in pb:
+        pb["jaw"].rotation_euler = Euler((math.radians(32.0), 0.0, 0.0), "XYZ")
+    for side in ("L", "R"):
+        if f"ear.{side}" in pb:
+            pb[f"ear.{side}"].rotation_euler = Euler((math.radians(-24.0), 0.0, 0.0), "XYZ")
+    _kf_all(110)
+
+    # Frame 120: Final rest return
+    _reset_pose()
+    _kf_all(120)
+
+    bpy.context.scene.frame_start = 1
+    bpy.context.scene.frame_end = 120
+    bpy.context.scene.frame_set(1)
+    bpy.ops.object.mode_set(mode="OBJECT")
+    return act
+
+
+def audit_quadruped_rom_gate3a(
+    rig,
+    *,
+    mesh_prefix: str = "",
+    metrics_out: str | Path | None = None,
+    strict: bool = True,
+) -> dict:
+    """Audit Gate-3A Quadruped ROM invariants: Pure-DEF tree, IK_Stretch=0, bbone_segments=1,
+    Pure-LBS modifiers & <=4 weights/vert, L/R symmetry, joint helper push activation, tail whip & jaw/ears."""
+    scene = bpy.context.scene
+    pb = rig.pose.bones
+    mw = rig.matrix_world
+    stance = str(rig.get("byorig_stance", "digitigrade"))
+    tail_segs = int(rig.get("byorig_tail_segments", 0))
+    has_jaw = "DEF-jaw" in rig.data.bones
+    has_ears = "DEF-ear.L" in rig.data.bones and "DEF-ear.R" in rig.data.bones
+
+    failures: list[str] = []
+
+    # 1. Pure-DEF hierarchy audit
+    try:
+        tree_info = rc.verify_pure_def_tree(rig, def_prefix="DEF-", ctrl_prefixes=())
+        pure_def_ok = True
+    except AssertionError as exc:
+        tree_info = {"def_count": 0, "ctrl_mch_count": 0}
+        pure_def_ok = False
+        failures.append(f"Pure-DEF hierarchy violation: {exc}")
+
+    # 2. IK_Stretch == 0.0 and bbone_segments == 1 checks
+    ik_stretch_all_zero = True
+    for ctrl in ("upper_arm_parent.L", "upper_arm_parent.R", "thigh_parent.L", "thigh_parent.R"):
+        if ctrl in pb and abs(float(pb[ctrl].get("IK_Stretch", 0.0))) > 1e-5:
+            ik_stretch_all_zero = False
+            failures.append(f"{ctrl} IK_Stretch is non-zero ({pb[ctrl]['IK_Stretch']})")
+
+    bbone_all_one = all(b.bbone_segments == 1 for b in rig.data.bones if b.use_deform)
+    if not bbone_all_one:
+        failures.append("At least one DEF-* bone has bbone_segments != 1 (breaks Pure-LBS WYSIWYG parity)")
+
+    # 3. Skinned mesh Pure-LBS modifier + <=4 deform weight influences audit
+    def_names = {b.name for b in rig.data.bones if b.use_deform}
+    audited_meshes = 0
+    preserve_volume_all_off = True
+    max_influences_all_le_4 = True
+    for o in bpy.data.objects:
+        if o.type != "MESH" or o.hide_render:
+            continue
+        if mesh_prefix and not o.name.startswith(mesh_prefix):
+            continue
+        if not any(m.type == "ARMATURE" and m.object == rig for m in o.modifiers):
+            continue
+        audited_meshes += 1
+        for m in o.modifiers:
+            if m.type == "ARMATURE" and m.use_deform_preserve_volume:
+                preserve_volume_all_off = False
+        deform_vg_idxs = {vg.index for vg in o.vertex_groups if vg.name in def_names}
+        mx = max(
+            (sum(1 for g in v.groups if g.group in deform_vg_idxs and g.weight > 1e-4) for v in o.data.vertices),
+            default=0,
+        )
+        if mx > 4:
+            max_influences_all_le_4 = False
+    if mesh_prefix and audited_meshes == 0:
+        failures.append(f"No rigged meshes matched mesh_prefix={mesh_prefix!r}")
+    if not preserve_volume_all_off:
+        failures.append("Preserve Volume must be OFF on all armature modifiers (Pure-LBS required)")
+    if not max_influences_all_le_4:
+        failures.append("Vertex weight influences exceeded 4 on at least one skinned mesh")
+
+    def _joint_bend_deg(b_prox: str, b_dist: str) -> float:
+        p1 = ((mw @ pb[b_prox].tail) - (mw @ pb[b_prox].head)).normalized()
+        p2 = ((mw @ pb[b_dist].tail) - (mw @ pb[b_dist].head)).normalized()
+        return math.degrees(p1.angle(p2))
+
+    def _bone_rot_delta_deg(bn: str, *, local_to_parent: bool = False) -> float:
+        pbone = pb[bn]
+        dbone = rig.data.bones[bn]
+        if local_to_parent and pbone.parent is not None and dbone.parent is not None:
+            r_rest = (dbone.parent.matrix_local.inverted() @ dbone.matrix_local).to_3x3()
+            r_now = (pbone.parent.matrix.inverted() @ pbone.matrix).to_3x3()
+        else:
+            r_now = (mw @ pbone.matrix).to_3x3()
+            r_rest = (mw @ dbone.matrix_local).to_3x3()
+        return math.degrees((r_rest.transposed() @ r_now).to_quaternion().angle)
+
+    # Record rest tail tip & helper baseline at frame 1
+    scene.frame_set(1)
+    bpy.context.view_layer.update()
+    tail_tip_bone = f"DEF-tail.{tail_segs:03d}" if tail_segs > 0 and f"DEF-tail.{tail_segs:03d}" in pb else ""
+    rest_tail_tip = (mw @ pb[tail_tip_bone].tail).copy() if tail_tip_bone else Vector((0.0, 0.0, 0.0))
+
+    metrics: dict = {
+        "armature": rig.name,
+        "archetype": "quadruped",
+        "stance": stance,
+        "tail_segments": tail_segs,
+        "def_count": tree_info["def_count"],
+        "pure_def_tree_ok": pure_def_ok,
+        "ik_stretch_all_zero": ik_stretch_all_zero,
+        "bbone_segments_all_one": bbone_all_one,
+        "audited_meshes": audited_meshes,
+        "preserve_volume_all_off": preserve_volume_all_off,
+        "max_influences_all_le_4": max_influences_all_le_4,
+        "frames": {},
+        "checks": {},
+    }
+
+    milestones = [
+        (1, "REST_f001"),
+        (25, "POUNCE_ARCH"),
+        (50, "GALLOP_CROUCH"),
+        (78, "LATERAL_TAIL"),
+        (110, "ROAR_EARS"),
+    ]
+    for fr, lbl in milestones:
+        scene.frame_set(fr)
+        bpy.context.view_layer.update()
+
+        el_prox_l = "DEF-upper_arm.L.001" if "DEF-upper_arm.L.001" in pb else "DEF-upper_arm.L"
+        el_prox_r = "DEF-upper_arm.R.001" if "DEF-upper_arm.R.001" in pb else "DEF-upper_arm.R"
+        st_prox_l = "DEF-thigh.L.001" if "DEF-thigh.L.001" in pb else "DEF-thigh.L"
+        st_prox_r = "DEF-thigh.R.001" if "DEF-thigh.R.001" in pb else "DEF-thigh.R"
+        hk_prox_l = "DEF-shin.L.001" if "DEF-shin.L.001" in pb else "DEF-shin.L"
+        hk_prox_r = "DEF-shin.R.001" if "DEF-shin.R.001" in pb else "DEF-shin.R"
+
+        el_l_deg = _joint_bend_deg(el_prox_l, "DEF-forearm.L")
+        el_r_deg = _joint_bend_deg(el_prox_r, "DEF-forearm.R")
+        st_l_deg = _joint_bend_deg(st_prox_l, "DEF-shin.L")
+        st_r_deg = _joint_bend_deg(st_prox_r, "DEF-shin.R")
+        hk_l_deg = _joint_bend_deg(hk_prox_l, "DEF-foot.L")
+        hk_r_deg = _joint_bend_deg(hk_prox_r, "DEF-foot.R")
+
+        eh_l_cm = pb["DEF-elbow_helper.L"].location.y * 100.0
+        eh_r_cm = pb["DEF-elbow_helper.R"].location.y * 100.0
+        sh_l_cm = pb["DEF-stifle_helper.L"].location.y * 100.0
+        sh_r_cm = pb["DEF-stifle_helper.R"].location.y * 100.0
+        hh_l_cm = pb["DEF-hock_helper.L"].location.y * 100.0 if "DEF-hock_helper.L" in pb else 0.0
+        hh_r_cm = pb["DEF-hock_helper.R"].location.y * 100.0 if "DEF-hock_helper.R" in pb else 0.0
+
+        fp_dz_cm = abs((mw @ pb["DEF-f_toe.L"].head).z - (mw @ pb["DEF-f_toe.R"].head).z) * 100.0
+        rp_dz_cm = abs((mw @ pb["DEF-r_toe.L"].head).z - (mw @ pb["DEF-r_toe.R"].head).z) * 100.0
+        spine_deg = _bone_rot_delta_deg("DEF-spine.003")
+        tail_disp_cm = ((mw @ pb[tail_tip_bone].tail) - rest_tail_tip).length * 100.0 if tail_tip_bone else 0.0
+        jaw_deg = _bone_rot_delta_deg("DEF-jaw", local_to_parent=True) if has_jaw else 0.0
+        ear_l_deg = _bone_rot_delta_deg("DEF-ear.L", local_to_parent=True) if has_ears else 0.0
+        ear_r_deg = _bone_rot_delta_deg("DEF-ear.R", local_to_parent=True) if has_ears else 0.0
+
+        frame_rec = {
+            "spine_chest_delta_deg": round(spine_deg, 2),
+            "elbow_L_deg": round(el_l_deg, 2),
+            "elbow_R_deg": round(el_r_deg, 2),
+            "stifle_L_deg": round(st_l_deg, 2),
+            "stifle_R_deg": round(st_r_deg, 2),
+            "hock_L_deg": round(hk_l_deg, 2),
+            "hock_R_deg": round(hk_r_deg, 2),
+            "elbow_helper_L_cm": round(eh_l_cm, 2),
+            "elbow_helper_R_cm": round(eh_r_cm, 2),
+            "stifle_helper_L_cm": round(sh_l_cm, 2),
+            "stifle_helper_R_cm": round(sh_r_cm, 2),
+            "hock_helper_L_cm": round(hh_l_cm, 2),
+            "hock_helper_R_cm": round(hh_r_cm, 2),
+            "fore_paw_L_R_dZ_cm": round(fp_dz_cm, 2),
+            "hind_paw_L_R_dZ_cm": round(rp_dz_cm, 2),
+            "tail_tip_disp_cm": round(tail_disp_cm, 2),
+            "jaw_delta_deg": round(jaw_deg, 2),
+            "ear_L_delta_deg": round(ear_l_deg, 2),
+            "ear_R_delta_deg": round(ear_r_deg, 2),
+        }
+        metrics["frames"][f"f{fr:03d}_{lbl}"] = frame_rec
+        print(
+            f"  f{fr:03d} {lbl:13s}: spine={spine_deg:5.1f}deg | "
+            f"elb L/R={el_l_deg:5.1f}/{el_r_deg:5.1f} (h={eh_l_cm:4.2f}/{eh_r_cm:4.2f}cm) | "
+            f"stf L/R={st_l_deg:5.1f}/{st_r_deg:5.1f} (h={sh_l_cm:4.2f}/{sh_r_cm:4.2f}cm) | "
+            f"hck L/R={hk_l_deg:5.1f}/{hk_r_deg:5.1f} (h={hh_l_cm:4.2f}/{hh_r_cm:4.2f}cm) | "
+            f"tail={tail_disp_cm:5.1f}cm jaw={jaw_deg:4.1f}deg",
+            flush=True,
+        )
+
+    # Evaluate Gate-3A quantitative thresholds
+    f01 = metrics["frames"]["f001_REST_f001"]
+    f25 = metrics["frames"]["f025_POUNCE_ARCH"]
+    f50 = metrics["frames"]["f050_GALLOP_CROUCH"]
+    f78 = metrics["frames"]["f078_LATERAL_TAIL"]
+    f110 = metrics["frames"]["f110_ROAR_EARS"]
+
+    if f25["spine_chest_delta_deg"] < 8.0:
+        failures.append(f"f025 pounce spine arch too small: {f25['spine_chest_delta_deg']} deg < 8.0")
+    if f25["fore_paw_L_R_dZ_cm"] >= 0.5 or f50["fore_paw_L_R_dZ_cm"] >= 0.5 or f50["hind_paw_L_R_dZ_cm"] >= 0.5:
+        failures.append(
+            f"Symmetric pose paw height asymmetry: f25_fore={f25['fore_paw_L_R_dZ_cm']}cm "
+            f"f50_fore={f50['fore_paw_L_R_dZ_cm']}cm f50_hind={f50['hind_paw_L_R_dZ_cm']}cm"
+        )
+    if abs(f50["elbow_L_deg"] - f50["elbow_R_deg"]) >= 1.5 or abs(f50["stifle_L_deg"] - f50["stifle_R_deg"]) >= 1.5:
+        failures.append(
+            f"f050 gallop crouch L/R joint asymmetry: elbow={f50['elbow_L_deg']}/{f50['elbow_R_deg']} "
+            f"stifle={f50['stifle_L_deg']}/{f50['stifle_R_deg']}"
+        )
+    if f50["elbow_L_deg"] - f01["elbow_L_deg"] < 12.0 or f50["elbow_helper_L_cm"] <= 0.15 or f50["elbow_helper_R_cm"] <= 0.15:
+        failures.append(
+            f"f050 elbow flexion/helper inactive: d_bend={f50['elbow_L_deg'] - f01['elbow_L_deg']:.1f}deg "
+            f"helper L/R={f50['elbow_helper_L_cm']}/{f50['elbow_helper_R_cm']}cm"
+        )
+    if f50["stifle_L_deg"] - f01["stifle_L_deg"] < 12.0 or f50["stifle_helper_L_cm"] <= 0.15 or f50["stifle_helper_R_cm"] <= 0.15:
+        failures.append(
+            f"f050 stifle flexion/helper inactive: d_bend={f50['stifle_L_deg'] - f01['stifle_L_deg']:.1f}deg "
+            f"helper L/R={f50['stifle_helper_L_cm']}/{f50['stifle_helper_R_cm']}cm"
+        )
+    if stance == "digitigrade" and (
+        f50["hock_L_deg"] - f01["hock_L_deg"] < 8.0
+        or f50["hock_helper_L_cm"] <= 0.10
+        or f50["hock_helper_R_cm"] <= 0.10
+    ):
+        failures.append(
+            f"f050 digitigrade hock flexion/helper inactive: d_bend={f50['hock_L_deg'] - f01['hock_L_deg']:.1f}deg "
+            f"helper L/R={f50['hock_helper_L_cm']}/{f50['hock_helper_R_cm']}cm"
+        )
+    if tail_segs > 0 and f78["tail_tip_disp_cm"] < 5.0:
+        failures.append(f"f078 tail whip tip displacement too small: {f78['tail_tip_disp_cm']}cm < 5.0cm")
+    if has_jaw and f110["jaw_delta_deg"] < 15.0:
+        failures.append(f"f110 jaw opening delta too small: {f110['jaw_delta_deg']}deg < 15.0deg")
+    if has_ears and (f110["ear_L_delta_deg"] < 10.0 or f110["ear_R_delta_deg"] < 10.0):
+        failures.append(f"f110 ear rotation too small: L={f110['ear_L_delta_deg']} R={f110['ear_R_delta_deg']}deg")
+
+    metrics["checks"] = {"failures": failures, "status": "PASS" if not failures else "FAIL"}
+    if metrics_out:
+        out_p = Path(metrics_out)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(json.dumps(metrics, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+        print(f"GATE3A_ROM_METRICS={out_p}", flush=True)
+
+    scene.frame_set(1)
+    print(f"GATE3A_ROM_AUDIT={metrics['checks']['status']}", flush=True)
+    if strict and failures:
+        print("Gate-3A Quadruped ROM audit FAILED:\n  - " + "\n  - ".join(failures), file=sys.stderr, flush=True)
+        raise SystemExit(1)
+    return metrics
+
+
+def main() -> None:
+    check_blender_version()
+    argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
+    ap = argparse.ArgumentParser(
+        description="BYORig — Stage 5 Hybrid Rigify Quadruped Rig Builder & Gate-3A ROM Auditor"
+    )
+    ap.add_argument("--landmarks", default="", help="Quadruped landmarks JSON (configs/landmarks/quadruped_*.json)")
+    ap.add_argument("--blend-in", default="", help="Optional input .blend (quadruped cage/mesh to skin, or rigged .blend for --audit-rom-only)")
+    ap.add_argument("--blend-out", default="", help="Output rigged .blend path")
+    ap.add_argument("--glb-out", default="", help="Optional output game-ready decoupled .glb path (pure DEF-* skeleton)")
+    ap.add_argument("--profile-out", default="", help="Optional output path for auto-emitted rig_profile.json")
+    ap.add_argument("--rom-test", action="store_true", help="Build 120f ROM_Test action and run Gate-3A quadruped audit")
+    ap.add_argument("--audit-rom-only", action="store_true", help="Open existing rigged --blend-in and run Gate-3A audit only")
+    ap.add_argument("--armature-name", default="", help="Armature object name (used with --audit-rom-only)")
+    ap.add_argument("--mesh-prefix", default="", help="Optional skinned mesh prefix filter")
+    ap.add_argument("--no-auto-bind", action="store_true", help="Skip automatic mesh skinning when --blend-in has meshes")
+    ap.add_argument("--rom-metrics-out", default="", help="Optional output path for Gate-3A ROM metrics JSON")
+    args = ap.parse_args(argv)
+
+    if args.audit_rom_only:
+        if not args.blend_in:
+            ap.error("--audit-rom-only requires --blend-in")
+        bpy.ops.wm.open_mainfile(filepath=args.blend_in)
+        arm_obj = (
+            bpy.data.objects.get(args.armature_name)
+            if args.armature_name
+            else next((o for o in bpy.data.objects if o.type == "ARMATURE"), None)
+        )
+        if arm_obj is None:
+            raise RuntimeError(f"No armature found in {args.blend_in}")
+        audit_quadruped_rom_gate3a(
+            arm_obj,
+            mesh_prefix=args.mesh_prefix,
+            metrics_out=args.rom_metrics_out or None,
+            strict=True,
+        )
+        print("BYORIG_QUADRUPED_BUILD=OK", flush=True)
+        return
+
+    if not args.landmarks or not args.blend_out:
+        ap.error("--landmarks and --blend-out are required unless --audit-rom-only is set")
+    if Path(args.blend_out).suffix.lower() != ".blend":
+        raise ValueError(f"--blend-out must end with .blend, got {Path(args.blend_out).suffix!r}")
+    if args.glb_out and Path(args.glb_out).suffix.lower() != ".glb":
+        raise ValueError(f"--glb-out must end with .glb, got {Path(args.glb_out).suffix!r}")
+
+    spec = topo_mod.load_quadruped_spec(args.landmarks)
+    if args.blend_in:
+        bpy.ops.wm.open_mainfile(filepath=args.blend_in)
+    else:
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+
+    mesh_prefix = args.mesh_prefix or spec.get("character_mesh_prefix", "")
+    scene_meshes = [
+        o for o in bpy.data.objects
+        if o.type == "MESH" and not o.hide_render and (not mesh_prefix or o.name.startswith(mesh_prefix))
+    ]
+
+    rig, _ = build_hybrid_quadruped_rig(spec)
+    if scene_meshes and not args.no_auto_bind:
+        bound_n = bind_meshes_to_quadruped_rig(rig, scene_meshes)
+        print(f"[QUAD-SKIN] Bound {bound_n} mesh(es) with Pure-LBS enforcement", flush=True)
+
+    if args.rom_test or args.rom_metrics_out:
+        build_quadruped_rom_action(rig, spec)
+        audit_quadruped_rom_gate3a(
+            rig,
+            mesh_prefix=mesh_prefix,
+            metrics_out=args.rom_metrics_out or None,
+            strict=True,
+        )
+        bpy.context.scene.frame_set(1)
+
+    if args.profile_out:
+        prof = rc.build_byomocap_rig_profile(
+            name=Path(args.profile_out).stem,
+            armature_name=rig.name,
+            character_mesh_prefix=mesh_prefix,
+            archetype="quadruped",
+            description=(
+                f"Auto-emitted BYORig Hybrid Rigify quadruped rig profile "
+                f"(stance={spec['stance']}, tail_segments={spec['tail_segments']})."
+            ),
+        )
+        rc.write_rig_profile(prof, args.profile_out)
+        print(f"EMITTED_RIG_PROFILE={args.profile_out}", flush=True)
+
+    if args.glb_out:
+        export_meshes = [
+            o for o in bpy.data.objects
+            if o.type == "MESH" and not o.hide_render
+            and any(m.type == "ARMATURE" and m.object == rig for m in o.modifiers)
+        ]
+        if not export_meshes:
+            raise RuntimeError("--glb-out requested but no skinned meshes are bound to the quadruped rig.")
+        rc.export_rigged_model_glb(rig, export_meshes, args.glb_out)
+
+    out_p = Path(args.blend_out)
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    bpy.ops.wm.save_as_mainfile(filepath=str(out_p))
+    print(f"SAVED_RIG_BLEND={out_p}", flush=True)
+    print("BYORIG_QUADRUPED_BUILD=OK", flush=True)
+
+
+if __name__ == "__main__":
+    main()

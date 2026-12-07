@@ -39,7 +39,7 @@ Every humanoid base mesh targeting `rig_biped_core.py` (64-bone `DEF-*` armed sk
 ## 4. Scope Boundaries (Explicit Exclusions)
 
 - **Articulated Hands & Optional Facial Loops**: High-detail hands (15 deform bones/hand) and heads are decoupled via Stage 4 modular part splicing (`scripts/local/splice_parts.py`) rather than baked into the body base cage. Dedicated articulated-hand topology (and optional facial concentric loops, pending HITL scope confirmation) is tracked in GitHub Issue `#7`.
-- **Quadruped & Non-Humanoid Creatures**: Quadruped joint topology (scapula, stifle, digitigrade hock, tail) and `rig_quadruped_core.py` are scoped for `v0.2` and tracked in GitHub Issue `#8`.
+- **Quadruped & Non-Humanoid Creatures**: Quadruped joint topology (`digitigrade` & `plantigrade` stances), `build_quadruped_cage.py`, and `rig_quadruped_core.py` are specified in **Section 6** below (hoofed `unguligrade` quadrupeds and non-quadruped creatures remain outside the parametric cage/rig archetypes).
 - **Garments, Armor, Weapons & Static Props**: Non-body assets are exempt from biped landmark joint checks unless explicitly audited with `--landmarks`.
 
 ---
@@ -69,3 +69,44 @@ Rather than relying on brittle static graph heuristics to recognize arbitrary ha
      --strict-joints \
      --json-out outputs/topo_audit.json
    ```
+
+---
+
+## 6. Quadruped Archetype (`v0.2`) Pure-LBS Topology Contract
+
+Quadruped base meshes targeting `scripts/local/rig_quadruped_core.py` (hybrid Blender built-in Rigify quadruped controls + BYORig pure-`DEF-*` hierarchy reparenting & Pure-LBS anti-collapse push helpers) follow the same Pure-LBS principles across **9 core deformation zones** (coordinate convention: `+X = Left`, `-Y = Front/Snout`, `+Z = Up`, horizontal spine from `+Y` sacrum to `-Y` chest):
+
+| # | Deformation Zone | Target `DEF-*` Bones (`rig_quadruped_core.py`) | Target Edge-Loop & Stance Pattern | Deformation Purpose |
+|---|---|---|---|---|
+| **1** | **Scapula & Fore-Shoulder** | `DEF-shoulder.L/R`, `DEF-upper_arm.L/R` | Concentric shoulder-pocket loops radiating from the thoracic ribcage with **≥ 3 outward shoulder/axilla buffer rings** (parametric approximation: 4×4 ventral-lateral foreleg socket + 3 outward buffer rings) | Absorbs large longitudinal scapula gliding & foreleg protraction during gallop/pounce |
+| **2** | **Forelimb Elbow Hinge** | `DEF-upper_arm.L/R`, `DEF-forearm.L/R`, `DEF-elbow_helper.L/R` | **3-outside / 1-inside pure-quad diamond reduction**: 3 dense rings on the posterior (`+Y`) olecranon extension arc collapsing via lateral diamond kites to 1 ring in the anterior (`-Y`) crease | Preserves outer elbow contour under `DEF-elbow_helper` push while preventing anterior crease pinch |
+| **3** | **Forearm & Front Wrist/Paw** | `DEF-forearm.L/R`, `DEF-hand.L/R`, `DEF-f_toe.L/R` | **≥ 4 uniform axial forearm rings** + **≥ 3 concentric wrist/carpus rings** + unified pure-quad paw cap | Clean wrist dorsiflexion/plantarflexion and ground contact without twist collapse |
+| **4** | **Pelvis, Hip & Flank** | `DEF-spine`, `DEF-pelvis.L/R`, `DEF-thigh.L/R` | Quad-width ventral pelvic bridge + **3 oblique hip/flank buffer rings** stepping strictly below the ventral rim | Prevents groin/flank pinching during deep hindleg coil and explosive leap extension |
+| **5** | **Hindlimb Stifle (Knee)** | `DEF-thigh.L/R`, `DEF-shin.L/R`, `DEF-stifle_helper.L/R` | **3-outside / 1-inside pure-quad diamond reduction**: 3 dense rings on the **anterior (`-Y`) patella** extension arc collapsing to 1 ring in the **posterior (`+Y`) popliteal crease** | Maintains forward stifle volume under `DEF-stifle_helper` push during crouch/pounce |
+| **6** | **Hindlimb Hock (Ankle/Tarsus)** | `DEF-shin.L/R`, `DEF-foot.L/R`, `DEF-hock_helper.L/R` *(digitigrade)* | **Digitigrade (`stance="digitigrade"`, default)**: **3-outside / 1-inside pure-quad diamond reduction** with 3 dense rings on the **posterior (`+Y`) calcaneus/hock** apex collapsing to 1 ring in the anterior crease, followed by ≥ 3 uniform metatarsal rings.<br>**Plantigrade (`stance="plantigrade"`)**: `hock_l` sits near ground height; compact ankle hinge transitions directly into a flat planted foot | Models the iconic 3-segment digitigrade rear leg cleanly while remaining data-driven for plantigrade species (e.g., bears) |
+| **7** | **Flexible Spine & Barrel** | `DEF-spine`, `DEF-spine.001..003` | Evenly spaced circumferential barrel loops from sacrum (`+Y`) through lumbar/ribcage to chest (`-Y`) | Supports strong sagittal gallop arch/extension and lateral torso bend |
+| **8** | **Neck & Head** | `DEF-spine.004..006`, optional `DEF-jaw` & `DEF-ear.L/R` | **≥ 4 uniform neck rings** + pure-quad cranial/snout volume capped cleanly by a `4×4` muzzle grid | Smooth head pitch/yaw/roll and modular head/claw splicing (`splice_parts.py`) |
+| **9** | **Multi-Segment Tail** | `DEF-tail.001..00N` (`tail_segments` = `0` or `2..10`, default `6`) | `2` uniform axial quad rings per bone segment (`≥ 12` rings for default 6-bone tail) along `tail_points` capped by a `4×4` pure-quad tip (`tail_segments=0` caps the sacrum cleanly with a `4×4` grid) | Smooth sinusoidal whip/sway deformation across arbitrary tail lengths |
+
+### Quadruped Scope Boundaries & CLI Workflow
+- **Data-driven stances**: `digitigrade` (feline/canine default, `configs/landmarks/quadruped_feline.example.json`) and `plantigrade` (bear/badger proportions) share one unified cage builder and rig builder. Hoofed `unguligrade` (equine/cervid cannon+fetlock) and individual multi-toe claw rigs remain outside `v0.2`.
+- **Stage 4–5 Quadruped CLIs**:
+  ```bash
+  # 1. Generate 100% pure-quad, watertight quadruped cage (+ optional --high-poly Shrinkwrap)
+  blender -b --python-exit-code 1 --python scripts/local/build_quadruped_cage.py -- \
+    --landmarks configs/landmarks/quadruped_feline.example.json \
+    --out outputs/retopo_quadruped.blend
+
+  # 2. Audit watertightness + quadruped landmark joint readiness
+  blender -b --python-exit-code 1 --python scripts/local/audit_topology.py -- \
+    --in outputs/retopo_quadruped.blend --expect-watertight \
+    --landmarks configs/landmarks/quadruped_feline.example.json --strict-joints
+
+  # 3. Build hybrid Rigify + pure-DEF Pure-LBS quadruped rig, run 120f Gate-3A ROM & emit rig_profile.json
+  blender -b --python-exit-code 1 --python scripts/local/rig_quadruped_core.py -- \
+    --blend-in outputs/retopo_quadruped.blend \
+    --landmarks configs/landmarks/quadruped_feline.example.json \
+    --blend-out outputs/quadruped_rigged.blend \
+    --profile-out outputs/quadruped_rig_profile.json \
+    --rom-test --rom-metrics-out outputs/gate3a_quadruped_rom.json
+  ```

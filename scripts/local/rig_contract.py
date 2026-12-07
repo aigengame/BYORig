@@ -57,6 +57,36 @@ DEFAULT_BIPED_DEF_BONES = {
     "foot.R": "DEF-foot.R",
 }
 
+DEFAULT_QUADRUPED_DEF_BONES = {
+    "root": "DEF-root",
+    "hips": "DEF-spine",
+    "spine.001": "DEF-spine.001",
+    "spine.002": "DEF-spine.002",
+    "chest": "DEF-spine.003",
+    "neck": "DEF-spine.004",
+    "head": "DEF-spine.007",
+    "shoulder.L": "DEF-shoulder.L",
+    "upper_arm.L": "DEF-upper_arm.L",
+    "forearm.L": "DEF-forearm.L",
+    "hand.L": "DEF-hand.L",
+    "f_toe.L": "DEF-f_toe.L",
+    "shoulder.R": "DEF-shoulder.R",
+    "upper_arm.R": "DEF-upper_arm.R",
+    "forearm.R": "DEF-forearm.R",
+    "hand.R": "DEF-hand.R",
+    "f_toe.R": "DEF-f_toe.R",
+    "pelvis.L": "DEF-pelvis.L",
+    "thigh.L": "DEF-thigh.L",
+    "shin.L": "DEF-shin.L",
+    "foot.L": "DEF-foot.L",
+    "r_toe.L": "DEF-r_toe.L",
+    "pelvis.R": "DEF-pelvis.R",
+    "thigh.R": "DEF-thigh.R",
+    "shin.R": "DEF-shin.R",
+    "foot.R": "DEF-foot.R",
+    "r_toe.R": "DEF-r_toe.R",
+}
+
 
 def build_byomocap_rig_profile(
     name: str,
@@ -116,6 +146,9 @@ def build_byomocap_rig_profile(
         profile["def_bones"] = dict(DEFAULT_BIPED_DEF_BONES)
         engine_contract["animations_importer"] = "animation_library"
         engine_contract["godot_humanoid_retarget"] = False
+    elif archetype == "quadruped":
+        profile["def_bones"] = dict(DEFAULT_QUADRUPED_DEF_BONES)
+        engine_contract["animations_importer"] = "scene"
     else:
         engine_contract["animations_importer"] = "scene"
     profile["engine_contract"] = engine_contract

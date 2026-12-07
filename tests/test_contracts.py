@@ -364,3 +364,145 @@ def test_biped_cage_8zone_pure_quad_invariants_and_joint_audit(tmp_path: Path) -
     zero_x_path.write_text(json.dumps({"landmarks": zero_x_lm}), encoding="utf-8")
     with pytest.raises(ValueError):
         topo_mod.load_biped_landmarks(zero_x_path)
+
+
+def test_quadruped_cage_topology_audit_and_rig_profile(tmp_path: Path):
+    """Pure-Python contract verification for v0.2 quadruped landmarks, pure-quad cage
+    (digitigrade, plantigrade, tailless, scale/translation invariant), joint audit, and rig_profile."""
+    import copy
+    import math
+    import audit_topology as topo_mod
+    import build_biped_cage as biped_mod
+    import build_quadruped_cage as quad_mod
+
+    example_path = REPO_ROOT / "configs" / "landmarks" / "quadruped_feline.example.json"
+    spec = topo_mod.load_quadruped_spec(example_path)
+    assert spec["archetype"] == "quadruped"
+    assert spec["stance"] == "digitigrade"
+    assert spec["tail_segments"] == 6
+
+    def _quads_to_edges(quads):
+        es = set()
+        for a, b, c, d in quads:
+            for u, v in ((a, b), (b, c), (c, d), (d, a)):
+                es.add((u, v) if u < v else (v, u))
+        return sorted(es)
+
+    def _max_quad_angle(verts, quads) -> float:
+        worst = 0.0
+        for q in quads:
+            pts = [verts[i] for i in q]
+            for k in range(4):
+                a, b, c = pts[(k - 1) % 4], pts[k], pts[(k + 1) % 4]
+                u = (a[0] - b[0], a[1] - b[1], a[2] - b[2])
+                v = (c[0] - b[0], c[1] - b[1], c[2] - b[2])
+                lu = math.sqrt(sum(x * x for x in u))
+                lv = math.sqrt(sum(x * x for x in v))
+                dot = max(-1.0, min(1.0, sum(x * y for x, y in zip(u, v, strict=True)) / (lu * lv)))
+                worst = max(worst, math.degrees(math.acos(dot)))
+        return worst
+
+    def _scale_spec(s: dict, factor: float, dz: float = 0.0) -> dict:
+        out = copy.deepcopy(s)
+        for k, v in out["landmarks"].items():
+            out["landmarks"][k] = (v[0] * factor, v[1] * factor, v[2] * factor + dz)
+        out["tail_points"] = [(p[0] * factor, p[1] * factor, p[2] * factor + dz) for p in out["tail_points"]]
+        return out
+
+    plantigrade = copy.deepcopy(spec)
+    plantigrade["stance"] = "plantigrade"
+    plantigrade["landmarks"]["hock_l"] = (0.15, 0.42, 0.09)
+    plantigrade["landmarks"]["hind_paw_l"] = (0.15, 0.34, 0.05)
+    plantigrade["landmarks"]["hind_toe_l"] = (0.15, 0.24, 0.02)
+
+    tailless = copy.deepcopy(spec)
+    tailless["tail_segments"] = 0
+
+    vols: dict[str, float] = {}
+    for label, sp in (
+        ("digitigrade_1x", spec),
+        ("digitigrade_0.5x", _scale_spec(spec, 0.5)),
+        ("digitigrade_1.5x", _scale_spec(spec, 1.5)),
+        ("digitigrade_dz1", _scale_spec(spec, 1.0, dz=1.0)),
+        ("plantigrade", plantigrade),
+        ("tailless", tailless),
+    ):
+        verts, quads, meta = quad_mod.build_quadruped_cage_mesh_data(sp)
+        st = biped_mod.verify_pure_quad_watertight(verts, quads)
+        assert st["quad_ratio_pct"] == 100.0, label
+        assert st["is_watertight"] is True, label
+        assert st["boundary_edges"] == 0, label
+        assert st["non_manifold_edges"] == 0, label
+        assert st["non_manifold_verts"] == 0, label
+        assert st["flipped_shared_edges"] == 0, label
+        assert st["loose_verts"] == 0, label
+        assert st["degenerate_faces"] == 0, label
+        assert st["connected_components"] == 1, label
+        assert st["asymmetric_verts"] == 0, label
+        assert st["signed_volume_m3"] > 0.0, label
+        assert _max_quad_angle(verts, quads) < 175.0, label
+        vols[label] = st["signed_volume_m3"]
+
+        # Verify diamond hinge metadata & tail rings
+        for side in ("L", "R"):
+            assert meta["forelimbs"][side]["elbow_hinge"]["outer_rings"] == 3
+            assert meta["forelimbs"][side]["elbow_hinge"]["inner_rings"] == 1
+            assert meta["hindlimbs"][side]["stifle_hinge"]["outer_rings"] == 3
+            assert meta["hindlimbs"][side]["stifle_hinge"]["inner_rings"] == 1
+            if sp["stance"] == "digitigrade":
+                assert meta["hindlimbs"][side]["hock_hinge"]["outer_rings"] == 3
+                assert meta["hindlimbs"][side]["hock_hinge"]["inner_rings"] == 1
+            else:
+                assert meta["hindlimbs"][side]["hock_hinge"] is None
+        assert meta["tail_rings"] == sp["tail_segments"] * 2
+
+        au = topo_mod.audit_quadruped_joint_topology(verts, _quads_to_edges(quads), sp)
+        assert au["status"] == "PASS", (label, au["failures"])
+        assert au["failures"] == [], label
+
+    # Exact cubic volume scaling & Z-translation invariance
+    assert abs(vols["digitigrade_0.5x"] - vols["digitigrade_1x"] * 0.125) < 1e-4
+    assert abs(vols["digitigrade_1.5x"] - vols["digitigrade_1x"] * 3.375) < 1e-3
+    assert abs(vols["digitigrade_dz1"] - vols["digitigrade_1x"]) < 1e-5
+
+    # Coarse 8-vertex cube MUST fail quadruped joint topology audit
+    cube_v = [(x, y, z) for x in (-0.5, 0.5) for y in (-1.0, 1.0) for z in (0.0, 1.0)]
+    cube_e = [(0, 1), (0, 2), (0, 4), (7, 6), (7, 5), (7, 3)]
+    bad_au = topo_mod.audit_quadruped_joint_topology(cube_v, cube_e, spec)
+    assert bad_au["status"] == "FAIL"
+    assert len(bad_au["failures"]) >= 4
+
+    # Validation errors on malformed quadruped specs
+    raw = json.loads(example_path.read_text(encoding="utf-8"))
+    for mut_name, mut_fn in (
+        ("bad_archetype", lambda d: d.__setitem__("archetype", "biped")),
+        ("unguligrade_out_of_scope", lambda d: d.__setitem__("stance", "unguligrade")),
+        ("tail_segments_1", lambda d: d.__setitem__("tail_segments", 1)),
+        ("tail_segments_11", lambda d: d.__setitem__("tail_segments", 11)),
+        ("missing_hock", lambda d: d["landmarks"].pop("hock_l")),
+        ("zero_x_elbow", lambda d: d["landmarks"]["elbow_l"].__setitem__(0, 0.0)),
+        ("short_tail_poly", lambda d: d.__setitem__("tail_points", [[0.0, 0.6, 0.78]])),
+    ):
+        d = copy.deepcopy(raw)
+        mut_fn(d)
+        p = tmp_path / f"{mut_name}.json"
+        p.write_text(json.dumps(d), encoding="utf-8")
+        with pytest.raises(ValueError):
+            topo_mod.load_quadruped_spec(p)
+
+    # Quadruped rig_profile contract verification
+    prof = rc.build_byomocap_rig_profile(
+        name="quadruped_feline",
+        armature_name="Quadruped_Rig",
+        character_mesh_prefix="Quadruped_",
+        archetype="quadruped",
+    )
+    assert prof["archetype"] == "quadruped"
+    assert prof["weapon_spec"] == {"enabled": False}
+    assert prof["engine_contract"]["pure_lbs_preserve_volume"] is False
+    assert prof["engine_contract"]["pure_lbs_max_weights"] == 4
+    assert prof["engine_contract"]["animations_importer"] == "scene"
+    assert "godot_humanoid_retarget" not in prof["engine_contract"]
+    assert "smpl_to_ctrl" not in prof
+    for k in ("root", "hips", "chest", "neck", "head", "upper_arm.L", "thigh.L", "f_toe.L", "r_toe.L"):
+        assert prof["def_bones"][k].startswith("DEF-")
