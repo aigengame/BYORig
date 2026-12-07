@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.2.0](https://github.com/aigengame/BYORig/compare/v0.1.3...v0.2.0) (2026-12-07)
+
+
+### Features
+
+* **quadruped:** v0.2 quadruped topology contract, pure-quad cage & Hybrid Rigify rig CLI ([#11](https://github.com/aigengame/BYORig/issues/11)) ([83864bf](https://github.com/aigengame/BYORig/commit/83864bf914b5cb766d8c57c844ca8cedaae1281d))
+
+
+### Miscellaneous Chores
+
+* **release:** prepare v0.2.0 quadruped archetype milestone ([#13](https://github.com/aigengame/BYORig/issues/13)) ([c30967d](https://github.com/aigengame/BYORig/commit/c30967d6d1ef74b1bcedae35455e383196db5727))
+
 ## [0.1.3](https://github.com/aigengame/BYORig/compare/v0.1.2...v0.1.3) (2026-12-07)
 
 
