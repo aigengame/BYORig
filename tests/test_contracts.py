@@ -14,6 +14,7 @@ sys.path.insert(0, str(REPO_ROOT / "scripts" / "colab"))
 
 import audit_topology as topo_mod  # noqa: E402
 import build_biped_cage as cage_mod  # noqa: E402
+import build_hand_cage as hand_mod  # noqa: E402
 import build_quadruped_cage as quad_mod  # noqa: E402
 import pack_pbr_orm as orm  # noqa: E402
 import prepare_views as pv  # noqa: E402
@@ -533,3 +534,164 @@ def test_quadruped_cage_topology_audit_and_rig_profile(tmp_path: Path):
     assert "smpl_to_ctrl" not in prof
     for k in ("root", "hips", "chest", "neck", "head", "upper_arm.L", "thigh.L", "f_toe.L", "r_toe.L"):
         assert prof["def_bones"][k].startswith("DEF-")
+
+
+def test_articulated_hand_cage_wrist_weld_and_audit() -> None:
+    """Pure-Python contract verification for articulated 5-finger hands (15 bones/hand),
+    exact 16-vert wrist matching against build_biped_cage --open-wrist, and hand joint audit."""
+    import math
+
+    lm = topo_mod.load_biped_landmarks(REPO_ROOT / "configs" / "landmarks" / "biped_humanoid.example.json")
+
+    # 1. SSOT finger layout invariants (30 bones = 15/hand, exact X-mirror)
+    layout = topo_mod.compute_biped_finger_layout(lm["wrist_l"], lm["elbow_l"], hand_scale=1.0, sides=("L", "R"))
+    assert len(layout["bones"]) == 30
+    for fn in ("thumb", "index", "middle", "ring", "pinky"):
+        for seg in (1, 2, 3):
+            bl = layout["bones"][f"DEF-{fn}.0{seg}.L"]
+            br = layout["bones"][f"DEF-{fn}.0{seg}.R"]
+            assert abs(bl["head"][0] + br["head"][0]) < 1e-9
+            assert abs(bl["head"][1] - br["head"][1]) < 1e-9
+            assert abs(bl["head"][2] - br["head"][2]) < 1e-9
+
+    def _q2e(quads):
+        es = set()
+        for a, b, c, d in quads:
+            for u, v in ((a, b), (b, c), (c, d), (d, a)):
+                es.add((u, v) if u < v else (v, u))
+        return sorted(es)
+
+    def _max_ang(verts, quads) -> float:
+        worst = 0.0
+        for q in quads:
+            pts = [verts[i] for i in q]
+            for k in range(4):
+                a, b, c = pts[(k - 1) % 4], pts[k], pts[(k + 1) % 4]
+                u = (a[0] - b[0], a[1] - b[1], a[2] - b[2])
+                v = (c[0] - b[0], c[1] - b[1], c[2] - b[2])
+                lu = math.sqrt(sum(x * x for x in u))
+                lv = math.sqrt(sum(x * x for x in v))
+                dot = max(-1.0, min(1.0, sum(x * y for x, y in zip(u, v, strict=True)) / (lu * lv)))
+                worst = max(worst, math.degrees(math.acos(dot)))
+        return worst
+
+    # 2. Verify open (16-vert weld boundary) & closed-stub (watertight conceal) hands across sides & scales
+    for side, wm, h_scale in (
+        ("both", "open", 1.0),
+        ("both", "closed-stub", 1.0),
+        ("L", "open", 1.0),
+        ("R", "closed-stub", 1.0),
+        ("both", "open", 0.85),
+        ("both", "closed-stub", 1.15),
+    ):
+        verts, quads, meta = hand_mod.build_hand_cage_mesh_data(lm, side=side, wrist_mode=wm, hand_scale=h_scale)
+        st = cage_mod.verify_pure_quad_watertight(verts, quads)
+        n_hands = 2 if side == "both" else 1
+        assert st["quad_ratio_pct"] == 100.0
+        assert st["flipped_shared_edges"] == 0
+        assert st["non_manifold_edges"] == 0
+        assert st["non_manifold_verts"] == 0
+        assert st["loose_verts"] == 0
+        assert st["degenerate_faces"] == 0
+        assert st["connected_components"] == n_hands
+        assert _max_ang(verts, quads) < 175.0
+        if side == "both":
+            assert st["asymmetric_verts"] == 0
+        if wm == "closed-stub":
+            assert st["is_watertight"] is True
+            assert st["boundary_edges"] == 0
+            assert st["signed_volume_m3"] > 0.0
+            bl = 0
+        else:
+            assert st["boundary_edges"] == 16 * n_hands
+            bl = n_hands
+
+        # Verify diamond hinges on all 5 fingers (MCP, PIP & DIP on fingers 2-5; MCP & IP on thumb)
+        for s_key in (("L", "R") if side == "both" else (side,)):
+            for fn in ("thumb", "index", "middle", "ring", "pinky"):
+                if fn != "thumb":
+                    assert meta["hands"][s_key]["fingers"][fn]["mcp_hinge"]["outer_rings"] == 3
+                    assert meta["hands"][s_key]["fingers"][fn]["mcp_hinge"]["inner_rings"] == 1
+                assert meta["hands"][s_key]["fingers"][fn]["pip_hinge"]["outer_rings"] == 3
+                assert meta["hands"][s_key]["fingers"][fn]["pip_hinge"]["inner_rings"] == 1
+                assert meta["hands"][s_key]["fingers"][fn]["dip_hinge"]["outer_rings"] == 3
+                assert meta["hands"][s_key]["fingers"][fn]["dip_hinge"]["inner_rings"] == 1
+
+        au = topo_mod.audit_hand_joint_topology(
+            verts,
+            _q2e(quads),
+            lm,
+            side=side,
+            hand_scale=h_scale,
+            wrist_mode=wm,
+            boundary_loops=bl,
+            boundary_edges=st["boundary_edges"],
+            boundary_loop_edge_counts=[16] * n_hands if wm == "open" else [],
+        )
+        assert au["status"] == "PASS", (side, wm, h_scale, au["failures"])
+
+    # 2b. Planar A-pose (elbow_l.y == wrist_l.y) & backward-wrist (wrist_l.y > elbow_l.y) dorsal +Y mirror invariance (REV-1)
+    for el_y, wr_y in ((0.0, 0.0), (-0.02, 0.05)):
+        lm_pose = dict(lm)
+        lm_pose["elbow_l"] = (lm["elbow_l"][0], el_y, lm["elbow_l"][2])
+        lm_pose["wrist_l"] = (lm["wrist_l"][0], wr_y, lm["wrist_l"][2])
+        lay_p = topo_mod.compute_biped_finger_layout(lm_pose["wrist_l"], lm_pose["elbow_l"], sides=("L", "R"))
+        lat_l, lat_r = lay_p["frames"]["L"]["lat"], lay_p["frames"]["R"]["lat"]
+        assert lat_l[1] > 0.0 and lat_r[1] > 0.0
+        assert abs(lat_l[0] + lat_r[0]) < 1e-9 and abs(lat_l[1] - lat_r[1]) < 1e-9
+        pv, pq, _ = hand_mod.build_hand_cage_mesh_data(lm_pose, side="both", wrist_mode="open")
+        pst = cage_mod.verify_pure_quad_watertight(pv, pq)
+        assert pst["quad_ratio_pct"] == 100.0 and pst["asymmetric_verts"] == 0 and pst["boundary_edges"] == 32
+        pau = topo_mod.audit_hand_joint_topology(
+            pv, _q2e(pq), lm_pose, side="both", wrist_mode="open", boundary_loop_edge_counts=[16, 16]
+        )
+        assert pau["status"] == "PASS", (el_y, wr_y, pau["failures"])
+
+    # 3. Exact vertex-for-vertex 16-vert wrist match between build_biped_cage(open_wrist=True) & build_hand_cage(open)
+    bv, bq, bmeta = cage_mod.build_biped_cage_mesh_data(lm, open_wrist=True)
+    bst = cage_mod.verify_pure_quad_watertight(bv, bq)
+    assert bst["boundary_edges"] == 32
+    assert bst["non_manifold_edges"] == 0
+    hv, _, _ = hand_mod.build_hand_cage_mesh_data(lm, side="both", wrist_mode="open")
+    hv_quant = {(round(p[0] * 10000), round(p[1] * 10000), round(p[2] * 10000)) for p in hv}
+    for s_key in ("L", "R"):
+        for wp in bmeta["arms"][s_key]["wrist_ring_verts"]:
+            assert (round(wp[0] * 10000), round(wp[1] * 10000), round(wp[2] * 10000)) in hv_quant
+
+    # 4. Mitten-only biped cage MUST fail articulated hand audit (missing all 30 finger segments)
+    mv, mq, _ = cage_mod.build_biped_cage_mesh_data(lm, open_wrist=False)
+    mitten_au = topo_mod.audit_hand_joint_topology(mv, _q2e(mq), lm, side="both", wrist_mode="closed-stub", boundary_loops=0, boundary_edges=0)
+    assert mitten_au["status"] == "FAIL"
+    assert len(mitten_au["failures"]) >= 20
+
+    # 5. Wrist boundary contract mismatches MUST fail (mode mismatch, asymmetric 14+18 loops, off-wrist centroid, omitted counts)
+    ov, oq, _ = hand_mod.build_hand_cage_mesh_data(lm, side="both", wrist_mode="open")
+    bad_wm = topo_mod.audit_hand_joint_topology(ov, _q2e(oq), lm, side="both", wrist_mode="closed-stub", boundary_loops=2, boundary_edges=32)
+    assert bad_wm["status"] == "FAIL"
+    assert bad_wm["wrist_contract"]["pass"] is False
+
+    bad_asym = topo_mod.audit_hand_joint_topology(
+        ov, _q2e(oq), lm, side="both", wrist_mode="open", boundary_loop_edge_counts=[14, 18]
+    )
+    assert bad_asym["status"] == "FAIL"
+    assert bad_asym["wrist_contract"]["pass"] is False
+
+    bad_centroid = topo_mod.audit_hand_joint_topology(
+        ov, _q2e(oq), lm, side="both", wrist_mode="open",
+        boundary_loop_edge_counts=[16, 16],
+        boundary_loop_centroids=[lm["wrist_l"], (0.0, 0.0, 0.0)],
+    )
+    assert bad_centroid["status"] == "FAIL"
+    assert bad_centroid["wrist_contract"]["pass"] is False
+
+    bad_omitted = topo_mod.audit_hand_joint_topology(ov, _q2e(oq), lm, side="both", wrist_mode="open")
+    assert bad_omitted["status"] == "FAIL"
+    assert bad_omitted["wrist_contract"]["pass"] is False
+
+    # 6. Invalid parameter rejection
+    with pytest.raises(ValueError):
+        hand_mod.build_hand_cage_mesh_data(lm, side="middle")
+    with pytest.raises(ValueError):
+        hand_mod.build_hand_cage_mesh_data(lm, wrist_mode="invalid")
+    with pytest.raises(ValueError):
+        topo_mod.compute_biped_finger_layout(lm["wrist_l"], lm["elbow_l"], hand_scale=-1.0)
