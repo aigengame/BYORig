@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/aigengame/BYORig/compare/v0.2.0...v0.2.1) (2026-12-07)
+
+
+### Features
+
+* **topology:** modular articulated hand cage, wrist weld & facial loop spec ([#14](https://github.com/aigengame/BYORig/issues/14)) ([5a4b981](https://github.com/aigengame/BYORig/commit/5a4b981c35ed3acc60973be5d2e2d0f1a7b0e1a0))
+
 ## [0.2.0](https://github.com/aigengame/BYORig/compare/v0.1.3...v0.2.0) (2026-12-07)
 
 
