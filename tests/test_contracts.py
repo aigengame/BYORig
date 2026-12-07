@@ -14,6 +14,7 @@ sys.path.insert(0, str(REPO_ROOT / "scripts" / "colab"))
 
 import audit_topology as topo_mod  # noqa: E402
 import build_biped_cage as cage_mod  # noqa: E402
+import build_quadruped_cage as quad_mod  # noqa: E402
 import pack_pbr_orm as orm  # noqa: E402
 import prepare_views as pv  # noqa: E402
 import rig_contract as rc  # noqa: E402
@@ -371,9 +372,6 @@ def test_quadruped_cage_topology_audit_and_rig_profile(tmp_path: Path):
     (digitigrade, plantigrade, tailless, scale/translation invariant), joint audit, and rig_profile."""
     import copy
     import math
-    import audit_topology as topo_mod
-    import build_biped_cage as biped_mod
-    import build_quadruped_cage as quad_mod
 
     example_path = REPO_ROOT / "configs" / "landmarks" / "quadruped_feline.example.json"
     spec = topo_mod.load_quadruped_spec(example_path)
@@ -418,6 +416,12 @@ def test_quadruped_cage_topology_audit_and_rig_profile(tmp_path: Path):
     tailless = copy.deepcopy(spec)
     tailless["tail_segments"] = 0
 
+    curved_tail = copy.deepcopy(spec)
+    curved_tail["tail_points"] = [(0.0, 0.62, 0.78), (0.0, 0.85, 0.92), (0.0, 0.82, 1.18), (0.0, 0.58, 1.24)]
+
+    short_2seg_tail = _scale_spec(spec, 0.2)
+    short_2seg_tail["tail_segments"] = 2
+
     vols: dict[str, float] = {}
     for label, sp in (
         ("digitigrade_1x", spec),
@@ -426,9 +430,11 @@ def test_quadruped_cage_topology_audit_and_rig_profile(tmp_path: Path):
         ("digitigrade_dz1", _scale_spec(spec, 1.0, dz=1.0)),
         ("plantigrade", plantigrade),
         ("tailless", tailless),
+        ("curved_tail", curved_tail),
+        ("short_2seg_0.2x", short_2seg_tail),
     ):
         verts, quads, meta = quad_mod.build_quadruped_cage_mesh_data(sp)
-        st = biped_mod.verify_pure_quad_watertight(verts, quads)
+        st = cage_mod.verify_pure_quad_watertight(verts, quads)
         assert st["quad_ratio_pct"] == 100.0, label
         assert st["is_watertight"] is True, label
         assert st["boundary_edges"] == 0, label
@@ -471,6 +477,27 @@ def test_quadruped_cage_topology_audit_and_rig_profile(tmp_path: Path):
     bad_au = topo_mod.audit_quadruped_joint_topology(cube_v, cube_e, spec)
     assert bad_au["status"] == "FAIL"
     assert len(bad_au["failures"]) >= 4
+
+    # Deleting mid-spine OR mid-upper_arm MUST fail quadruped joint topology audit (REV-7)
+    base_v, base_q, _ = quad_mod.build_quadruped_cage_mesh_data(spec)
+    base_e = _quads_to_edges(base_q)
+    # Remove vertices in mid-spine (y in [-0.30, +0.20])
+    keep_spine = {i for i, p in enumerate(base_v) if not (-0.30 <= p[1] <= 0.20)}
+    spine_map = {old: new for new, old in enumerate(sorted(keep_spine))}
+    sv = [base_v[i] for i in sorted(keep_spine)]
+    se = [(spine_map[u], spine_map[v]) for u, v in base_e if u in spine_map and v in spine_map]
+    bad_spine = topo_mod.audit_quadruped_joint_topology(sv, se, spec)
+    assert bad_spine["status"] == "FAIL"
+    assert any("spine" in f for f in bad_spine["failures"])
+
+    # Remove vertices in mid-upper_arm.L (x > 0.05, y in [-0.62, -0.46], z in [0.49, 0.68])
+    keep_ua = {i for i, p in enumerate(base_v) if not (p[0] > 0.05 and -0.66 <= p[1] <= -0.40 and 0.49 <= p[2] <= 0.68)}
+    ua_map = {old: new for new, old in enumerate(sorted(keep_ua))}
+    uv = [base_v[i] for i in sorted(keep_ua)]
+    ue = [(ua_map[u], ua_map[v]) for u, v in base_e if u in ua_map and v in ua_map]
+    bad_ua = topo_mod.audit_quadruped_joint_topology(uv, ue, spec)
+    assert bad_ua["status"] == "FAIL"
+    assert any("upper_arm.L" in f for f in bad_ua["failures"])
 
     # Validation errors on malformed quadruped specs
     raw = json.loads(example_path.read_text(encoding="utf-8"))

@@ -70,7 +70,7 @@
 4. **Stage 4 — 重拓扑、关节拓扑契约、UV 展平、着装 Shrinkwrap、水密与关节审计、PBR 烘焙/ORM 聚合与可选精细部位拼接（[`docs/TOPOLOGY_CONTRACT.md`](docs/TOPOLOGY_CONTRACT.md)、[`scripts/local/build_biped_cage.py`](scripts/local/build_biped_cage.py)、[`scripts/local/build_quadruped_cage.py`](scripts/local/build_quadruped_cage.py)、[`scripts/local/retopo_bake_core.py`](scripts/local/retopo_bake_core.py)、[`scripts/local/unwrap_uv.py`](scripts/local/unwrap_uv.py)、[`scripts/local/fit_garment.py`](scripts/local/fit_garment.py)、[`scripts/local/audit_topology.py`](scripts/local/audit_topology.py)、[`scripts/local/pack_pbr_orm.py`](scripts/local/pack_pbr_orm.py)、[`scripts/local/splice_parts.py`](scripts/local/splice_parts.py)）**：
    - **参数化纯四边面人形与四足基础笼（[`build_biped_cage.py`](scripts/local/build_biped_cage.py)、[`build_quadruped_cage.py`](scripts/local/build_quadruped_cage.py)、[`docs/TOPOLOGY_CONTRACT.md`](docs/TOPOLOGY_CONTRACT.md)）**：零二进制 `.blend` 模板，直接消费地标 JSON 的纯 Python 四边面网格生成器，确定性产出 100% 纯四边面、严格水密、左右镜像对称的基础笼，并支持 `--high-poly` 一键 Shrinkwrap 贴合 Stage 3 高模：
      - **人形（8 大形变区契约）**：肩部背带式肩顶 + 3 圈同心腋下缓冲环、**真·肘/膝外三内一菱形四边面**、前臂 6 圈均匀扭转环、小腿与颈部各 4 圈均匀轴向环、斜向骨盆/胯部环流及腕/踝环线。
-     - **四足（9 大形变区契约，支持 `digitigrade` 趾行与 `plantigrade` 跖行）**：水平腰胸筒体配地标对齐四肢窝口、前肘/后膝与（趾行）飞节**外三内一菱形四边面**、前臂/小腿各 4 圈 + 跖部 3 圈、4 圈颈部与颅吻封盖，以及可配置 `tail_segments`（`0` 为无尾封盖，或 `2..10` 每骨节 2 圈均匀环）。
+     - **四足（9 大形变区契约，支持 `digitigrade` 趾行与 `plantigrade` 跖行）**：水平腰胸筒体配地标对齐四肢窝口、前肘/后膝与（趾行）飞节**外三内一菱形四边面**、前臂/小腿各 4 圈 + 跖部 3 圈（`digitigrade` 趾行）、4 圈颈部与颅吻封盖，以及可配置 `tail_segments`（`0` 为无尾封盖，或 `2..10` 每骨节 2 圈均匀环）。
    - **重拓扑与 Cycles `EMIT` PBR 重烘焙（`retopo_bake_core.py`）**：资产无关的 Blender 5.2 函数库与单件重烘焙 CLI，提供原始 GLB 归一化、无扭转管状四边面生成（`build_tube_rings_bmesh`，适用于四肢、尾巴、长棍及柱状道具）、开放边界平滑、双遍 Shrinkwrap，以及**无阴影 Cycles `EMIT` Albedo + Normal + Roughness + AO + 可选 Metallic 烘焙**，并默认自动聚合 glTF 2.0 **ORM** 贴图（`R=AO, G=Roughness, B=Metallic`）。UV 展平统一复用 `unwrap_uv.py`，并支持 `reunwrap=False`（`--no-reunwrap`）以在重烘焙时保留手工精调 UV。
    - **独立 UV 展平与 UV 质量审计（`unwrap_uv.py`）**：可复用 Blender 5.2 CLI 与函数库，支持 `--method smart`（硬表面/道具自动 Smart UV Project）与 `--method seam`（按已有 Seam 或面向有机体/服装网格的 `--auto-seam-angle` 锐边标缝执行 Angle-Based ABF++ 展开）、纹素密度归一（`average_islands_scale`）、轮廓装箱（`pack_islands`），以及 fail-closed `--audit-only` UV 门禁审计（UV 岛数量、`[0, 1]^2` 越界检查、零面积退化 UV 面、累计 UV 面积覆盖率 %）。
    - **可选着装 Shrinkwrap 与防穿模贴合工具（`fit_garment.py`）**：独立 CLI，同时支持向高模扫描贴合（`--mode surface`）与相对内层素体的外表面防穿模净空贴合（`--mode outside-clearance --offset-m 0.005`，仅把穿入素体的衣片推回外部并保留自然褶皱），并支持一键同步素体→服装 Pure-LBS 权重（`--sync-weights`）。
@@ -80,7 +80,7 @@
 5. **Stage 5 — 双层骨架绑定、统一契约与双重 Gate-3 门禁（[`scripts/local/rig_contract.py`](scripts/local/rig_contract.py)、[`scripts/local/rig_biped_core.py`](scripts/local/rig_biped_core.py)、[`scripts/local/rig_quadruped_core.py`](scripts/local/rig_quadruped_core.py)、[`scripts/local/verify_glbs.py`](scripts/local/verify_glbs.py)）**：
    - 强制纯 `DEF-*` 变形骨树（零 `CTRL/MCH/ORG` 污染）、与控制/机制层解耦；强制 **Pure-LBS** 蒙皮（`Preserve Volume = False`、单顶点 `<= 4` 骨骼权重，1:1 匹配 Godot / Unity / Unreal）；内置机械防塌陷辅助骨；支持绑骨模型与静态道具解耦导出并**自动吐出 `rig_profile.json`**；并执行**双重 Gate-3 自动化门禁**：
      - **人形原型（`rig_biped_core.py`）与 Gate-3A `ROM_Test`**：64 骨纯 `DEF-*` + `CTRL/MCH` 武器驱动 IK 骨架（内置 4 大防塌陷机制），自动审计 120 帧极限关节测试（`150°` 举臂 → T-Pose → 水平抱胸 → `135°` 屈肘 → `±90°` 前臂扭转），硬性校验 `Preserve Volume = False`、`<= 4` 变形骨权重、左右锁骨对称误差 `< 0.25°`、左右肘部约束后轴向扭转 `0.0°`、上臂反向扭转隔离、左右前臂精确 `45% / 85%` 扭转分配及左右肩肘辅助骨推顶生效。
-     - **四足原型（`rig_quadruped_core.py`）与 Gate-3A `ROM_Test`**：**Hybrid Rigify + BYORig 游戏级后处理**——直接调用 Blender 5.2 LTS 内置 `addons_core/rigify`（`spines.basic_spine`、`spines.super_head`、可选 `spines.basic_tail`、`basic.super_copy` 肩胛/骨盆/下颌/双耳、`limbs.front_paw`、`limbs.rear_paw`），随后自动插入 `DEF-root` 并将全部 `DEF-*` 骨重挂为 100% 纯 `DEF-*` 层次（零 `ORG/MCH/root` 泄漏）、关闭四肢 `IK_Stretch = 0.0`、锁定 `bbone_segments = 1`，并注入基于 `ROTATION_DIFF` 驱动的 Pure-LBS 防塌陷推顶骨（`DEF-elbow_helper.L/R`、`DEF-stifle_helper.L/R` 及趾行 `DEF-hock_helper.L/R`）；通过 120 帧四足 `ROM_Test` 硬检扑跃拱背、疾跑深蹲与辅助骨推顶、侧弯甩尾、可选张嘴/耳动、左右对称及 Pure-DEF/Pure-LBS 门禁。
+     - **四足原型（`rig_quadruped_core.py`）与 Gate-3A `ROM_Test`**：**Hybrid Rigify + BYORig 游戏级后处理**——直接调用 Blender 5.2 LTS 内置 `addons_core/rigify`（`spines.basic_spine`、`spines.super_head`、可选 `spines.basic_tail`、`basic.super_copy` 肩胛/骨盆/下颌/双耳、`limbs.front_paw`、`limbs.rear_paw`），随后自动插入 `DEF-root` 并将全部 `DEF-*` 骨重挂为 100% 纯 `DEF-*` 层次（零 `ORG/MCH/root` 泄漏）、关闭四肢 `IK_Stretch = 0.0`、锁定 `bbone_segments = 1`，并注入基于 `ROTATION_DIFF` 驱动的 Pure-LBS 防塌陷推顶骨（`DEF-elbow_helper.L/R`、`DEF-stifle_helper.L/R` 及趾行 `DEF-hock_helper.L/R`）；通过 120 帧四足 `ROM_Test` 硬检扑跃拱背、疾跑深蹲与辅助骨推顶、侧弯甩尾、可选张嘴/耳动、左右对称及 Pure-DEF/Pure-LBS 门禁，支持 `--bundle-animations` 合包动画导出。
      - **Gate-3B（`verify_glbs.py` 二进制 glTF 2.0 门禁 · 全资产通用）**：零外部依赖的二进制 `.glb` 校验器，硬检纯 `DEF-*` 骨骼树、挂点父子关系（`DEF-weapon_root -> DEF-spine.001`）、动画轨道、带内置动画生物包（`--allow-animations`）与独立道具包围盒尺寸范围（`--min-max-extent` / `--max-max-extent`）。
 
 ---
@@ -273,12 +273,13 @@ blender -b --python scripts/local/rig_biped_core.py -- \
   --rom-metrics-out outputs/gate3a_rom_metrics.json
 
 # Stage 5（四足原型）— 生成 Hybrid Rigify + 纯 DEF-* 四足骨架、自动 Pure-LBS 蒙皮、
-# 执行 120 帧四足 Gate-3A ROM 门禁、输出 rig_profile.json 并导出游戏级 .glb
+# 执行 120 帧四足 Gate-3A ROM 门禁、输出 rig_profile.json 并导出游戏级 .glb（传 --bundle-animations 可合包导出生物动画）
 blender -b --python-exit-code 1 --python scripts/local/rig_quadruped_core.py -- \
   --blend-in outputs/retopo_quadruped.blend \
   --landmarks configs/landmarks/quadruped_feline.example.json \
   --blend-out outputs/quadruped_rigged.blend \
   --glb-out outputs/quadruped_model.glb \
+  --bundle-animations \
   --profile-out outputs/quadruped_rig_profile.json \
   --rom-test \
   --rom-metrics-out outputs/gate3a_quadruped_rom.json

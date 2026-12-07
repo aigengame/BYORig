@@ -216,8 +216,19 @@ def enforce_pure_lbs_modifiers(
             bpy.ops.object.mode_set(mode="OBJECT")
 
 
-def export_rigged_model_glb(arm_obj, meshes: list, out_path: str | Path) -> Path:
-    """Export decoupled rigged model `.glb` (meshes + pure `DEF-*` skeleton, 0 animations, tangents enabled)."""
+def export_rigged_model_glb(
+    arm_obj,
+    meshes: list,
+    out_path: str | Path,
+    *,
+    export_animations: bool = False,
+) -> Path:
+    """Export rigged model `.glb` (meshes + pure `DEF-*` skeleton, tangents enabled).
+
+    Defaults to `export_animations=False` (decoupled model + separate `BYOMocap` animation library).
+    Pass `export_animations=True` for bundled-animation creature exports verified with
+    `verify_glbs.py --allow-animations`.
+    """
     import bpy
 
     out_p = Path(out_path)
@@ -244,7 +255,7 @@ def export_rigged_model_glb(arm_obj, meshes: list, out_path: str | Path) -> Path
         export_skins=True,
         export_all_influences=False,
         export_def_bones=True,
-        export_animations=False,
+        export_animations=bool(export_animations),
     )
     print(f"[EXPORT-RIGGED] {out_p} ({os.path.getsize(out_p) / 1e6:.2f} MB)", flush=True)
     return out_p

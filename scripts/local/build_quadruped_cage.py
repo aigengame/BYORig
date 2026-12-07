@@ -127,9 +127,11 @@ def _compute_quadruped_dims(spec: dict) -> dict[str, float]:
     chest_rx = max(sh_l[0] * 1.04, torso_len * 0.15)
     pelvis_rx = max(hip_l[0] * 1.04, torso_len * 0.14)
     waist_rx = min(chest_rx, pelvis_rx) * 0.88
-    chest_rz = chest_rx * 0.92
-    pelvis_rz = pelvis_rx * 0.78
-    waist_rz = waist_rx * 0.82
+    max_chest_rz = max(fore_len * 0.18, (ch[2] - el_l[2]) * 0.62)
+    max_pelvis_rz = max(hind_len * 0.16, (hips[2] - st_l[2]) * 0.62)
+    chest_rz = min(chest_rx * 0.92, max_chest_rz)
+    pelvis_rz = min(pelvis_rx * 0.78, max_pelvis_rz)
+    waist_rz = min(waist_rx * 0.82, 0.5 * (chest_rz + pelvis_rz))
 
     fore_upper_r = fore_len * 0.125
     fore_elbow_r = fore_len * 0.100
@@ -336,8 +338,10 @@ def _build_neck_head_and_tail(
     else:
         n_tail_rings = tail_segs * 2
         tail_pts = spec["tail_points"]
-        # Anchor start smoothly from sacrum center into tail_points polyline
-        t_poly = [(0.0, y_b + d["torso_len"] * 0.04, z_b + d["pelvis_rz"] * 0.25), *tail_pts[1:]]
+        # Start smoothly at tail_points[0] (clamped behind sacrum cap) so short/curved tails match polyline geometry
+        t0 = tail_pts[0]
+        anchor = (0.0, max(t0[1], y_b + d["torso_len"] * 0.02), t0[2])
+        t_poly = [anchor, *tail_pts[1:]]
         samples = _sample_polyline(t_poly, n_tail_rings)
         prev_t = tail_ring
         prev_t_tang = samples[0][1]
@@ -761,24 +765,34 @@ def main() -> None:
     high_obj = None
     if args.high_poly:
         hp = Path(args.high_poly)
+        if not hp.exists():
+            raise FileNotFoundError(f"High-poly target not found: {hp}")
         if hp.suffix.lower() in (".glb", ".gltf"):
             import retopo_bake_core as rbc
 
-            lm = spec["landmarks"]
-            root_z = lm.get("root_head", (0.0, 0.0, 0.0))[2]
-            all_pts = list(lm.values()) + list(spec["tail_points"])
-            max_span = max(
-                max(p[0] for p in all_pts) - min(p[0] for p in all_pts),
-                max(p[1] for p in all_pts) - min(p[1] for p in all_pts),
-                max(p[2] for p in all_pts) - root_z,
-            )
+            # Align imported .glb target to the exact quadruped cage bounding box (including non-zero Y center!)
+            cage_verts, _, _ = build_quadruped_cage_mesh_data(spec)
+            xs = [v[0] for v in cage_verts]
+            ys = [v[1] for v in cage_verts]
+            zs = [v[2] for v in cage_verts]
+            cage_max_span = max(max(xs) - min(xs), max(ys) - min(ys), max(zs) - min(zs))
+            cage_cx = 0.5 * (min(xs) + max(xs))
+            cage_cy = 0.5 * (min(ys) + max(ys))
+            cage_z_min = min(zs)
+
             high_obj = rbc.load_raw_glb_normalized(
                 hp,
                 name=f"{args.name}_HighPoly",
-                target_h=max_span,
-                z_min_target=root_z,
+                target_h=cage_max_span,
+                z_min_target=cage_z_min,
                 normalize_by="max",
             )
+            high_obj.location.x += cage_cx
+            high_obj.location.y += cage_cy
+            bpy.ops.object.select_all(action="DESELECT")
+            high_obj.select_set(True)
+            bpy.context.view_layer.objects.active = high_obj
+            bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
         else:
             high_obj = _load_high_poly_target(hp, args.high_mesh, spec["landmarks"], args.name)
 
