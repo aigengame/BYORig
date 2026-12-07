@@ -29,7 +29,7 @@
 ## 效果展示：人形角色、四足猛兽与道具示例
 
 ### 1. 人形角色 + 独立武器道具（`人形武者` & `长棍武器`）
-*从 2D 四视图 A-Pose 设定图（头顶对齐误差 `0.29%`）→ `Pixal3D + TRELLIS.2` 多视角 3D 生成、参数化四边面重拓扑（Retopology）与 Cycles `EMIT` 无阴影 PBR 烘焙 → 64 骨纯线性混合蒙皮（Pure-LBS）双层骨架（纯 `DEF-*` 变形骨树 + `CTRL/MCH` 武器驱动 IK，120 帧全关节 `ROM_Test`）+ 独立 `2.14 m` 长棍道具：*
+*从 2D 四视图 A-Pose 设定图（头顶对齐误差 `0.29%`）→ `Pixal3D + TRELLIS.2` 多视角 3D 生成、参数化四边面重拓扑与 Cycles `EMIT` 无阴影 PBR 烘焙 → 64 骨 Pure-LBS 双层骨架（纯 `DEF-*` 变形骨树 + `CTRL/MCH` 武器驱动 IK，120 帧全关节 `ROM_Test`）+ 独立 `2.14 m` 长棍道具：*
 
 | Stage 1–2 · 2D 四视图 A-Pose 输入（`ImageGen` + Gate-1） | Stage 3–4 · 3D 生成、四边面重拓扑与 PBR 烘焙 | Stage 5 · 64 骨 Pure-LBS 骨架（`ROM_Test` 动图） |
 | :---: | :---: | :---: |
@@ -50,7 +50,7 @@
 
 > **当前版本支持范围**：
 > - **全资产通用**：Stage 1–3（`docs/IMAGEGEN_GUIDE.md`、`prepare_views.py`、`run_multiview_3d.py`、`audit_raw_glbs.py`）、Stage 4 通用工具（`retopo_bake_core.py`、`unwrap_uv.py`、`fit_garment.py`、`audit_topology.py`、`pack_pbr_orm.py`、`splice_parts.py`）、`rig_contract.py` 与 `verify_glbs.py` 均直接支持人形、四足生物、服装与静态道具（`humanoid` / `quadruped` / `creature` / `garment` / `prop`）。
-> - **内置体型模板（Archetypes）**：参数化纯四边面基础低模（Base Cage）、按关节点位（Landmarks）运行的关节拓扑检查（`docs/TOPOLOGY_CONTRACT.md`、`audit_topology.py --landmarks`）以及 Stage 5 程序化绑骨 + 120 帧 Gate-3A `ROM_Test` 套件，现已同时覆盖**人形（Biped）**（`build_biped_cage.py`、`build_hand_cage.py`、`rig_biped_core.py`）与**四足生物（Quadruped）**（`build_quadruped_cage.py`、`rig_quadruped_core.py`，数据驱动支持趾行 `digitigrade` 与跖行 `plantigrade` 两种站姿、可配 `tail_segments` 尾节数及可选下颌/耳骨链）。
+> - **内置体型模板（Archetypes）**：参数化纯四边面基础低模（Base Cage）、按关节点位（Landmarks）运行的关节拓扑检查（`docs/TOPOLOGY_CONTRACT.md`、`audit_topology.py --landmarks`）以及 Stage 5 程序化绑骨 + 120 帧 Gate-3A `ROM_Test` 套件，现已同时覆盖**人形**（`build_biped_cage.py`、`build_hand_cage.py`、`rig_biped_core.py`）与**四足生物**（`build_quadruped_cage.py`、`rig_quadruped_core.py`，数据驱动支持趾行 `digitigrade` 与跖行 `plantigrade` 两种站姿、可配 `tail_segments` 尾节数及可选下颌/耳骨链）。
 > - **暂未涵盖**：有蹄类（`unguligrade`）四肢与独立多趾爪骨模板暂未纳入 `v0.2`。
 
 ---
@@ -61,24 +61,24 @@
   <img src="assets/byorig-pipeline.svg" alt="BYORig 模块化五阶段管线架构：ImageGen 多视图、视图切分、多视角 3D、重拓扑烘焙、双层绑定与 Gate-3 契约" width="100%" />
 </p>
 
-五个阶段之间仅通过显式文件契约（`.png` / `.json` / `.glb` / `.blend`）解耦，由**独立命令行工具（CLI）**（`uv run --no-sync python ...` 或命令行后台模式 `headless` 的 **Blender 5.2 LTS+**）与可复用的 Blender Python 核心库（`retopo_bake_core.py`、`rig_contract.py`）组成。其中 Gate-1 / Gate-2 输出量化质检指标与多视角预览图，Gate-3A / Gate-3B、`build_biped_cage.py`、`build_hand_cage.py`、`build_quadruped_cage.py`、`unwrap_uv.py` 与 `audit_topology.py` 执行不通过即报错终止（fail-closed）的硬性门禁：
+五个阶段之间仅通过显式文件契约（`.png` / `.json` / `.glb` / `.blend`）解耦，由**独立 CLI**（`uv run --no-sync python ...` 或 headless **Blender 5.2 LTS+**）与可复用的 Blender Python 核心库（`retopo_bake_core.py`、`rig_contract.py`）组成。其中 Gate-1 / Gate-2 输出量化质检指标与多视角预览图，Gate-3A / Gate-3B、`build_biped_cage.py`、`build_hand_cage.py`、`build_quadruped_cage.py`、`unwrap_uv.py` 与 `audit_topology.py` 执行 fail-closed 硬性门禁（不通过即报错终止）：
 
 1. **Stage 1 — 多视图转面图 / 拆解图生成（[`docs/IMAGEGEN_GUIDE.md`](docs/IMAGEGEN_GUIDE.md)）**：
    - 使用任意生图工具生成**去光照（de-lit）正交四视图转面图**（人形与四足生物）或**分件正交拆解图**（服装、武器与道具）：采用无阴影平坦漫反射棚拍光、纯中性灰背景、左右对称且跨视角等比；人形使用 35°–45° A-Pose（保证腋下留白），素体与宽松服装分图生成。
 2. **Stage 2 — 多视图切分与 Gate-1 质检（[`scripts/local/prepare_views.py`](scripts/local/prepare_views.py)）**：
    - 纯 Python 实现（`Pillow + NumPy`，无需启动 Blender）。自动把 2/3/4 视图设定图切分为等比 `1024×1024` 正交单视图；支持角色/生物底部对齐（`bottom`）与道具居中对齐（`center`）；选择 `--asset-type humanoid` 时自动检测腋下 3 段空隙与 A-Pose 臂展角。
 3. **Stage 3 — 清单驱动的多视角 3D 生成 + Gate-2 质检（[`scripts/colab/run_multiview_3d.py`](scripts/colab/run_multiview_3d.py)、[`scripts/local/audit_raw_glbs.py`](scripts/local/audit_raw_glbs.py)）**：
-   - **默认模型栈**：基于声明式 JSON 任务清单（Manifest，见 [`configs/manifests/`](configs/manifests/)）调用 ComfyUI 原生 **Pixal3D Multi-View + TRELLIS.2 + BiRefNet**；`run_multiview_3d.py` 自动向后台 API 提交对应任务（交互式 ComfyUI 界面工作流见 [`workflows/3d_pixal3d_multi_views_official.json`](workflows/3d_pixal3d_multi_views_official.json)），单次同时生成高模 3D 几何与内嵌 `2048×2048` 全套 PBR 贴图（`Base Color`、`Metallic`、`Roughness`、`Normal`、`AO`）。脚本按显存自动选择 **BF16**（`>= 36 GB`，G4）或 **INT8 ConvRot**（`24 GB`，L4），检测到节点缺失立即报错停止（fail-closed）。
+   - **默认模型栈**：基于声明式 JSON 任务清单（Manifest，见 [`configs/manifests/`](configs/manifests/)）调用 ComfyUI 原生 **Pixal3D Multi-View + TRELLIS.2 + BiRefNet**；`run_multiview_3d.py` 自动向后台 API 提交对应任务（交互式 ComfyUI 界面工作流见 [`workflows/3d_pixal3d_multi_views_official.json`](workflows/3d_pixal3d_multi_views_official.json)），单次同时生成高模 3D 几何与内嵌 `2048×2048` 全套 PBR 贴图（`Base Color`、`Metallic`、`Roughness`、`Normal`、`AO`）。脚本按显存自动选择 **BF16**（`>= 36 GB`，G4）或 **INT8 ConvRot**（`24 GB`，L4），检测到节点缺失时 fail-closed 立即终止。
    - **模型可自由替换**：Stage 3 仅通过 `raw/<part>.glb` 文件契约与下游解耦，可按需替换为 **Hunyuan3D-2/2.1**、**TripoSG / Tripo3D**、**Meshy / Rodin** 或手工雕刻高模，无缝接入 Stage 4–5（详见 [`docs/MODEL_DOWNLOADS.md`](docs/MODEL_DOWNLOADS.md)）。本地 Blender 5.2 的 Gate-2 质检脚本会按 Z 轴高度（人形）或最大尺寸（道具/生物）归一化，并渲染多视角检查图。
 4. **Stage 4 — 重拓扑、关节拓扑契约、UV 展平、PBR 烘焙/ORM 打包、着装贴合、部位拼接与拓扑门禁**：
-   - **参数化纯四边面基础低模（Base Cage）（[`build_biped_cage.py`](scripts/local/build_biped_cage.py)、[`build_hand_cage.py`](scripts/local/build_hand_cage.py)、[`build_quadruped_cage.py`](scripts/local/build_quadruped_cage.py)、[`docs/TOPOLOGY_CONTRACT.md`](docs/TOPOLOGY_CONTRACT.md)）**：不依赖二进制 `.blend` 模板，直接读取关节点位 JSON（`landmarks.json`）的纯 Python 四边面生成器，按参数稳定生成 100% 纯四边面、左右对称的基础低模，并支持 `--high-poly` 一键缩裹（Shrinkwrap）贴合 Stage 3 高模：
+   - **参数化纯四边面基础低模（[`build_biped_cage.py`](scripts/local/build_biped_cage.py)、[`build_hand_cage.py`](scripts/local/build_hand_cage.py)、[`build_quadruped_cage.py`](scripts/local/build_quadruped_cage.py)、[`docs/TOPOLOGY_CONTRACT.md`](docs/TOPOLOGY_CONTRACT.md)）**：不依赖二进制 `.blend` 模板，直接读取关节点位 JSON（`landmarks.json`）的纯 Python 四边面生成器，按参数稳定生成 100% 纯四边面、左右对称的基础低模，并支持 `--high-poly` 一键 Shrinkwrap 贴合 Stage 3 高模：
      - **人形（8 大形变区契约）**：跨肩带状肩顶布线 + 3 圈同心腋下缓冲环、肘/膝外三内一菱形四边面布线、前臂 6 圈均匀扭转环、小腿与颈部各 4 圈均匀轴向环、斜向骨盆/胯部环线及腕/踝环线（传入 `--open-wrist` 可输出精确 16 顶点开放腕口，用于手部无缝焊接）。
-     - **模块化精细关节手部（`build_hand_cage.py`，Section 7）与面部同心环线规范（Section 8）**：5 指纯四边面手部基础网格，精确对齐 Stage 5 的 30 根程序化手指骨（15 骨/手），内置掌桡侧拇指腕掌关节（CMC）放射缓冲环、每根手指掌指/近端/远端指间关节（MCP/PIP/DIP 及拇指 MCP/IP）的外三内一菱形铰链；支持精确 16 顶点开放腕口（`--wrist-mode open`，配合 `splice_parts.py --mode weld` 水密焊接）或水密收窄前臂套筒端（`--wrist-mode closed-stub`，配合 `--mode tuck-stub` 收入护腕）。Section 8 另提供面部同心环线（眼眶/口轮匝肌/鼻唇沟/眉弓）的纯文档制作参考。
+     - **模块化精细关节手部（`build_hand_cage.py`，Section 7）与面部同心环线规范（Section 8）**：5 指纯四边面手部基础网格，精确对齐 Stage 5 的 30 根程序化手指骨（15 骨/手），内置掌桡侧拇指 CMC 放射缓冲环、每根手指 MCP/PIP/DIP（及拇指 MCP/IP）外三内一菱形铰链；支持精确 16 顶点开放腕口（`--wrist-mode open`，配合 `splice_parts.py --mode weld` 水密焊接）或水密收窄前臂套筒端（`--wrist-mode closed-stub`，配合 `--mode tuck-stub` 收入护腕）。Section 8 另提供面部同心环线（眼眶/口轮匝肌/鼻唇沟/眉弓）的纯文档制作参考。
      - **四足（9 大形变区契约，支持趾行 `digitigrade` 与跖行 `plantigrade`）**：水平腰胸筒体配对齐关节点位的四肢窝口、前肘/后膝与（趾行）飞节外三内一菱形四边面、前臂/小腿各 4 圈 + 跖部 3 圈（趾行）、4 圈颈部与颅吻封盖，以及可配置的 `tail_segments` 尾节（`0` 为无尾封盖，或 `2..10` 每骨节 2 圈均匀环）。
-   - **重拓扑与 Cycles `EMIT` PBR 重烘焙（[`retopo_bake_core.py`](scripts/local/retopo_bake_core.py)）**：通用型 Blender 5.2 核心库与单件烘焙 CLI，提供原始 GLB 归一化、无扭转管状四边面生成（`build_tube_rings_bmesh`，适用于四肢、尾巴、长棍及柱状道具）、开放边界平滑、双遍缩裹（Shrinkwrap），以及**无阴影 Cycles `EMIT` 烘焙**（Albedo + Normal + Roughness + AO + 可选 Metallic），默认自动打包 glTF 2.0 标准 **ORM** 贴图（`R=AO, G=Roughness, B=Metallic`）。UV 展平复用 `unwrap_uv.py`，支持传入 `--no-reunwrap`（`reunwrap=False`）以在重烘焙时保留手工精调 UV。
-   - **独立 UV 展平与质量门禁（[`unwrap_uv.py`](scripts/local/unwrap_uv.py)）**：可复用的 Blender 5.2 CLI 与核心库，支持 `--method smart`（硬表面/道具 Smart UV Project）与 `--method seam`（按已有缝合边或通过 `--auto-seam-angle` 按夹角自动标缝后执行 Angle-Based ABF++ 展开）、纹素密度归一（`average_islands_scale`）、UV 岛排布（`pack_islands`），以及不通过即报错（fail-closed）的 `--audit-only` UV 门禁检查（UV 岛数量、`[0, 1]^2` 越界、零面积退化 UV 面、UV 面积利用率 %）。
+   - **重拓扑与 Cycles `EMIT` PBR 重烘焙（[`retopo_bake_core.py`](scripts/local/retopo_bake_core.py)）**：通用型 Blender 5.2 核心库与单件烘焙 CLI，提供原始 GLB 归一化、无扭转管状四边面生成（`build_tube_rings_bmesh`，适用于四肢、尾巴、长棍及柱状道具）、开放边界平滑、双遍 Shrinkwrap，以及**无阴影 Cycles `EMIT` 烘焙**（Albedo + Normal + Roughness + AO + 可选 Metallic），默认自动打包 glTF 2.0 标准 **ORM** 贴图（`R=AO, G=Roughness, B=Metallic`）。UV 展平复用 `unwrap_uv.py`，支持传入 `--no-reunwrap`（`reunwrap=False`）以在重烘焙时保留手工精调 UV。
+   - **独立 UV 展平与质量门禁（[`unwrap_uv.py`](scripts/local/unwrap_uv.py)）**：可复用的 Blender 5.2 CLI 与核心库，支持 `--method smart`（硬表面/道具 Smart UV Project）与 `--method seam`（按已有缝合边或通过 `--auto-seam-angle` 按夹角自动标缝后执行 Angle-Based ABF++ 展开）、纹素密度归一（`average_islands_scale`）、UV 岛排布（`pack_islands`），以及 fail-closed 的 `--audit-only` UV 门禁检查（UV 岛数量、`[0, 1]^2` 越界、零面积退化 UV 面、UV 面积利用率 %）。
    - **可选着装贴合与防穿模工具（[`fit_garment.py`](scripts/local/fit_garment.py)）**：独立 CLI，支持贴合高模表面（`--mode surface`）以及相对素体的外表面防穿模净空贴合（`--mode outside-clearance --offset-m 0.005`，仅把穿入素体的衣片推回外部并保留自然褶皱），支持一键同步素体→服装的 Pure-LBS 蒙皮权重（`--sync-weights`）。
-   - **水密性、流形与关节拓扑门禁（[`audit_topology.py`](scripts/local/audit_topology.py)）**：无外部依赖的 Blender `bmesh` CLI，可检查任意 `.blend` / `.glb`：对闭合素体/武器/焊接模型通过 `--expect-watertight` 检查水密性（Watertight）；对正常开口的服装网格（如上衣、袖套、护腕）可通过 `--max-boundary-loops` 限制边界环数，并校验 `0` 非流形（non-manifold）边/点、孤立顶点、退化面、分离网格块（disconnected islands）与四边面占比；传入 `--landmarks <json>` / `--strict-joints` 后，按 `archetype` 自动分发校验**人形**与**四足**关节拓扑门禁，并支持显式 `--audit-hands` 模式校验**精细 5 指手部与 16 顶点腕口契约**。
+   - **水密性、流形与关节拓扑门禁（[`audit_topology.py`](scripts/local/audit_topology.py)）**：无外部依赖的 Blender `bmesh` CLI，可检查任意 `.blend` / `.glb`：对闭合素体/武器/焊接模型通过 `--expect-watertight` 检查水密性；对正常开口的服装网格（如上衣、袖套、护腕）可通过 `--max-boundary-loops` 限制边界环数，并校验 `0` 非流形边/点、孤立顶点、退化面、分离网格块（islands）与四边面占比；传入 `--landmarks <json>` / `--strict-joints` 后，按 `archetype` 自动分发校验**人形**与**四足**关节拓扑门禁，并支持显式 `--audit-hands` 模式校验**精细 5 指手部与 16 顶点腕口契约**。
    - **独立 PBR ORM 通道打包工具（[`pack_pbr_orm.py`](scripts/local/pack_pbr_orm.py)）**：纯 Python（`Pillow + NumPy`）CLI，将分散的 AO / Roughness / Metallic 贴图合并为标准 `*_orm.png`（适配 glTF 2.0 / Godot 4 / Unity / Unreal，GPU 贴图采样次数降至 1/3）。
    - **可选精细部位拼接工具（[`splice_parts.py`](scripts/local/splice_parts.py)）**：提供两类常用的接缝拼接方式，用于将单独生成的精细头部、手部、爪部或护甲拼合到素体：**策略 A · 自然遮挡接缝**（`tuck_cylindrical_stub` 将腕/踝/颈端收进护腕/衣领内部，`tuck_interior_core` 将素体内核收进精细头颅/护甲腔体，避免出现破洞）；**策略 B · 物理边界焊接**（`weld_boundary_parts` 用于裸露皮肤无缝水密焊接），并配套 **KDTree Pure-LBS 接缝权重同步**（`sync_seam_weights_kdtree`），保证变形时接缝贴合同步。
 5. **Stage 5 — 双层骨架绑定、统一导出契约与双重 Gate-3 门禁（[`scripts/local/rig_contract.py`](scripts/local/rig_contract.py)、[`scripts/local/rig_biped_core.py`](scripts/local/rig_biped_core.py)、[`scripts/local/rig_quadruped_core.py`](scripts/local/rig_quadruped_core.py)、[`scripts/local/verify_glbs.py`](scripts/local/verify_glbs.py)）**：
@@ -101,7 +101,7 @@
 
 ### 4 项 Pure-LBS 防塌陷变形设计
 
-实时游戏引擎（Godot 4 / Unity / Unreal）默认采用**纯线性混合蒙皮（Pure-LBS，Linear Blend Skinning）**（`Preserve Volume = False`、单顶点最多 4 根骨骼权重）。许多在 Blender 里开启双四元数（Dual Quaternion，`Preserve Volume = True`）看似正常的模型，导入引擎后一做 `>90°` 举臂或翻腕就会发生明显体积塌陷与扭转塌陷（candy-wrapper effect，俗称“拧麻花”）。`BYORig` 的人形双层骨架（`scripts/local/rig_biped_core.py`）通过 **4 项纯骨骼机械防塌陷设计**有效解决该问题，且在导出 glTF 2.0 时全部无损烘焙进纯 `DEF-*` 骨树：
+实时游戏引擎（Godot 4 / Unity / Unreal）默认采用**纯线性混合蒙皮（Pure-LBS，`Preserve Volume = False`、单顶点最多 4 根骨骼权重）**。许多在 Blender 里开启双四元数（`Preserve Volume = True`）看似正常的模型，导入引擎后一做 `>90°` 举臂或翻腕就会发生明显体积塌陷与扭转塌陷（俗称“拧麻花”）。`BYORig` 的人形双层骨架（`scripts/local/rig_biped_core.py`）通过 **4 项纯骨骼机械防塌陷设计**有效解决该问题，且在导出 glTF 2.0 时全部无损烘焙进纯 `DEF-*` 骨树：
 
 | # | 防塌陷设计 | 解决的常见变形问题 | `rig_biped_core.py` 中的实现方式 |
 |---|---|---|---|
@@ -161,7 +161,7 @@ uv run --no-sync pytest -v
 
 在进入 3D 重建前，先用生图工具生成规范的 2D 正交设定图（完整中英 Prompt 模板与验收清单见 [`docs/IMAGEGEN_GUIDE.md`](docs/IMAGEGEN_GUIDE.md)）：
 
-- **去光照（de-lit）/ 无阴影平坦漫反射（必须）**：显式要求 *“无投影、无强高光、无轮廓逆光、均匀平坦棚拍漫反射光、纯中性灰背景”*，防止暗部阴影永久烘焙进 PBR Albedo。
+- **去光照 / 无阴影平坦漫反射（必须）**：显式要求 *“无投影、无强高光、无轮廓逆光、均匀平坦棚拍漫反射光、纯中性灰背景”*，防止暗部阴影永久烘焙进 PBR Albedo。
 - **人形角色（四视图转面图）**：左右对称、跨视角头顶与脚底水平对齐（目标误差 `< 1%`）；采用 **35°–45° 自然 A-Pose** 并确保腋下有清晰背景留白（避免 3D 生成时手臂与躯干粘连）；手肘向后微屈 `5°–10°`、前臂中立大拇指朝前、手指自然分开；**紧身素体与宽松服装（上衣/腰带/护甲/护腕）分图生成**。
 - **四足猛兽与非人形生物（四视图转面图）**：自然四足站姿，确保四肢间有明显空隙不互相遮挡；**尾巴水平向后伸直**（切勿贴紧后腿或蜷曲在身侧导致网格粘连）；若需张嘴/咬合动画，可额外生成一张头部/下颌特写参考图。
 - **武器、服装与道具（正交拆解图）**：沿主轴笔直摆放、**无手部握持**、标注文字切勿压在轮廓上；双手长柄武器预留标准化圆柱握持区（如 `Ø 3.8 cm`），以便对齐下游 `BYOMocap` 握持手势库。
