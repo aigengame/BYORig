@@ -5,13 +5,15 @@ Reusable Blender 5.2 LTS+ library & CLI (zero external dependencies) auditing `.
   - Universal integrity: watertightness (`boundary_edges == 0`, `non_manifold_edges == 0`,
     `non_manifold_verts == 0`, `loose_verts == 0`, `degenerate_faces == 0`), exact open boundary loop count
     (`--max-boundary-loops` for open garments), disconnected islands, and quad ratio %.
-  - Optional `--landmarks <json>` biped joint deformation readiness audit (aligned with
-    `docs/TOPOLOGY_CONTRACT.md` & `rig_biped_core.py`): axial ring coverage & circumferential spread on
-    `upper_arm/forearm/shin` (L/R), joint-core spherical vertex density (`shoulder/elbow/wrist/hip/knee/ankle`
-    L/R + `neck`), and cross-joint spanning-edge checks (including edges straddling the joint zone boundary).
+  - Optional `--landmarks <json>` joint deformation readiness audit (aligned with
+    `docs/TOPOLOGY_CONTRACT.md`, `rig_biped_core.py`, and `rig_quadruped_core.py`): auto-dispatches
+    between **biped** and **quadruped** (`archetype == "quadruped"`) landmark specs, auditing axial
+    ring coverage & circumferential spread on limbs/spine/tail, joint-core spherical vertex density,
+    and cross-joint spanning-edge checks (including edges straddling the joint zone boundary).
     Pass `--strict-joints` to promote joint diagnostics into a fail-closed CLI gate (`exit 1`).
 
-Pure-Python helpers (`load_biped_landmarks`, `audit_biped_joint_topology`) run without `bpy`.
+Pure-Python helpers (`load_biped_landmarks`, `load_quadruped_spec`, `audit_biped_joint_topology`,
+`audit_quadruped_joint_topology`) run without `bpy`.
 """
 from __future__ import annotations
 
@@ -34,6 +36,31 @@ AUDIT_REQUIRED_LANDMARKS = (
     "ankle_l",
     "neck",
     "head_base",
+)
+
+QUADRUPED_VALID_STANCES = ("digitigrade", "plantigrade")
+
+QUADRUPED_REQUIRED_LANDMARKS = (
+    "hips",
+    "spine_001",
+    "spine_002",
+    "spine_003",
+    "chest_front",
+    "neck_001",
+    "neck_002",
+    "head_base",
+    "head_tip",
+    "scapula_l",
+    "shoulder_l",
+    "elbow_l",
+    "wrist_l",
+    "fore_paw_l",
+    "fore_toe_l",
+    "hip_l",
+    "stifle_l",
+    "hock_l",
+    "hind_paw_l",
+    "hind_toe_l",
 )
 
 
@@ -145,19 +172,121 @@ def load_biped_landmarks(
     return out
 
 
-def audit_biped_joint_topology(
+def load_quadruped_spec(path: str | Path) -> dict:
+    """Single-Source-of-Truth loader & geometric validator for `quadruped_*.json` (pure Python)."""
+    raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError("Quadruped landmarks JSON must be a JSON object.")
+    archetype = str(raw.get("archetype", "quadruped"))
+    if archetype != "quadruped":
+        raise ValueError(f"Expected archetype='quadruped', got {archetype!r}")
+    lm_raw = raw.get("landmarks")
+    if not isinstance(lm_raw, dict):
+        raise ValueError("Quadruped landmarks JSON must contain a 'landmarks' dict.")
+    missing = [k for k in QUADRUPED_REQUIRED_LANDMARKS if k not in lm_raw]
+    if missing:
+        raise ValueError(f"Missing required quadruped landmarks: {missing}")
+
+    stance = str(raw.get("stance", "digitigrade"))
+    if stance not in QUADRUPED_VALID_STANCES:
+        raise ValueError(f"Unsupported quadruped stance {stance!r}; expected one of {QUADRUPED_VALID_STANCES}")
+
+    tail_segments = raw.get("tail_segments", 6)
+    if isinstance(tail_segments, bool) or not isinstance(tail_segments, int) or not (
+        tail_segments == 0 or 2 <= tail_segments <= 10
+    ):
+        raise ValueError(f"tail_segments must be 0 or an integer in [2, 10], got {tail_segments!r}")
+
+    lm: dict[str, Vec3] = {}
+    for k, val in lm_raw.items():
+        if not isinstance(val, (list, tuple)) or len(val) != 3:
+            raise ValueError(f"Landmark {k!r} must be [x, y, z], got {val!r}")
+        if any(isinstance(c, bool) or not isinstance(c, (int, float)) for c in val):
+            raise ValueError(f"Landmark {k!r} must contain numeric coordinates, got {val!r}")
+        coords = (float(val[0]), float(val[1]), float(val[2]))
+        if not all(math.isfinite(c) for c in coords):
+            raise ValueError(f"Landmark {k!r} contains non-finite coordinates: {coords}")
+        lm[k] = coords
+
+    # Coordinate frame invariants: +X = Left, -Y = Front (decreasing Y from hips to head_tip), +Z = Up
+    for left_key in (
+        "scapula_l", "shoulder_l", "elbow_l", "wrist_l", "fore_paw_l", "fore_toe_l",
+        "hip_l", "stifle_l", "hock_l", "hind_paw_l", "hind_toe_l",
+    ):
+        if lm[left_key][0] <= 0.0:
+            raise ValueError(f"Left-side landmark {left_key!r} must have positive X (+X = Left), got {lm[left_key]}")
+
+    spine_chain = ("hips", "spine_001", "spine_002", "spine_003", "chest_front", "neck_001", "neck_002", "head_base", "head_tip")
+    for prev_k, next_k in itertools.pairwise(spine_chain):
+        if lm[next_k][1] >= lm[prev_k][1]:
+            raise ValueError(
+                f"Quadruped spine/head must progress forward along -Y: expected {next_k}.y ({lm[next_k][1]}) < {prev_k}.y ({lm[prev_k][1]})"
+            )
+
+    for a_k, b_k in (
+        ("scapula_l", "shoulder_l"),
+        ("shoulder_l", "elbow_l"),
+        ("elbow_l", "wrist_l"),
+        ("wrist_l", "fore_paw_l"),
+        ("fore_paw_l", "fore_toe_l"),
+        ("hip_l", "stifle_l"),
+        ("stifle_l", "hock_l"),
+        ("hock_l", "hind_paw_l"),
+        ("hind_paw_l", "hind_toe_l"),
+    ):
+        if _vlen(_vsub(lm[b_k], lm[a_k])) < 1e-3:
+            raise ValueError(f"Degenerate zero-length quadruped limb segment between {a_k!r} and {b_k!r}")
+
+    # Optional jaw / ear pair consistency
+    if ("jaw_base" in lm) != ("jaw_tip" in lm):
+        raise ValueError("Provide both 'jaw_base' and 'jaw_tip' (or omit both).")
+    if "jaw_base" in lm and _vlen(_vsub(lm["jaw_tip"], lm["jaw_base"])) < 1e-3:
+        raise ValueError("Degenerate zero-length jaw segment.")
+    if ("ear_l_base" in lm) != ("ear_l_tip" in lm):
+        raise ValueError("Provide both 'ear_l_base' and 'ear_l_tip' (or omit both).")
+    if "ear_l_base" in lm:
+        if lm["ear_l_base"][0] <= 0.0:
+            raise ValueError("ear_l_base must have positive X (+X = Left).")
+        if _vlen(_vsub(lm["ear_l_tip"], lm["ear_l_base"])) < 1e-3:
+            raise ValueError("Degenerate zero-length ear segment.")
+
+    tail_points: list[Vec3] = []
+    if tail_segments > 0:
+        tp_raw = raw.get("tail_points")
+        if not isinstance(tp_raw, list) or len(tp_raw) < 2:
+            raise ValueError("tail_points must be a list of >= 2 [x, y, z] points when tail_segments > 0.")
+        for idx, pt in enumerate(tp_raw):
+            if not isinstance(pt, (list, tuple)) or len(pt) != 3:
+                raise ValueError(f"tail_points[{idx}] must be [x, y, z], got {pt!r}")
+            if any(isinstance(c, bool) or not isinstance(c, (int, float)) for c in pt):
+                raise ValueError(f"tail_points[{idx}] must contain numeric coordinates, got {pt!r}")
+            c3 = (float(pt[0]), float(pt[1]), float(pt[2]))
+            if not all(math.isfinite(c) for c in c3):
+                raise ValueError(f"tail_points[{idx}] has non-finite coordinates: {c3}")
+            tail_points.append(c3)
+        arc = sum(_vlen(_vsub(b, a)) for a, b in itertools.pairwise(tail_points))
+        if arc < 1e-2:
+            raise ValueError(f"tail_points total arc length too short ({arc:.4f}m).")
+
+    return {
+        "archetype": "quadruped",
+        "stance": stance,
+        "armature_name": str(raw.get("armature_name", "Quadruped_Rig")),
+        "armature_data_name": str(raw.get("armature_data_name", "Quadruped_Armature")),
+        "character_mesh_prefix": str(raw.get("character_mesh_prefix", "Quadruped_")),
+        "tail_segments": tail_segments,
+        "landmarks": lm,
+        "tail_points": tail_points,
+    }
+
+
+def _audit_segments_and_joints(
     verts: list[Vec3],
     edges: list[tuple[int, int]],
-    landmarks: dict[str, Vec3],
+    segment_specs: list[tuple[str, Vec3, Vec3, float, int, int, float]],
+    joint_specs: list[tuple[str, Vec3, float, int]],
 ) -> dict:
-    """Pure-Python landmark-aware biped joint deformation readiness audit (zero `bpy`).
-
-    Evaluates physical deformation-readiness metrics across Stage 5 biped limbs & joints:
-      1. Axial ring coverage, circumferential quadrant spread & spanning-edge limits on
-         `upper_arm.L/R`, `forearm.L/R`, and `shin.L/R`.
-      2. Joint-core spherical vertex density & cross-joint spanning-edge limits (including edges
-         touching or straddling the sphere boundary) on `shoulder/elbow/wrist/hip/knee/ankle.L/R` and `neck`.
-    """
+    """Shared pure-Python segment axial-bin + joint-sphere readiness auditor."""
     failures: list[str] = []
     if not verts or not edges:
         return {
@@ -166,7 +295,6 @@ def audit_biped_joint_topology(
             "failures": ["mesh has no vertices or edges for joint audit"],
             "status": "FAIL",
         }
-
     non_finite_count = sum(1 for pt in verts if not (math.isfinite(pt[0]) and math.isfinite(pt[1]) and math.isfinite(pt[2])))
     if non_finite_count > 0:
         return {
@@ -176,118 +304,73 @@ def audit_biped_joint_topology(
             "status": "FAIL",
         }
 
-    sh_l = landmarks["shoulder_l"]
-    el_l = landmarks["elbow_l"]
-    wr_l = landmarks["wrist_l"]
-    hip_l = landmarks["hip_l"]
-    kn_l = landmarks["knee_l"]
-    an_l = landmarks["ankle_l"]
-    neck = landmarks["neck"]
-    head_base = landmarks["head_base"]
-
-    arm_seg_len = max(0.05, _vlen(_vsub(el_l, sh_l)))
-    forearm_len = max(0.05, _vlen(_vsub(wr_l, el_l)))
-    thigh_len = max(0.05, _vlen(_vsub(kn_l, hip_l)))
-    shin_len = max(0.05, _vlen(_vsub(an_l, kn_l)))
-    neck_len = max(0.03, _vlen(_vsub(head_base, neck)))
-
-    # 1. Axial limb-segment ring coverage, circumferential spread & spanning-edge check
-    segment_specs = [
-        # (name, p0_l, p1_l, radius_ratio, n_bins, min_bins, max_t_span)
-        ("upper_arm", sh_l, el_l, 0.42, 4, 3, 0.50),
-        ("forearm", el_l, wr_l, 0.40, 5, 4, 0.45),
-        ("shin", kn_l, an_l, 0.36, 4, 3, 0.50),
-    ]
     seg_reports: dict[str, dict] = {}
-    for base_name, p0_l, p1_l, rad_ratio, n_bins, min_bins, max_t_span in segment_specs:
-        for side, sgn in (("L", +1.0), ("R", -1.0)):
-            p0 = _mirror_x(p0_l, sgn)
-            p1 = _mirror_x(p1_l, sgn)
-            axis = _vsub(p1, p0)
-            seg_len = _vlen(axis)
-            if seg_len < 1e-4:
-                failures.append(f"{base_name}.{side}: degenerate bone segment length {seg_len:.4f}m")
+    for key, p0, p1, rad_ratio, n_bins, min_bins, max_t_span in segment_specs:
+        axis = _vsub(p1, p0)
+        seg_len = _vlen(axis)
+        if seg_len < 1e-4:
+            failures.append(f"{key}: degenerate bone segment length {seg_len:.4f}m")
+            continue
+        inv_len = 1.0 / seg_len
+        ax_u = (axis[0] * inv_len, axis[1] * inv_len, axis[2] * inv_len)
+        ref = (0.0, 1.0, 0.0) if abs(ax_u[1]) < 0.9 else (0.0, 0.0, 1.0)
+        r_u = _vnorm(_vcross(ax_u, ref))
+        r_v = _vnorm(_vcross(ax_u, r_u))
+        cyl_r = seg_len * rad_ratio
+        cyl_r2 = cyl_r * cyl_r
+
+        in_cyl_t: dict[int, float] = {}
+        bins = [0] * n_bins
+        quadrants_hit: set[int] = set()
+        for vi, pt in enumerate(verts):
+            rel = _vsub(pt, p0)
+            t = _vdot(rel, ax_u) * inv_len
+            if 0.10 <= t <= 0.90:
+                proj = (ax_u[0] * (t * seg_len), ax_u[1] * (t * seg_len), ax_u[2] * (t * seg_len))
+                perp = _vsub(rel, proj)
+                if _vdot(perp, perp) <= cyl_r2:
+                    in_cyl_t[vi] = t
+                    b_idx = min(n_bins - 1, int(((t - 0.10) / 0.80) * n_bins))
+                    bins[b_idx] += 1
+                    pu = _vdot(perp, r_u)
+                    pv = _vdot(perp, r_v)
+                    quadrants_hit.add((1 if pu >= 0.0 else 0) + (2 if pv >= 0.0 else 0))
+
+        populated = sum(1 for c in bins if c >= 4)
+        seg_mid = (0.5 * (p0[0] + p1[0]), 0.5 * (p0[1] + p1[1]), 0.5 * (p0[2] + p1[2]))
+        max_span = 0.0
+        for u, v in edges:
+            in_u = u in in_cyl_t
+            in_v = v in in_cyl_t
+            if not (in_u or in_v) and _point_to_segment_dist2(seg_mid, verts[u], verts[v]) > cyl_r2:
                 continue
-            inv_len = 1.0 / seg_len
-            ax_u = (axis[0] * inv_len, axis[1] * inv_len, axis[2] * inv_len)
-            # Orthonormal cross-section basis for circumferential quadrant spread check
-            ref = (0.0, 1.0, 0.0) if abs(ax_u[1]) < 0.9 else (0.0, 0.0, 1.0)
-            r_u = _vnorm(_vcross(ax_u, ref))
-            r_v = _vnorm(_vcross(ax_u, r_u))
-            cyl_r = seg_len * rad_ratio
-            cyl_r2 = cyl_r * cyl_r
+            tu = in_cyl_t[u] if in_u else _vdot(_vsub(verts[u], p0), ax_u) * inv_len
+            tv = in_cyl_t[v] if in_v else _vdot(_vsub(verts[v], p0), ax_u) * inv_len
+            span = abs(tu - tv)
+            if span > max_span:
+                max_span = span
 
-            in_cyl_t: dict[int, float] = {}
-            bins = [0] * n_bins
-            quadrants_hit: set[int] = set()
-            for vi, pt in enumerate(verts):
-                rel = _vsub(pt, p0)
-                t = _vdot(rel, ax_u) * inv_len
-                if 0.10 <= t <= 0.90:
-                    proj = (ax_u[0] * (t * seg_len), ax_u[1] * (t * seg_len), ax_u[2] * (t * seg_len))
-                    perp = _vsub(rel, proj)
-                    if _vdot(perp, perp) <= cyl_r2:
-                        in_cyl_t[vi] = t
-                        b_idx = min(n_bins - 1, int(((t - 0.10) / 0.80) * n_bins))
-                        bins[b_idx] += 1
-                        pu = _vdot(perp, r_u)
-                        pv = _vdot(perp, r_v)
-                        quadrants_hit.add((1 if pu >= 0.0 else 0) + (2 if pv >= 0.0 else 0))
-
-            populated = sum(1 for c in bins if c >= 4)
-            # Check edges touching the cylinder (either endpoint inside) or straddling the midline
-            seg_mid = (0.5 * (p0[0] + p1[0]), 0.5 * (p0[1] + p1[1]), 0.5 * (p0[2] + p1[2]))
-            max_span = 0.0
-            for u, v in edges:
-                in_u = u in in_cyl_t
-                in_v = v in in_cyl_t
-                if not (in_u or in_v) and _point_to_segment_dist2(seg_mid, verts[u], verts[v]) > cyl_r2:
-                    continue
-                tu = in_cyl_t[u] if in_u else _vdot(_vsub(verts[u], p0), ax_u) * inv_len
-                tv = in_cyl_t[v] if in_v else _vdot(_vsub(verts[v], p0), ax_u) * inv_len
-                span = abs(tu - tv)
-                if span > max_span:
-                    max_span = span
-
-            key = f"{base_name}.{side}"
-            spread_ok = len(quadrants_hit) >= 3
-            seg_ok = populated >= min_bins and max_span <= max_t_span and spread_ok
-            seg_reports[key] = {
-                "axial_bins": bins,
-                "populated_bins": populated,
-                "min_bins": min_bins,
-                "circumferential_quadrants": len(quadrants_hit),
-                "max_axial_edge_span": round(max_span, 3),
-                "max_allowed_span": max_t_span,
-                "pass": seg_ok,
-            }
-            if populated < min_bins:
-                failures.append(
-                    f"{key}: populated axial bins={populated}/{n_bins} < min {min_bins} (bins={bins})"
-                )
-            if not spread_ok:
-                failures.append(
-                    f"{key}: circumferential quadrants covered={len(quadrants_hit)}/4 < min 3 (one-sided vertex cluster)"
-                )
-            if max_span > max_t_span:
-                failures.append(
-                    f"{key}: max axial edge span={max_span:.3f} > {max_t_span:.2f} (segment too coarse for axial deformation)"
-                )
-
-    # 2. Joint-core spherical vertex density & cross-joint spanning edge check
-    joint_specs: list[tuple[str, Vec3, float, int]] = []
-    for side, sgn in (("L", +1.0), ("R", -1.0)):
-        joint_specs.extend(
-            [
-                (f"shoulder.{side}", _mirror_x(sh_l, sgn), arm_seg_len * 0.42, 16),
-                (f"elbow.{side}", _mirror_x(el_l, sgn), forearm_len * 0.32, 16),
-                (f"wrist.{side}", _mirror_x(wr_l, sgn), forearm_len * 0.24, 12),
-                (f"hip.{side}", _mirror_x(hip_l, sgn), thigh_len * 0.34, 16),
-                (f"knee.{side}", _mirror_x(kn_l, sgn), shin_len * 0.28, 16),
-                (f"ankle.{side}", _mirror_x(an_l, sgn), shin_len * 0.24, 12),
-            ]
-        )
-    joint_specs.append(("neck", (neck[0], neck[1], 0.5 * (neck[2] + head_base[2])), max(0.08, neck_len * 1.10), 12))
+        spread_ok = len(quadrants_hit) >= 3
+        seg_ok = populated >= min_bins and max_span <= max_t_span and spread_ok
+        seg_reports[key] = {
+            "axial_bins": bins,
+            "populated_bins": populated,
+            "min_bins": min_bins,
+            "circumferential_quadrants": len(quadrants_hit),
+            "max_axial_edge_span": round(max_span, 3),
+            "max_allowed_span": max_t_span,
+            "pass": seg_ok,
+        }
+        if populated < min_bins:
+            failures.append(f"{key}: populated axial bins={populated}/{n_bins} < min {min_bins} (bins={bins})")
+        if not spread_ok:
+            failures.append(
+                f"{key}: circumferential quadrants covered={len(quadrants_hit)}/4 < min 3 (one-sided vertex cluster)"
+            )
+        if max_span > max_t_span:
+            failures.append(
+                f"{key}: max axial edge span={max_span:.3f} > {max_t_span:.2f} (segment too coarse for axial deformation)"
+            )
 
     joint_reports: dict[str, dict] = {}
     for jname, center, radius, min_verts in joint_specs:
@@ -300,7 +383,6 @@ def audit_biped_joint_topology(
             if dx * dx + dy * dy + dz * dz <= r2:
                 in_sphere.add(vi)
 
-        # Inspect every edge touching OR straddling through the joint sphere
         max_edge_len = 0.0
         for u, v in edges:
             if u in in_sphere or v in in_sphere or _point_to_segment_dist2(center, verts[u], verts[v]) <= r2:
@@ -331,6 +413,226 @@ def audit_biped_joint_topology(
         "failures": failures,
         "status": "PASS" if not failures else "FAIL",
     }
+
+
+def _audit_polyline_segment(
+    verts: list[Vec3],
+    edges: list[tuple[int, int]],
+    name: str,
+    points: list[Vec3],
+    cyl_radius: float,
+    n_bins: int,
+    min_bins: int,
+    max_t_span: float,
+) -> tuple[dict, list[str]]:
+    """Audit axial bin coverage, circumferential spread, and edge span along a 3D polyline (e.g. curved tail)."""
+    failures: list[str] = []
+    segs: list[tuple[Vec3, Vec3, Vec3, float, float]] = []
+    cum = 0.0
+    for a, b in itertools.pairwise(points):
+        ab = _vsub(b, a)
+        slen = _vlen(ab)
+        if slen < 1e-6:
+            continue
+        segs.append((a, b, (ab[0] / slen, ab[1] / slen, ab[2] / slen), slen, cum))
+        cum += slen
+    if cum < 1e-4 or not segs:
+        return (
+            {
+                "axial_bins": [0] * n_bins,
+                "populated_bins": 0,
+                "min_bins": min_bins,
+                "circumferential_quadrants": 0,
+                "max_axial_edge_span": 0.0,
+                "max_allowed_span": max_t_span,
+                "pass": False,
+            },
+            [f"{name}: degenerate polyline arc length {cum:.4f}m"],
+        )
+
+    cyl_r2 = cyl_radius * cyl_radius
+    # Precompute orthonormal cross-section frame per polyline sub-segment
+    seg_frames: list[tuple[Vec3, Vec3]] = []
+    for _, _, ax_u, _, _ in segs:
+        ref = (0.0, 1.0, 0.0) if abs(ax_u[1]) < 0.9 else (0.0, 0.0, 1.0)
+        r_u = _vnorm(_vcross(ax_u, ref))
+        r_v = _vnorm(_vcross(ax_u, r_u))
+        seg_frames.append((r_u, r_v))
+
+    in_poly_s: dict[int, float] = {}
+    bins = [0] * n_bins
+    quadrants_hit: set[int] = set()
+    for vi, pt in enumerate(verts):
+        best_d2 = cyl_r2 + 1.0
+        best_s = -1.0
+        best_perp: Vec3 = (0.0, 0.0, 0.0)
+        best_idx = 0
+        for idx, (a, _, ax_u, slen, s0) in enumerate(segs):
+            rel = _vsub(pt, a)
+            proj_l = max(0.0, min(slen, _vdot(rel, ax_u)))
+            closest = (a[0] + ax_u[0] * proj_l, a[1] + ax_u[1] * proj_l, a[2] + ax_u[2] * proj_l)
+            perp = _vsub(pt, closest)
+            d2 = _vdot(perp, perp)
+            if d2 < best_d2:
+                best_d2 = d2
+                best_s = (s0 + proj_l) / cum
+                best_perp = perp
+                best_idx = idx
+        if best_d2 <= cyl_r2 and 0.08 <= best_s <= 0.92:
+            in_poly_s[vi] = best_s
+            b_idx = min(n_bins - 1, int(((best_s - 0.08) / 0.84) * n_bins))
+            bins[b_idx] += 1
+            r_u, r_v = seg_frames[best_idx]
+            pu = _vdot(best_perp, r_u)
+            pv = _vdot(best_perp, r_v)
+            quadrants_hit.add((1 if pu >= 0.0 else 0) + (2 if pv >= 0.0 else 0))
+
+    populated = sum(1 for c in bins if c >= 4)
+    max_span = 0.0
+    for u, v in edges:
+        if u in in_poly_s and v in in_poly_s:
+            span = abs(in_poly_s[u] - in_poly_s[v])
+            if span > max_span:
+                max_span = span
+
+    spread_ok = len(quadrants_hit) >= 3
+    seg_ok = populated >= min_bins and max_span <= max_t_span and spread_ok
+    if populated < min_bins:
+        failures.append(f"{name}: populated axial bins={populated}/{n_bins} < min {min_bins} (bins={bins})")
+    if not spread_ok:
+        failures.append(f"{name}: circumferential quadrants covered={len(quadrants_hit)}/4 < min 3 (one-sided vertex cluster)")
+    if max_span > max_t_span:
+        failures.append(f"{name}: max axial edge span={max_span:.3f} > {max_t_span:.2f} (segment too coarse for axial deformation)")
+    return (
+        {
+            "axial_bins": bins,
+            "populated_bins": populated,
+            "min_bins": min_bins,
+            "circumferential_quadrants": len(quadrants_hit),
+            "max_axial_edge_span": round(max_span, 3),
+            "max_allowed_span": max_t_span,
+            "pass": seg_ok,
+        },
+        failures,
+    )
+
+
+def audit_quadruped_joint_topology(
+    verts: list[Vec3],
+    edges: list[tuple[int, int]],
+    spec: dict,
+) -> dict:
+    """Pure-Python landmark-aware quadruped joint deformation readiness audit (zero `bpy`)."""
+    lm = spec["landmarks"]
+    stance = spec.get("stance", "digitigrade")
+    hips, chest = lm["hips"], lm["chest_front"]
+    sh_l, el_l, wr_l = lm["shoulder_l"], lm["elbow_l"], lm["wrist_l"]
+    hip_l, st_l, hk_l, hp_l = lm["hip_l"], lm["stifle_l"], lm["hock_l"], lm["hind_paw_l"]
+    nk1, hb = lm["neck_001"], lm["head_base"]
+
+    torso_len = max(0.05, _vlen(_vsub(chest, hips)))
+    fa_len = max(0.05, _vlen(_vsub(wr_l, el_l)))
+    ua_len = max(0.05, _vlen(_vsub(el_l, sh_l)))
+    th_len = max(0.05, _vlen(_vsub(st_l, hip_l)))
+    shn_len = max(0.05, _vlen(_vsub(hk_l, st_l)))
+    meta_len = max(0.04, _vlen(_vsub(hp_l, hk_l)))
+    nk_len = max(0.05, _vlen(_vsub(hb, nk1)))
+
+    # Spine/barrel segment + all 4 limb upper/lower segments (+ digitigrade metatarsal)
+    seg_specs: list[tuple[str, Vec3, Vec3, float, int, int, float]] = [
+        ("spine", hips, chest, 0.36, 4, 3, 0.45),
+    ]
+    joint_specs: list[tuple[str, Vec3, float, int]] = []
+    for side, sgn in (("L", +1.0), ("R", -1.0)):
+        seg_specs.extend(
+            [
+                (f"upper_arm.{side}", _mirror_x(sh_l, sgn), _mirror_x(el_l, sgn), 0.48, 4, 3, 0.55),
+                (f"forearm.{side}", _mirror_x(el_l, sgn), _mirror_x(wr_l, sgn), 0.45, 4, 3, 0.50),
+                (f"thigh.{side}", _mirror_x(hip_l, sgn), _mirror_x(st_l, sgn), 0.48, 4, 3, 0.55),
+                (f"shin.{side}", _mirror_x(st_l, sgn), _mirror_x(hk_l, sgn), 0.45, 4, 3, 0.50),
+            ]
+        )
+        if stance == "digitigrade":
+            seg_specs.append((f"metatarsal.{side}", _mirror_x(hk_l, sgn), _mirror_x(hp_l, sgn), 0.45, 3, 2, 0.55))
+        joint_specs.extend(
+            [
+                (f"shoulder.{side}", _mirror_x(sh_l, sgn), ua_len * 0.46, 16),
+                (f"elbow.{side}", _mirror_x(el_l, sgn), fa_len * 0.36, 16),
+                (f"wrist.{side}", _mirror_x(wr_l, sgn), fa_len * 0.30, 12),
+                (f"hip.{side}", _mirror_x(hip_l, sgn), th_len * 0.46, 16),
+                (f"stifle.{side}", _mirror_x(st_l, sgn), shn_len * 0.36, 16),
+                (f"hock.{side}", _mirror_x(hk_l, sgn), max(shn_len * 0.32, meta_len * 0.34), 12),
+            ]
+        )
+    joint_specs.append(("neck", (nk1[0], 0.5 * (nk1[1] + hb[1]), 0.5 * (nk1[2] + hb[2])), nk_len * 0.65, 16))
+
+    rep = _audit_segments_and_joints(verts, edges, seg_specs, joint_specs)
+    # Audit multi-segment tail along the exact tail_points polyline (supports straight, curved, and short 2-seg tails)
+    tail_segs = int(spec.get("tail_segments", 0))
+    if tail_segs > 0 and len(spec.get("tail_points", [])) >= 2 and rep["segments"]:
+        tp = spec["tail_points"]
+        tail_r = max(torso_len * 0.08, _vlen(_vsub(hip_l, (0.0, hip_l[1], hip_l[2]))) * 0.65)
+        n_bins = min(6, tail_segs)
+        min_bins = max(2, min(4, tail_segs - 1)) if tail_segs >= 3 else 2
+        max_span = min(0.65, max(0.45, 1.35 / max(1, tail_segs)))
+        t_rep, t_fail = _audit_polyline_segment(verts, edges, "tail", tp, tail_r, n_bins, min_bins, max_span)
+        rep["segments"]["tail"] = t_rep
+        if t_fail:
+            rep["failures"].extend(t_fail)
+            rep["status"] = "FAIL"
+    return rep
+
+
+def audit_biped_joint_topology(
+    verts: list[Vec3],
+    edges: list[tuple[int, int]],
+    landmarks: dict[str, Vec3],
+) -> dict:
+    """Pure-Python landmark-aware biped joint deformation readiness audit (zero `bpy`).
+
+    Evaluates physical deformation-readiness metrics across Stage 5 biped limbs & joints:
+      1. Axial ring coverage, circumferential quadrant spread & spanning-edge limits on
+         `upper_arm.L/R`, `forearm.L/R`, and `shin.L/R`.
+      2. Joint-core spherical vertex density & cross-joint spanning-edge limits (including edges
+         touching or straddling the sphere boundary) on `shoulder/elbow/wrist/hip/knee/ankle.L/R` and `neck`.
+    """
+    sh_l = landmarks["shoulder_l"]
+    el_l = landmarks["elbow_l"]
+    wr_l = landmarks["wrist_l"]
+    hip_l = landmarks["hip_l"]
+    kn_l = landmarks["knee_l"]
+    an_l = landmarks["ankle_l"]
+    neck = landmarks["neck"]
+    head_base = landmarks["head_base"]
+
+    arm_seg_len = max(0.05, _vlen(_vsub(el_l, sh_l)))
+    forearm_len = max(0.05, _vlen(_vsub(wr_l, el_l)))
+    thigh_len = max(0.05, _vlen(_vsub(kn_l, hip_l)))
+    shin_len = max(0.05, _vlen(_vsub(an_l, kn_l)))
+    neck_len = max(0.03, _vlen(_vsub(head_base, neck)))
+
+    seg_specs: list[tuple[str, Vec3, Vec3, float, int, int, float]] = []
+    joint_specs: list[tuple[str, Vec3, float, int]] = []
+    for side, sgn in (("L", +1.0), ("R", -1.0)):
+        seg_specs.extend(
+            [
+                (f"upper_arm.{side}", _mirror_x(sh_l, sgn), _mirror_x(el_l, sgn), 0.42, 4, 3, 0.50),
+                (f"forearm.{side}", _mirror_x(el_l, sgn), _mirror_x(wr_l, sgn), 0.40, 5, 4, 0.45),
+                (f"shin.{side}", _mirror_x(kn_l, sgn), _mirror_x(an_l, sgn), 0.36, 4, 3, 0.50),
+            ]
+        )
+        joint_specs.extend(
+            [
+                (f"shoulder.{side}", _mirror_x(sh_l, sgn), arm_seg_len * 0.42, 16),
+                (f"elbow.{side}", _mirror_x(el_l, sgn), forearm_len * 0.32, 16),
+                (f"wrist.{side}", _mirror_x(wr_l, sgn), forearm_len * 0.24, 12),
+                (f"hip.{side}", _mirror_x(hip_l, sgn), thigh_len * 0.34, 16),
+                (f"knee.{side}", _mirror_x(kn_l, sgn), shin_len * 0.28, 16),
+                (f"ankle.{side}", _mirror_x(an_l, sgn), shin_len * 0.24, 12),
+            ]
+        )
+    joint_specs.append(("neck", (neck[0], neck[1], 0.5 * (neck[2] + head_base[2])), max(0.08, neck_len * 1.10), 12))
+    return _audit_segments_and_joints(verts, edges, seg_specs, joint_specs)
 
 
 def _count_boundary_loops(bm) -> int:
@@ -438,7 +740,7 @@ def main() -> None:
     ap.add_argument(
         "--landmarks",
         default="",
-        help="Optional biped landmarks JSON to run local joint deformation-readiness diagnostics",
+        help="Optional biped or quadruped landmarks JSON (auto-dispatches on archetype) for joint deformation-readiness diagnostics",
     )
     ap.add_argument(
         "--strict-joints",
@@ -451,7 +753,15 @@ def main() -> None:
     if args.strict_joints and not args.landmarks:
         ap.error("--strict-joints requires --landmarks <json>")
 
-    landmarks = load_biped_landmarks(args.landmarks) if args.landmarks else None
+    landmarks_data = None
+    landmarks_archetype = "biped"
+    if args.landmarks:
+        raw_lm = json.loads(Path(args.landmarks).read_text(encoding="utf-8"))
+        if isinstance(raw_lm, dict) and raw_lm.get("archetype") == "quadruped":
+            landmarks_archetype = "quadruped"
+            landmarks_data = load_quadruped_spec(args.landmarks)
+        else:
+            landmarks_data = load_biped_landmarks(args.landmarks)
 
     in_p = Path(args.in_path)
     if in_p.suffix.lower() == ".blend":
@@ -485,10 +795,13 @@ def main() -> None:
     for obj in targets:
         rep = audit_mesh_topology(obj)
         joint_tag = ""
-        if landmarks is not None:
+        if landmarks_data is not None:
             verts_world = [tuple(obj.matrix_world @ v.co) for v in obj.data.vertices]
             edges_idx = [(e.vertices[0], e.vertices[1]) for e in obj.data.edges]
-            jrep = audit_biped_joint_topology(verts_world, edges_idx, landmarks)
+            if landmarks_archetype == "quadruped":
+                jrep = audit_quadruped_joint_topology(verts_world, edges_idx, landmarks_data)
+            else:
+                jrep = audit_biped_joint_topology(verts_world, edges_idx, landmarks_data)
             rep["joint_audit"] = jrep
             joint_tag = f" | joints={jrep['status']}({len(jrep['failures'])} warn)"
             if args.strict_joints and jrep["failures"]:

@@ -57,6 +57,36 @@ DEFAULT_BIPED_DEF_BONES = {
     "foot.R": "DEF-foot.R",
 }
 
+DEFAULT_QUADRUPED_DEF_BONES = {
+    "root": "DEF-root",
+    "hips": "DEF-spine",
+    "spine.001": "DEF-spine.001",
+    "spine.002": "DEF-spine.002",
+    "chest": "DEF-spine.003",
+    "neck": "DEF-spine.004",
+    "head": "DEF-spine.007",
+    "shoulder.L": "DEF-shoulder.L",
+    "upper_arm.L": "DEF-upper_arm.L",
+    "forearm.L": "DEF-forearm.L",
+    "hand.L": "DEF-hand.L",
+    "f_toe.L": "DEF-f_toe.L",
+    "shoulder.R": "DEF-shoulder.R",
+    "upper_arm.R": "DEF-upper_arm.R",
+    "forearm.R": "DEF-forearm.R",
+    "hand.R": "DEF-hand.R",
+    "f_toe.R": "DEF-f_toe.R",
+    "pelvis.L": "DEF-pelvis.L",
+    "thigh.L": "DEF-thigh.L",
+    "shin.L": "DEF-shin.L",
+    "foot.L": "DEF-foot.L",
+    "r_toe.L": "DEF-r_toe.L",
+    "pelvis.R": "DEF-pelvis.R",
+    "thigh.R": "DEF-thigh.R",
+    "shin.R": "DEF-shin.R",
+    "foot.R": "DEF-foot.R",
+    "r_toe.R": "DEF-r_toe.R",
+}
+
 
 def build_byomocap_rig_profile(
     name: str,
@@ -116,6 +146,9 @@ def build_byomocap_rig_profile(
         profile["def_bones"] = dict(DEFAULT_BIPED_DEF_BONES)
         engine_contract["animations_importer"] = "animation_library"
         engine_contract["godot_humanoid_retarget"] = False
+    elif archetype == "quadruped":
+        profile["def_bones"] = dict(DEFAULT_QUADRUPED_DEF_BONES)
+        engine_contract["animations_importer"] = "scene"
     else:
         engine_contract["animations_importer"] = "scene"
     profile["engine_contract"] = engine_contract
@@ -183,8 +216,19 @@ def enforce_pure_lbs_modifiers(
             bpy.ops.object.mode_set(mode="OBJECT")
 
 
-def export_rigged_model_glb(arm_obj, meshes: list, out_path: str | Path) -> Path:
-    """Export decoupled rigged model `.glb` (meshes + pure `DEF-*` skeleton, 0 animations, tangents enabled)."""
+def export_rigged_model_glb(
+    arm_obj,
+    meshes: list,
+    out_path: str | Path,
+    *,
+    export_animations: bool = False,
+) -> Path:
+    """Export rigged model `.glb` (meshes + pure `DEF-*` skeleton, tangents enabled).
+
+    Defaults to `export_animations=False` (decoupled model + separate `BYOMocap` animation library).
+    Pass `export_animations=True` for bundled-animation creature exports verified with
+    `verify_glbs.py --allow-animations`.
+    """
     import bpy
 
     out_p = Path(out_path)
@@ -211,7 +255,7 @@ def export_rigged_model_glb(arm_obj, meshes: list, out_path: str | Path) -> Path
         export_skins=True,
         export_all_influences=False,
         export_def_bones=True,
-        export_animations=False,
+        export_animations=bool(export_animations),
     )
     print(f"[EXPORT-RIGGED] {out_p} ({os.path.getsize(out_p) / 1e6:.2f} MB)", flush=True)
     return out_p

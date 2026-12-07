@@ -1,6 +1,6 @@
 # BYORig — Stage 4 Pure-LBS Joint Topology Contract
 
-This document defines the Single Source of Truth (SSOT) for Stage 4 game-ready deformation topology in **BYORig** (**B**uild **Y**our **O**wn **Rig**), aligning mesh edge flow directly with Stage 5's Pure-LBS dual-layer rig (`scripts/local/rig_biped_core.py`, `Preserve Volume = False`, `<= 4` deform bone weights per vertex).
+This document defines the Single Source of Truth (SSOT) for Stage 4 game-ready deformation topology in **BYORig** (**B**uild **Y**our **O**wn **Rig**), aligning mesh edge flow directly with Stage 5's Pure-LBS rigs (`scripts/local/rig_biped_core.py` and `scripts/local/rig_quadruped_core.py`, `Preserve Volume = False`, `<= 4` deform bone weights per vertex).
 
 ---
 
@@ -31,7 +31,7 @@ Every humanoid base mesh targeting `rig_biped_core.py` (64-bone `DEF-*` armed sk
 
 1. **Pure-Quad Topology**: Target `100%` quads (`quad_ratio_pct == 100.0`) on base cages and articulated bodies—zero triangles or N-gons in deformation zones.
 2. **Watertight & Manifold**: Solid base bodies and closed props must be strictly watertight (`0` boundary edges, `0` non-manifold edges/vertices, `0` loose vertices, and `0` degenerate zero-area faces). Valid open garment shells (such as tunics or bracers) must pass `--max-boundary-loops` with `0` non-manifold edges.
-3. **Bilateral Symmetry**: Biped base cages are authored symmetrically across `X = 0` in neutral A-Pose (`35°–45°` arm abduction, slight `5°–10°` posterior elbow micro-bend).
+3. **Bilateral Symmetry**: Both biped (`35°–45°` A-Pose, `5°–10°` posterior elbow micro-bend) and quadruped (neutral four-legged standing pose with straight horizontal tail) base cages are authored symmetrically across `X = 0`.
 4. **Pole Discipline**: Any 5-valent or 3-valent poles required for edge-flow redirection (armhole/shoulder transitions, diamond hinge lateral transitions, pelvic bridge corners) must be kept off the center line of an active bending crease.
 
 ---
@@ -39,8 +39,8 @@ Every humanoid base mesh targeting `rig_biped_core.py` (64-bone `DEF-*` armed sk
 ## 4. Scope Boundaries (Explicit Exclusions)
 
 - **Articulated Hands & Optional Facial Loops**: High-detail hands (15 deform bones/hand) and heads are decoupled via Stage 4 modular part splicing (`scripts/local/splice_parts.py`) rather than baked into the body base cage. Dedicated articulated-hand topology (and optional facial concentric loops, pending HITL scope confirmation) is tracked in GitHub Issue `#7`.
-- **Quadruped & Non-Humanoid Creatures**: Quadruped joint topology (scapula, stifle, digitigrade hock, tail) and `rig_quadruped_core.py` are scoped for `v0.2` and tracked in GitHub Issue `#8`.
-- **Garments, Armor, Weapons & Static Props**: Non-body assets are exempt from biped landmark joint checks unless explicitly audited with `--landmarks`.
+- **Quadruped & Non-Humanoid Creatures**: Quadruped joint topology (`digitigrade` & `plantigrade` stances), `build_quadruped_cage.py`, and `rig_quadruped_core.py` are specified in **Section 6** below (hoofed `unguligrade` quadrupeds and non-quadruped creatures remain outside the parametric cage/rig archetypes).
+- **Garments, Armor, Weapons & Static Props**: Non-body assets are exempt from biped/quadruped landmark joint checks unless explicitly audited with `--landmarks`.
 
 ---
 
@@ -60,7 +60,10 @@ Rather than relying on brittle static graph heuristics to recognize arbitrary ha
    ```
 
 2. **Watertight & Landmark-Aware Joint Readiness Auditor (`scripts/local/audit_topology.py`)**:
-   Audits universal mesh integrity (`is_watertight`, boundary loops, non-manifold edges/verts, loose verts, degenerate faces, quad ratio %) on any `.blend`/`.glb`. When `--landmarks <json>` is supplied, it audits quantitative physical deformation readiness on **3 limb segments** (`upper_arm`, `forearm`, `shin` L/R: axial bin coverage, circumferential quadrant spread, and axial edge span) and **7 joint zones** (`shoulder`, `elbow`, `wrist`, `hip`, `knee`, `ankle` L/R + `neck`: local spherical vertex density and cross-joint spanning edges, including straddling edges). Pass `--strict-joints` to enforce a fail-closed CLI gate (`exit 1` on failure). *(Note: Zone 8 spine/waist loops, `100%` quad-only enforcement, bilateral symmetry, and custom edge-flow routing are enforced by `build_biped_cage.py`, not by `audit_topology.py --landmarks`.)*
+   Audits universal mesh integrity (`is_watertight`, boundary loops, non-manifold edges/verts, loose verts, degenerate faces, quad ratio %) on any `.blend`/`.glb`. When `--landmarks <json>` is supplied, it auto-dispatches on `archetype` (`"quadruped"` vs default biped) to audit quantitative physical deformation readiness:
+   - **Biped (`audit_biped_joint_topology`)**: **3 limb segments** (`upper_arm`, `forearm`, `shin` L/R: axial bin coverage, circumferential quadrant spread, and axial edge span) and **7 joint zones** (`shoulder`, `elbow`, `wrist`, `hip`, `knee`, `ankle` L/R + `neck`: local spherical vertex density and cross-joint spanning edges, including straddling edges). *(Note: Zone 8 spine/waist loops, `100%` quad-only enforcement, bilateral symmetry, and custom edge-flow routing are enforced by `build_biped_cage.py`, not by `audit_topology.py --landmarks`.)*
+   - **Quadruped (`audit_quadruped_joint_topology`)**: `spine`, `upper_arm.L/R`, `forearm.L/R`, `thigh.L/R`, `shin.L/R`, optional `metatarsal.L/R` (`digitigrade` only), and optional polyline `tail` (`tail_segments > 0`), plus **7 joint zones** (`shoulder`, `elbow`, `wrist`, `hip`, `stifle`, `hock` L/R + `neck`). *(Note: `100%` quad-only enforcement, bilateral symmetry, diamond hinge kite poles, and 0 BVH self-intersections are enforced by `build_quadruped_cage.py`, not by `audit_topology.py --landmarks`.)*
+   Pass `--strict-joints` to enforce a fail-closed CLI gate (`exit 1` on failure).
    ```bash
    blender -b --python-exit-code 1 --python scripts/local/audit_topology.py -- \
      --in outputs/retopo_body.blend \
@@ -69,3 +72,62 @@ Rather than relying on brittle static graph heuristics to recognize arbitrary ha
      --strict-joints \
      --json-out outputs/topo_audit.json
    ```
+
+---
+
+## 6. Quadruped Archetype (`v0.2`) Pure-LBS Topology Contract
+
+Quadruped base meshes targeting `scripts/local/rig_quadruped_core.py` (hybrid Blender built-in Rigify quadruped controls + BYORig pure-`DEF-*` hierarchy reparenting & Pure-LBS anti-collapse push helpers) follow the same Pure-LBS principles across **9 core deformation zones** (coordinate convention: `+X = Left`, `-Y = Front/Snout`, `+Z = Up`, horizontal spine from `+Y` sacrum to `-Y` chest).
+
+Rigify's `limbs.front_paw` and `limbs.rear_paw` default to **2-segment limb deform chains** (`*.L/R` proximal + `*.L/R.001` distal twist split on `upper_arm`, `forearm`, `hand`, `thigh`, `shin`, and `foot`), and `rig_quadruped_core.py` inserts `DEF-root` at the origin plus Pure-LBS push helpers — yielding **56** exported `DEF-*` joints on the default `digitigrade` feline reference (`1` `DEF-root` + `8` spine/neck/head `DEF-spine..007` + `6` tail `DEF-tail.001..006` + `3` optional head parts `DEF-jaw`, `DEF-ear.L/R` + `4` girdle `DEF-shoulder/pelvis.L/R` + `24` 2-segment limb bones + `4` paw toe bones `DEF-f_toe/r_toe.L/R` + `6` push helpers; **`54`** for `plantigrade`, **`50`** for `tail_segments=0` with jaw/ears, **`47`** when omitting tail, jaw, and ears):
+
+| # | Deformation Zone | Target `DEF-*` Bones (`rig_quadruped_core.py`) | Target Edge-Loop & Stance Pattern | Deformation Purpose |
+|---|---|---|---|---|
+| **1** | **Scapula & Fore-Shoulder** | `DEF-shoulder.L/R`, `DEF-upper_arm.L/R` (+ `.001`) | Concentric shoulder-pocket loops radiating from the thoracic ribcage with **≥ 3 outward shoulder/axilla buffer rings** (parametric approximation in `build_quadruped_cage.py`: 2-quad ventral chest bridge + 4×4 ventral-lateral foreleg socket + 3 Bezier outward buffer rings + 3 upper-arm rings) | Absorbs large longitudinal scapula gliding & foreleg protraction during gallop/pounce |
+| **2** | **Forelimb Elbow Hinge** | `DEF-upper_arm.L/R` (+ `.001`), `DEF-forearm.L/R` (+ `.001`), `DEF-elbow_helper.L/R` | **3-outside / 1-inside pure-quad diamond reduction**: 3 dense rings on the posterior (`+Y`) olecranon extension arc collapsing via lateral diamond kites to 1 ring in the anterior (`-Y`) crease | Preserves outer elbow contour under `DEF-elbow_helper` push while preventing anterior crease pinch |
+| **3** | **Forearm & Front Wrist/Paw** | `DEF-forearm.L/R` (+ `.001`), `DEF-hand.L/R` (+ `.001`), `DEF-f_toe.L/R` | **≥ 4 uniform axial forearm rings** + **≥ 3 concentric wrist/carpus rings** + unified pure-quad paw cap | Clean wrist dorsiflexion/plantarflexion and ground contact without twist collapse |
+| **4** | **Pelvis, Hip & Flank** | `DEF-spine`, `DEF-pelvis.L/R`, `DEF-thigh.L/R` (+ `.001`) | **Target authoring flow**: ventral pelvic bridge + oblique hip/flank buffer rings stepping below the ventral rim *(parametric approximation in `build_quadruped_cage.py`: 2-quad ventral pelvic bridge + 4×4 ventral-lateral hindleg socket + 3 Bezier outward buffer rings + 3 thigh rings, mirroring Zone 1)* | Prevents groin/flank pinching during deep hindleg coil and explosive leap extension |
+| **5** | **Hindlimb Stifle (Knee) & Shin** | `DEF-thigh.L/R` (+ `.001`), `DEF-shin.L/R` (+ `.001`), `DEF-stifle_helper.L/R` | **3-outside / 1-inside pure-quad diamond reduction**: 3 dense rings on the **anterior (`-Y`) patella** extension arc collapsing to 1 ring in the **posterior (`+Y`) popliteal crease**, followed by **≥ 4 uniform axial shin rings** | Maintains forward stifle volume under `DEF-stifle_helper` push and clean axial shin profile during crouch/pounce |
+| **6** | **Hindlimb Hock (Ankle/Tarsus) & Paw** | `DEF-shin.L/R` (+ `.001`), `DEF-foot.L/R` (+ `.001`), `DEF-r_toe.L/R`, `DEF-hock_helper.L/R` *(digitigrade)* | **Digitigrade (`stance="digitigrade"`, default)**: **3-outside / 1-inside pure-quad diamond reduction** with 3 dense rings on the **posterior (`+Y`) calcaneus/hock** apex collapsing to 1 ring in the anterior crease, followed by ≥ 3 uniform metatarsal rings + unified pure-quad paw cap.<br>**Plantigrade (`stance="plantigrade"`)**: `hock_l` sits near ground height; compact ankle hinge transitions directly into a flat planted foot | Models the iconic 3-segment digitigrade rear leg cleanly while remaining data-driven for plantigrade species (e.g., bears) |
+| **7** | **Flexible Spine & Barrel** | `DEF-root`, `DEF-spine`, `DEF-spine.001..003` | Evenly spaced circumferential barrel loops from sacrum (`+Y`) through lumbar/ribcage to chest (`-Y`) | Supports strong sagittal gallop arch/extension and lateral torso bend |
+| **8** | **Neck & Head** | `DEF-spine.004..007` (`DEF-spine.007` = Head), optional `DEF-jaw` & `DEF-ear.L/R` | **≥ 4 uniform neck rings** + pure-quad cranial/snout volume capped cleanly by a `4×4` muzzle grid | Smooth head pitch/yaw/roll and modular head/claw splicing (`splice_parts.py`) |
+| **9** | **Multi-Segment Tail** | `DEF-tail.001..{N:03d}` (`tail_segments` = `0` or `2..10`, default `6`) | `2` uniform axial quad rings per bone segment (`2 × tail_segments`, i.e., `12` rings for default 6-bone tail) along `tail_points` capped by a `4×4` pure-quad tip (`tail_segments=0` caps the sacrum cleanly with a `4×4` grid) | Smooth sinusoidal whip/sway deformation across arbitrary tail lengths |
+
+### Quadruped Landmark JSON Schema (`configs/landmarks/quadruped_*.json`)
+Reference template: [`configs/landmarks/quadruped_feline.example.json`](../configs/landmarks/quadruped_feline.example.json). Validated by `audit_topology.load_quadruped_spec()`:
+
+| Field | Required | Contract / Invariants |
+|---|---|---|
+| `archetype` | Yes | Must be `"quadruped"` |
+| `stance` | Optional (default `"digitigrade"`) | `"digitigrade"` or `"plantigrade"` (`"unguligrade"` rejected in `v0.2`) |
+| `tail_segments` | Optional (default `6`) | `0` (tailless) or integer in `[2, 10]` |
+| `tail_points` | Required if `tail_segments > 0` | List of `>= 2` finite `[x, y, z]` 3D polyline points along the tail |
+| `armature_name`, `armature_data_name`, `character_mesh_prefix` | Optional | Defaults: `"Quadruped_Rig"`, `"Quadruped_Armature"`, `"Quadruped_"` |
+| `landmarks` (21 required keys) | Yes | Spine/head (strictly decreasing `Y` along `-Y` front): `hips`, `spine_001`, `spine_002`, `spine_003`, `chest_front`, `neck_001`, `neck_002`, `head_base`, `head_tip`. Left forelimb (`x > 0`): `scapula_l`, `shoulder_l`, `elbow_l`, `wrist_l`, `fore_paw_l`, `fore_toe_l`. Left hindlimb (`x > 0`): `hip_l`, `stifle_l`, `hock_l`, `hind_paw_l`, `hind_toe_l`. |
+| `landmarks` (optional keys) | Optional | `root_head` (default `[0,0,0]`); `jaw_base` + `jaw_tip` (must appear as a pair → enables `DEF-jaw`); `ear_l_base` + `ear_l_tip` (`ear_l_base.x > 0`, pair → enables `DEF-ear.L/R`) |
+
+### Quadruped Scope Boundaries & CLI Workflow
+- **Data-driven stances & proportion bounds**: `digitigrade` (feline/canine default) and `plantigrade` (bear/badger) share one unified cage builder and rig builder (standard athletic quadruped limb proportions; extreme dwarf/dachshund body plans where barrel depth approaches leg length may require manual socket sculpting). Hoofed `unguligrade` (equine/cervid cannon+fetlock) and individual multi-toe claw rigs remain outside `v0.2`.
+- **Stage 4–5 Quadruped CLIs**:
+  ```bash
+  # 1. Generate 100% pure-quad, watertight quadruped cage (+ optional --high-poly Shrinkwrap)
+  blender -b --python-exit-code 1 --python scripts/local/build_quadruped_cage.py -- \
+    --landmarks configs/landmarks/quadruped_feline.example.json \
+    --out outputs/retopo_quadruped.blend
+
+  # 2. Audit watertightness + quadruped landmark joint readiness
+  blender -b --python-exit-code 1 --python scripts/local/audit_topology.py -- \
+    --in outputs/retopo_quadruped.blend --expect-watertight \
+    --landmarks configs/landmarks/quadruped_feline.example.json --strict-joints
+
+  # 3. Build hybrid Rigify + pure-DEF Pure-LBS quadruped rig, run 120f Gate-3A ROM,
+  #    emit rig_profile.json & export game-ready .glb (pass --bundle-animations for bundled creature clips)
+  blender -b --python-exit-code 1 --python scripts/local/rig_quadruped_core.py -- \
+    --blend-in outputs/retopo_quadruped.blend \
+    --landmarks configs/landmarks/quadruped_feline.example.json \
+    --blend-out outputs/quadruped_rigged.blend \
+    --glb-out outputs/quadruped_model.glb \
+    --bundle-animations \
+    --profile-out outputs/quadruped_rig_profile.json \
+    --rom-test --rom-metrics-out outputs/gate3a_quadruped_rom.json
+  ```
