@@ -25,6 +25,7 @@ SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
+import audit_topology as topo_mod  # noqa: E402
 import rig_contract as rc  # noqa: E402
 
 
@@ -60,48 +61,23 @@ def align_bone_z_axis(eb, target_z_world: Vector) -> None:
 
 
 def build_procedural_finger_bones(wrist_l: Vector, elbow_l: Vector, hand_scale: float = 1.0) -> dict:
-    """Generate clean anatomical 30-finger DEF bone transforms (15/hand) purely from wrist/elbow landmarks."""
+    """Generate clean anatomical 30-finger DEF bone transforms (15/hand) purely from wrist/elbow landmarks,
+    delegating to the shared pure-Python SSOT (`audit_topology.compute_biped_finger_layout`)."""
+    layout = topo_mod.compute_biped_finger_layout(
+        (float(wrist_l.x), float(wrist_l.y), float(wrist_l.z)),
+        (float(elbow_l.x), float(elbow_l.y), float(elbow_l.z)),
+        hand_scale=float(hand_scale),
+        sides=("L", "R"),
+    )
     data_bones: dict = {}
-    finger_layout = [
-        # (name, palm_fwd, palm_lat, palm_up, seg_lengths)
-        ("thumb",  0.032, -0.022,  0.024, (0.034, 0.028, 0.024)),
-        ("index",  0.088, -0.008,  0.026, (0.036, 0.024, 0.020)),
-        ("middle", 0.092, -0.004,  0.008, (0.040, 0.026, 0.021)),
-        ("ring",   0.088,  0.000, -0.010, (0.036, 0.024, 0.020)),
-        ("pinky",  0.080,  0.005, -0.026, (0.030, 0.020, 0.017)),
-    ]
-    for side, sgn in (("L", +1.0), ("R", -1.0)):
-        E = mir_x(elbow_l, sgn)
-        W = mir_x(wrist_l, sgn)
-        fwd = (W - E).normalized()
-        up = Vector((0.0, 0.0, 1.0))
-        lat = fwd.cross(up)
-        if lat.length < 1e-4:
-            lat = Vector((sgn, 0.0, 0.0))
-        lat.normalize()
-        # Ensure lat points toward dorsal/outer side cleanly
-        if lat.dot(Vector((sgn, 0.0, 0.0))) < 0:
-            lat = -lat
-        palm_up = lat.cross(fwd).normalized()
-        if palm_up.z < 0:
-            palm_up = -palm_up
-
-        for fn, pf, pl, pu, lens in finger_layout:
-            f_dir = (fwd + (palm_up * 0.35 - lat * 0.25 if fn == "thumb" else Vector((0, 0, 0)))).normalized()
-            cur = W + fwd * (pf * hand_scale) + lat * (pl * hand_scale) + palm_up * (pu * hand_scale)
-            z_ax = (-lat if fn != "thumb" else (palm_up - lat).normalized()).normalized()
-            for seg_i, slen in enumerate(lens, start=1):
-                nxt = cur + f_dir * (slen * hand_scale)
-                def_nm = f"DEF-{fn}.0{seg_i}.{side}"
-                par_nm = f"DEF-hand.{side}" if seg_i == 1 else f"DEF-{fn}.0{seg_i - 1}.{side}"
-                data_bones[def_nm] = {
-                    "head": cur.copy(),
-                    "tail": nxt.copy(),
-                    "z_axis": z_ax.copy(),
-                    "parent": par_nm,
-                    "side": side,
-                }
-                cur = nxt
+    for def_nm, info in layout["bones"].items():
+        data_bones[def_nm] = {
+            "head": Vector(info["head"]),
+            "tail": Vector(info["tail"]),
+            "z_axis": Vector(info["z_axis"]),
+            "parent": info["parent"],
+            "side": info["side"],
+        }
     return data_bones
 
 

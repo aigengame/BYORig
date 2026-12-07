@@ -38,7 +38,7 @@ Every humanoid base mesh targeting `rig_biped_core.py` (64-bone `DEF-*` armed sk
 
 ## 4. Scope Boundaries (Explicit Exclusions)
 
-- **Articulated Hands & Optional Facial Loops**: High-detail hands (15 deform bones/hand) and heads are decoupled via Stage 4 modular part splicing (`scripts/local/splice_parts.py`) rather than baked into the body base cage. Dedicated articulated-hand topology (and optional facial concentric loops, pending HITL scope confirmation) is tracked in GitHub Issue `#7`.
+- **Articulated Hands & Optional Facial Loops**: High-detail articulated hands (15 deform bones/hand) and optional facial concentric loops are specified in **Sections 7–8** below and attached onto the biped base cage via Stage 4 modular part splicing (`scripts/local/splice_parts.py`). Articulated hand cage generation (`build_hand_cage.py`), wrist-matching open-cuff export (`build_biped_cage.py --open-wrist`), and finger-joint auditing (`audit_topology.py --audit-hands`) ship in this contract; facial concentric loops are documented as an **authoring-only specification** (no Stage 5 facial rig or procedural face cage in `v0.2`).
 - **Quadruped & Non-Humanoid Creatures**: Quadruped joint topology (`digitigrade` & `plantigrade` stances), `build_quadruped_cage.py`, and `rig_quadruped_core.py` are specified in **Section 6** below (hoofed `unguligrade` quadrupeds and non-quadruped creatures remain outside the parametric cage/rig archetypes).
 - **Garments, Armor, Weapons & Static Props**: Non-body assets are exempt from biped/quadruped landmark joint checks unless explicitly audited with `--landmarks`.
 
@@ -131,3 +131,59 @@ Reference template: [`configs/landmarks/quadruped_feline.example.json`](../confi
     --profile-out outputs/quadruped_rig_profile.json \
     --rom-test --rom-metrics-out outputs/gate3a_quadruped_rom.json
   ```
+
+---
+
+## 7. Modular Articulated Hand Pure-LBS Topology Contract
+
+High-detail humanoid hands targeting Stage 5's **30 procedural finger deform bones** (`15` deform bones per hand in `scripts/local/rig_biped_core.py`: `DEF-thumb/index/middle/ring/pinky.01..03.L/R`, plus `DEF-hand.L/R`) follow a dedicated pure-quad modular contract that connects 1:1 with `scripts/local/build_biped_cage.py` and `scripts/local/splice_parts.py`:
+
+| # | Hand Deformation Zone | Target `DEF-*` Bones (`rig_biped_core.py`) | Target Edge-Loop & Pole Pattern | Deformation Purpose |
+|---|---|---|---|---|
+| **1** | **Wrist Splicing Boundary** | `DEF-forearm_twist.02.L/R`, `DEF-hand.L/R` | **Strategy B (`weld`, `--wrist-mode open`)**: exact **`16`-vertex open wrist ring** matching `build_biped_cage.py --open-wrist` vertex-for-vertex for watertight `splice_parts.py --mode weld`.<br>**Strategy A (`conceal`, `--wrist-mode closed-stub`)**: tapered watertight forearm stub (`cap_loop_16`) tucked inside bracers/cuffs via `splice_parts.py --mode tuck-stub` | Guarantees zero-gap physical welding on bare wrists or zero-hole concealment under armor/cuffs with lockstep KDTree Pure-LBS weights |
+| **2** | **Palm Arch & Metacarpal Fan** | `DEF-hand.L/R` | Pure-quad radial expansion from the `16`-vert wrist ring (`6` dorsal + `2` ulnar + `6` palmar + `2` radial) through `20 → 24 → 28`-vert palm loops into `4` non-touching `2×2` (`8`-vert) finger bays separated by `1`-quad inter-finger web bridges (`0` shared corners between adjacent fingers) | Supports palmar cupping/grip arching and clean inter-finger webs without pinching when fingers spread or close around weapons |
+| **3** | **Thumb CMC Radial Pocket** | `DEF-hand.L/R`, `DEF-thumb.01.L/R` | `2×2` (`8`-vert) radial-palmar socket window on the proximal thumb eminence surrounded by **≥ 2 concentric radial buffer rings** stepping strictly exterior to the palm | Absorbs wide multi-axis thumb opposition/abduction (polearm/sword grip) without collapsing the thenar web |
+| **4** | **MCP Knuckles & Phalangeal Tubes** | `DEF-{finger}.01..03.L/R` | **8-vertex pure-quad tubes** per finger (`thumb`, `index`, `middle`, `ring`, `pinky`) with proximal MCP knuckle rings and `≥ 2` axial rings per phalanx, capped cleanly by a `2×2` (`4`-quad) fingertip dome (`cap_loop_8`) | Preserves circular finger cross-sections under Pure-LBS `<= 4` weights/vert while keeping inter-finger clearance (`0` BVH self-intersections) |
+| **5** | **PIP & DIP Finger Hinges** | `DEF-{finger}.01 → .02 → .03.L/R` | **3-outside / 1-inside pure-quad diamond reduction (`bridge_diamond_hinge_8`)**: `3` dense rings across the dorsal knuckle extension arc reducing via symmetric lateral diamond kites to `1` ring in the palmar flexion crease (`5`-poles strictly on lateral neutral axes) | Sustains crisp dorsal knuckle silhouette at `90°–110°` fist curl while preventing palmar crease self-intersection |
+
+### Articulated Hand Generator vs. Auditor Boundary & CLI Workflow
+- **Parametric Hand Cage Generator (`scripts/local/build_hand_cage.py`)**: Consumes the exact same biped `landmarks.json` (`wrist_l`, `elbow_l`, optional `hand_scale`) and shared pure-Python finger bone layout (`audit_topology.compute_biped_finger_layout()`) used by `rig_biped_core.py`, guaranteeing zero drift between mesh knuckles and Stage 5 finger pivots. Supports `--side both|L|R`, `--wrist-mode open|closed-stub`, and optional `--high-poly` Shrinkwrap.
+- **Hand Joint & Wrist Boundary Auditor (`scripts/local/audit_topology.py --audit-hands`)**: Audits all 5 fingers × 3 phalanges (`15` segments/hand: axial bin coverage & circumferential quadrant spread), all 15 finger joint spheres (`MCP`/`PIP`/`DIP` × 5 fingers), and the wrist boundary contract (`--wrist-mode open` enforces exact `16`-vert open boundary loops per hand; `--wrist-mode closed-stub` enforces strict watertightness `0` boundary edges).
+```bash
+# 1. Build biped base cage with open 16-vert wrist loops + matching pure-quad 5-finger hands
+blender -b --python-exit-code 1 --python scripts/local/build_biped_cage.py -- \
+  --landmarks configs/landmarks/biped_humanoid.example.json \
+  --open-wrist --out outputs/retopo_body_open_wrist.blend
+
+blender -b --python-exit-code 1 --python scripts/local/build_hand_cage.py -- \
+  --landmarks configs/landmarks/biped_humanoid.example.json \
+  --side both --wrist-mode open --out outputs/retopo_hands.blend
+
+# 2. Audit articulated hand finger-joint density & 16-vert wrist boundary contract
+blender -b --python-exit-code 1 --python scripts/local/audit_topology.py -- \
+  --in outputs/retopo_hands.blend \
+  --landmarks configs/landmarks/biped_humanoid.example.json \
+  --audit-hands --hand-side both --wrist-mode open --strict-joints
+
+# 3. Physically weld hands onto body via splice_parts.py (produces 100% pure-quad, watertight articulated body)
+blender -b --python-exit-code 1 --python scripts/local/splice_parts.py -- \
+  --blend-in outputs/retopo_body_open_wrist.blend \
+  --detail-blend outputs/retopo_hands.blend \
+  --mode weld --base Character_Body --detail Character_Hands \
+  --weld-dist-m 0.004 --blend-out outputs/retopo_body_with_hands.blend
+```
+
+---
+
+## 8. Optional Facial Concentric Loop Authoring Specification (Docs-Only)
+
+> **Scope Decision (`#7` HITL)**: Facial concentric loops are documented here as a **Stage 4 authoring reference specification only**. Because Stage 5 does not yet ship a facial rig or blendshape contract in `v0.2`, no procedural face cage generator or automated facial-loop auditor is included in this slice. High-detail heads continue to attach via `scripts/local/splice_parts.py --mode tuck-core` or `--mode weld`.
+
+When authoring or retopologizing expressive humanoid heads intended for future facial rigging or blendshapes, structure pure-quad face loops around **4 concentric anatomical mask regions**:
+
+| # | Facial Mask Region | Target Concentric Loop Flow | Pole Placement & Authoring Rules |
+|---|---|---|---|
+| **1** | **Orbital (Eyes & Eyelids)** | `≥ 4` concentric quad rings radiating outward from each palpebral fissure (`eyelid margin → crease → orbital rim`), bridged across the nasal bridge into a unified **goggle/raccoon mask loop** | Keep `5`-poles at the lateral orbital rim (outer cheekbone) and glabella—never on the eyelid crease or inner canthus |
+| **2** | **Oral (Lips & Mouth)** | `≥ 5` concentric quad rings radiating from the inner lip contact seam (`wet line → vermilion border → perioral pad`) with an even vertex count across upper/lower lips (`1:1` pairing across the mouth closure seam) | Keep mouth-corner (`modiolus`) poles 1–2 rings lateral to the commissure so smiling/sneering does not crease the lip corner |
+| **3** | **Nasolabial Fold & Cheek** | Continuous horseshoe/keyhole loop wrapping from the **glabella → nasal bridge → alar wing → nasolabial crease → under the chin**, isolating the central mouth/nose block from the lateral cheek and jaw | Align edge flow strictly parallel to the nasolabial crease so smile compression folds cleanly along quad edges rather than diagonally across faces |
+| **4** | **Forehead, Brow & Jawline / Neck Seam** | Horizontal brow loops feeding cleanly into the cranial cap; jawline loop following the mandibular border into a clean `16`-vertex neck base ring matching `build_biped_cage.py` / `splice_parts.py` | Keep `100%` quads across the entire anterior face mask (`0` triangles/N-gons); route any density reductions behind the ear or under the hairline/occiput |

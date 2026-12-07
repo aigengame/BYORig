@@ -234,7 +234,8 @@ def main() -> None:
     check_blender_version()
     argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
     ap = argparse.ArgumentParser(description="BYORig — Stage 4 Optional Modular Part Splicing Toolkit")
-    ap.add_argument("--blend-in", required=True, help="Input .blend containing base and detail meshes")
+    ap.add_argument("--blend-in", required=True, help="Input .blend containing base mesh (and optionally detail mesh)")
+    ap.add_argument("--detail-blend", default="", help="Optional separate .blend containing --detail mesh to append before splicing")
     ap.add_argument("--blend-out", required=True, help="Output .blend path")
     ap.add_argument("--mode", choices=("tuck-core", "tuck-stub", "weld", "sync-weights"), required=True)
     ap.add_argument("--base", required=True, help="Base mesh object name (e.g. Character_Body)")
@@ -255,6 +256,19 @@ def main() -> None:
         return Vector(parts)
 
     bpy.ops.wm.open_mainfile(filepath=args.blend_in)
+    if args.detail_blend:
+        if not args.detail:
+            ap.error("--detail-blend requires --detail <object_name>")
+        detail_p = Path(args.detail_blend)
+        if not detail_p.exists():
+            raise FileNotFoundError(f"--detail-blend file not found: {detail_p}")
+        with bpy.data.libraries.load(str(detail_p), link=False) as (df, dt):
+            if args.detail not in df.objects:
+                raise RuntimeError(f"Missing detail object {args.detail!r} in {detail_p} (available: {df.objects})")
+            dt.objects = [args.detail]
+        for obj in dt.objects:
+            if obj is not None and obj.name not in bpy.context.scene.collection.objects:
+                bpy.context.scene.collection.objects.link(obj)
     base_obj = bpy.data.objects.get(args.base)
     if base_obj is None:
         raise RuntimeError(f"Missing base object {args.base!r} in {args.blend_in}")

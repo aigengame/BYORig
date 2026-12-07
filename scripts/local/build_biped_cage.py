@@ -601,6 +601,7 @@ def _build_arms(
     lm: dict[str, Vec3],
     d: dict[str, float],
     forearm_rings: int,
+    open_wrist: bool = False,
 ) -> dict[str, dict]:
     """Build mirrored L/R arms: 3 outward shoulder-cap rings, 4 upper-arm, 3-out/1-in diamond elbow,
     `forearm_rings` uniform twist rings, 3 wrist rings, and 4x4 pure-quad hand cap."""
@@ -701,7 +702,7 @@ def _build_arms(
             b.bridge_rings(prev, nxt)
             prev = nxt
 
-        # 3 tight concentric wrist rings + 4x4 pure-quad distal hand mitten cap
+        # 3 tight concentric wrist rings (+ 4x4 distal mitten cap unless open_wrist=True for hand welding)
         for i in range(1, 4):
             t = 0.86 + (1.00 - 0.86) * (i / 3.0)
             rad = d["wrist_r"] * (1.0 - 0.04 * (i / 3.0))
@@ -709,16 +710,20 @@ def _build_arms(
             b.bridge_rings(prev, nxt)
             prev = nxt
 
-        hand_ext = _make_ellipse_ring(
-            b, _vadd(W, _vscale(f_dir, d["wrist_r"] * 1.4)), u_f, v_f, d["wrist_r"] * 1.05, d["wrist_r"] * 0.65, 16
-        )
-        b.bridge_rings(prev, hand_ext)
-        b.cap_loop_16(hand_ext, f_dir, dome_depth=d["wrist_r"] * 0.90)
+        wrist_ring_coords = [b.verts[vi] for vi in prev]
+        if not open_wrist:
+            hand_ext = _make_ellipse_ring(
+                b, _vadd(W, _vscale(f_dir, d["wrist_r"] * 1.4)), u_f, v_f, d["wrist_r"] * 1.05, d["wrist_r"] * 0.65, 16
+            )
+            b.bridge_rings(prev, hand_ext)
+            b.cap_loop_16(hand_ext, f_dir, dome_depth=d["wrist_r"] * 0.90)
         arm_meta[side] = {
             "armpit_buffer_rings": 3,
             "elbow_hinge": elbow_meta,
             "forearm_twist_rings": forearm_rings,
             "wrist_rings": 3,
+            "open_wrist": open_wrist,
+            "wrist_ring_verts": wrist_ring_coords,
         }
     return arm_meta
 
@@ -882,9 +887,11 @@ def build_biped_cage_mesh_data(
     *,
     forearm_rings: int = 6,
     shin_rings: int = 4,
+    open_wrist: bool = False,
 ) -> tuple[list[Vec3], list[Quad], dict]:
-    """Generate a complete, 100% pure-quad, strictly watertight, bilaterally symmetric biped base cage
-    from Stage 5 `landmarks` aligned with `docs/TOPOLOGY_CONTRACT.md`."""
+    """Generate a complete, 100% pure-quad, bilaterally symmetric biped base cage from Stage 5 `landmarks`
+    aligned with `docs/TOPOLOGY_CONTRACT.md`. Watertight by default; pass `open_wrist=True` to terminate
+    at exact 16-vertex open wrist loops for `build_hand_cage.py` + `splice_parts.py --mode weld`."""
     if forearm_rings < 4 or shin_rings < 4:
         raise ValueError("Require forearm_rings >= 4 and shin_rings >= 4 per TOPOLOGY_CONTRACT.md.")
 
@@ -892,7 +899,7 @@ def build_biped_cage_mesh_data(
     d = _compute_proportional_dims(landmarks)
     torso = _build_torso_shell(b, landmarks, d)
     _build_neck_and_head(b, torso, landmarks, d)
-    arm_meta = _build_arms(b, torso, landmarks, d, forearm_rings)
+    arm_meta = _build_arms(b, torso, landmarks, d, forearm_rings, open_wrist=open_wrist)
     leg_meta = _build_pelvis_and_legs(b, torso, landmarks, d, shin_rings)
 
     # Guarantee outward-pointing counter-clockwise winding via signed enclosed volume
@@ -903,11 +910,22 @@ def build_biped_cage_mesh_data(
         "archetype": "biped_8zone_pure_quad",
         "verts": len(b.verts),
         "quads": len(b.quads),
+        "open_wrist": open_wrist,
         "arms": arm_meta,
         "legs": leg_meta,
         "neck_rings": 4,
     }
     return b.verts, b.quads, meta
+
+
+def get_biped_wrist_ring_points(landmarks: dict[str, Vec3], side: str = "L") -> tuple[list[Vec3], float]:
+    """Return the exact 16 distal wrist ring world coordinates and `wrist_r` produced by `build_biped_cage_mesh_data`
+    for `side` (`"L"` or `"R"`), enabling vertex-for-vertex 16-vert wrist welding in `build_hand_cage.py`."""
+    if side not in ("L", "R"):
+        raise ValueError(f"side must be 'L' or 'R', got {side!r}")
+    d = _compute_proportional_dims(landmarks)
+    _, _, meta = build_biped_cage_mesh_data(landmarks, open_wrist=True)
+    return list(meta["arms"][side]["wrist_ring_verts"]), float(d["wrist_r"])
 
 
 def _count_non_manifold_verts_pure(quads: list[Quad]) -> int:
@@ -1024,13 +1042,14 @@ def create_biped_cage_object(
     name: str = "Character_Body_Cage",
     forearm_rings: int = 6,
     shin_rings: int = 4,
+    open_wrist: bool = False,
 ):
     """Create a Blender mesh object from `build_biped_cage_mesh_data` with consistent outward normals."""
     import bmesh
     import bpy
 
     verts, quads, meta = build_biped_cage_mesh_data(
-        landmarks, forearm_rings=forearm_rings, shin_rings=shin_rings
+        landmarks, forearm_rings=forearm_rings, shin_rings=shin_rings, open_wrist=open_wrist
     )
     me = bpy.data.meshes.new(name)
     me.from_pydata(verts, [], quads)
@@ -1118,6 +1137,11 @@ def main() -> None:
     ap.add_argument("--forearm-rings", type=int, default=6, help="Uniform axial forearm twist rings (default: 6)")
     ap.add_argument("--shin-rings", type=int, default=4, help="Uniform axial shin rings (default: 4)")
     ap.add_argument(
+        "--open-wrist",
+        action="store_true",
+        help="Omit distal mitten caps and terminate at exact 16-vert open wrist rings for build_hand_cage.py welding",
+    )
+    ap.add_argument(
         "--smooth-iters",
         type=int,
         default=3,
@@ -1146,6 +1170,7 @@ def main() -> None:
         name=args.name,
         forearm_rings=args.forearm_rings,
         shin_rings=args.shin_rings,
+        open_wrist=args.open_wrist,
     )
 
     if high_obj is not None:
@@ -1175,9 +1200,22 @@ def main() -> None:
         jp.write_text(json.dumps(summary, indent=2, allow_nan=False) + "\n", encoding="utf-8")
         print(f"CAGE_REPORT_JSON={jp}", flush=True)
 
-    if not topo_rep["is_watertight"] or topo_rep["quad_ratio_pct"] < 100.0 or joint_rep["failures"]:
+    if args.open_wrist:
+        boundary_ok = (
+            topo_rep["boundary_loops"] == 2
+            and topo_rep["boundary_edges"] == 32
+            and topo_rep["non_manifold_edges"] == 0
+            and topo_rep["non_manifold_verts"] == 0
+            and topo_rep["loose_verts"] == 0
+            and topo_rep["degenerate_faces"] == 0
+        )
+    else:
+        boundary_ok = topo_rep["is_watertight"]
+
+    if not boundary_ok or topo_rep["quad_ratio_pct"] < 100.0 or joint_rep["failures"]:
         print(
             f"Biped cage validation FAILED: watertight={topo_rep['is_watertight']} "
+            f"open_wrist={args.open_wrist} boundary_loops={topo_rep['boundary_loops']} "
             f"quad_ratio={topo_rep['quad_ratio_pct']}% joint_failures={joint_rep['failures']}",
             file=sys.stderr,
             flush=True,
@@ -1198,9 +1236,10 @@ def main() -> None:
             export_yup=True,
             export_normals=True,
         )
+    wt_label = "OPEN_WRIST(2x16)" if args.open_wrist else "YES"
     print(
         f"[CAGE] {cage_obj.name} | verts={topo_rep['verts']} | quads={topo_rep['faces']} "
-        f"| watertight=YES | quad=100.0% | joints=PASS -> {out_p}",
+        f"| watertight={wt_label} | quad=100.0% | joints=PASS -> {out_p}",
         flush=True,
     )
     print("BYORIG_BIPED_CAGE=OK", flush=True)
