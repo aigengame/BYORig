@@ -1,6 +1,6 @@
 [project]
 name = "byorig"
-version = "0.1.2"
+version = "0.1.3"
 description = "BYORig (Build Your Own Rig): Modular 2D-to-Game-Ready 3D Asset & Rigging Pipeline for Humanoids, Creatures, and Props"
 readme = "README.md"
 requires-python = ">=3.10,<3.13"

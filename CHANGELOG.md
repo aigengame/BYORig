@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.3](https://github.com/aigengame/BYORig/compare/v0.1.2...v0.1.3) (2026-12-07)
+
+
+### Features
+
+* **topology:** add Biped 8-zone topology contract, pure-quad cage CLI & joint audit ([#9](https://github.com/aigengame/BYORig/issues/9)) ([4135417](https://github.com/aigengame/BYORig/commit/4135417cfd7679469306cbfb718b94f7624c8f94))
+
 ## [0.1.2](https://github.com/aigengame/BYORig/compare/v0.1.1...v0.1.2) (2026-12-06)
 
 
