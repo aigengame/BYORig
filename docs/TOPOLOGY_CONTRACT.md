@@ -40,7 +40,7 @@ Every humanoid base mesh targeting `rig_biped_core.py` (64-bone `DEF-*` armed sk
 
 - **Articulated Hands & Optional Facial Loops**: High-detail articulated hands (15 deform bones/hand) and optional facial concentric loops are specified in **Sections 7–8** below and attached onto the biped base cage via Stage 4 modular part splicing (`scripts/local/splice_parts.py`). Articulated hand cage generation (`build_hand_cage.py`), wrist-matching open 16-vert wrist-ring export (`build_biped_cage.py --open-wrist`), and finger-joint auditing (`audit_topology.py --audit-hands`) ship in this contract; facial concentric loops are documented as an **authoring-only specification** (no Stage 5 facial rig or procedural face cage in `v0.2`).
 - **Quadruped & Non-Humanoid Creatures**: Quadruped joint topology (`digitigrade` & `plantigrade` stances), `build_quadruped_cage.py`, and `rig_quadruped_core.py` are specified in **Section 6** below (hoofed `unguligrade` quadrupeds and non-quadruped creatures remain outside the parametric cage/rig archetypes).
-- **Garments, Armor, Weapons & Static Props**: Non-body assets are exempt from biped/quadruped landmark joint checks unless explicitly audited with `--landmarks`.
+- **Garments, Armor, Weapons & Static Props**: Non-body assets are exempt from biped/quadruped landmark joint checks unless explicitly audited with `--rig-spec`.
 
 ---
 
@@ -53,22 +53,22 @@ Rather than relying on brittle static graph heuristics to recognize arbitrary ha
    - **Generator-guaranteed invariants**: `100%` quads, strict watertightness by default (`0` boundary / non-manifold / loose / degenerate; or exact `2` open `16`-vert wrist loops / `32` boundary edges with `--open-wrist`), outward signed volume (closed mode), bilateral `X=0` symmetry, true 3-outside / 1-inside pure-quad diamond elbows & knees, 4 upper-arm / 6 forearm / 4 shin / 4 neck / 3 wrist / 3 ankle axial rings, quad-width perineal bridge + 3 oblique hip rings, and torso/waist loops.
    - **Zone 1 parametric approximation**: Uses a 4-quad shoulder-strap roof + 16-vert rectangular armhole (4-valent axillary floor center, 5-poles at the 4 armhole corners) + 3 concentric outward shoulder-cap/armpit buffer rings rather than sculpted diagonal pectoral-to-axilla strap loops.
    ```bash
-   blender -b --python-exit-code 1 --python scripts/local/build_biped_cage.py -- \
-     --landmarks configs/landmarks/biped_humanoid.example.json \
+   blender -b --factory-startup --python-exit-code 1 --python scripts/local/build_biped_cage.py -- \
+     --rig-spec configs/landmarks/biped_humanoid.example.json \
      --high-poly outputs/stage3/raw/raw_hero_body_apose.glb \
      --out outputs/retopo_body.blend
    ```
 
 2. **Watertight & Landmark-Aware Joint Readiness Auditor (`scripts/local/audit_topology.py`)**:
-   Audits universal mesh integrity (`is_watertight`, boundary loops, non-manifold edges/verts, loose verts, degenerate faces, quad ratio %) on any `.blend`/`.glb`. When `--landmarks <json>` is supplied, it auto-dispatches on `archetype` (`"quadruped"` vs default biped) to audit quantitative physical deformation readiness:
-   - **Biped (`audit_biped_joint_topology`)**: **3 limb segments** (`upper_arm`, `forearm`, `shin` L/R: axial bin coverage, circumferential quadrant spread, and axial edge span) and **7 joint zones** (`shoulder`, `elbow`, `wrist`, `hip`, `knee`, `ankle` L/R + `neck`: local spherical vertex density and cross-joint spanning edges, including straddling edges). *(Note: Zone 8 spine/waist loops, `100%` quad-only enforcement, bilateral symmetry, and custom edge-flow routing are enforced by `build_biped_cage.py`, not by `audit_topology.py --landmarks`.)*
-   - **Quadruped (`audit_quadruped_joint_topology`)**: `spine`, `upper_arm.L/R`, `forearm.L/R`, `thigh.L/R`, `shin.L/R`, optional `metatarsal.L/R` (`digitigrade` only), and optional polyline `tail` (`tail_segments > 0`), plus **7 joint zones** (`shoulder`, `elbow`, `wrist`, `hip`, `stifle`, `hock` L/R + `neck`). *(Note: `100%` quad-only enforcement, bilateral symmetry, diamond hinge kite poles, and 0 BVH self-intersections are enforced by `build_quadruped_cage.py`, not by `audit_topology.py --landmarks`.)*
+   Audits universal mesh integrity (`is_watertight`, boundary loops, non-manifold edges/verts, loose verts, degenerate faces, quad ratio %) on any `.blend`/`.glb`. When `--rig-spec <json>` is supplied, it auto-dispatches on `archetype` (`"quadruped"` vs default biped) to audit quantitative physical deformation readiness:
+   - **Biped (`audit_biped_joint_topology`)**: **3 limb segments** (`upper_arm`, `forearm`, `shin` L/R: axial bin coverage, circumferential quadrant spread, and axial edge span) and **7 joint zones** (`shoulder`, `elbow`, `wrist`, `hip`, `knee`, `ankle` L/R + `neck`: local spherical vertex density and cross-joint spanning edges, including straddling edges). *(Note: Zone 8 spine/waist loops, `100%` quad-only enforcement, bilateral symmetry, and custom edge-flow routing are enforced by `build_biped_cage.py`, not by `audit_topology.py --rig-spec`.)*
+   - **Quadruped (`audit_quadruped_joint_topology`)**: `spine`, `upper_arm.L/R`, `forearm.L/R`, `thigh.L/R`, `shin.L/R`, optional `metatarsal.L/R` (`digitigrade` only), and optional polyline `tail` (`tail_segments > 0`), plus **7 joint zones** (`shoulder`, `elbow`, `wrist`, `hip`, `stifle`, `hock` L/R + `neck`). *(Note: `100%` quad-only enforcement, bilateral symmetry, diamond hinge kite poles, and 0 BVH self-intersections are enforced by `build_quadruped_cage.py`, not by `audit_topology.py --rig-spec`.)*
    Pass `--strict-joints` to enforce a fail-closed CLI gate (`exit 1` on failure).
    ```bash
-   blender -b --python-exit-code 1 --python scripts/local/audit_topology.py -- \
+   blender -b --factory-startup --python-exit-code 1 --python scripts/local/audit_topology.py -- \
      --in outputs/retopo_body.blend \
      --expect-watertight \
-     --landmarks configs/landmarks/biped_humanoid.example.json \
+     --rig-spec configs/landmarks/biped_humanoid.example.json \
      --strict-joints \
      --json-out outputs/topo_audit.json
    ```
@@ -111,20 +111,20 @@ Reference template: [`configs/landmarks/quadruped_feline.example.json`](../confi
 - **Stage 4–5 Quadruped CLIs**:
   ```bash
   # 1. Generate 100% pure-quad, watertight quadruped cage (+ optional --high-poly Shrinkwrap)
-  blender -b --python-exit-code 1 --python scripts/local/build_quadruped_cage.py -- \
-    --landmarks configs/landmarks/quadruped_feline.example.json \
+  blender -b --factory-startup --python-exit-code 1 --python scripts/local/build_quadruped_cage.py -- \
+    --rig-spec configs/landmarks/quadruped_feline.example.json \
     --out outputs/retopo_quadruped.blend
 
   # 2. Audit watertightness + quadruped landmark joint readiness
-  blender -b --python-exit-code 1 --python scripts/local/audit_topology.py -- \
+  blender -b --factory-startup --python-exit-code 1 --python scripts/local/audit_topology.py -- \
     --in outputs/retopo_quadruped.blend --expect-watertight \
-    --landmarks configs/landmarks/quadruped_feline.example.json --strict-joints
+    --rig-spec configs/landmarks/quadruped_feline.example.json --strict-joints
 
   # 3. Build hybrid Rigify + Pure-DEF Pure-LBS quadruped rig, run 120f Gate-3A ROM,
   #    emit rig_profile.json & export game-ready .glb (pass --bundle-animations for bundled creature clips)
-  blender -b --python-exit-code 1 --python scripts/local/rig_quadruped_core.py -- \
+  blender -b --factory-startup --python-exit-code 1 --python scripts/local/rig_quadruped_core.py -- \
     --blend-in outputs/retopo_quadruped.blend \
-    --landmarks configs/landmarks/quadruped_feline.example.json \
+    --rig-spec configs/landmarks/quadruped_feline.example.json \
     --blend-out outputs/quadruped_rigged.blend \
     --glb-out outputs/quadruped_model.glb \
     --bundle-animations \
@@ -151,22 +151,22 @@ High-detail humanoid hands targeting Stage 5's **30 procedural finger deform bon
 - **Hand Joint & Wrist Boundary Auditor (`scripts/local/audit_topology.py --audit-hands`)**: Audits all 5 fingers × 3 phalanges (`15` segments/hand: axial bin coverage & circumferential quadrant spread), all `15` finger joint spheres (`CMC`/`MCP`/`IP` on thumb; `MCP`/`PIP`/`DIP` on fingers 2–5) + `1` `palm.L/R` sphere (`16` spheres/hand), and the wrist boundary contract via `--hand-side both|L|R`, `--hand-scale`, and `--wrist-mode any|open|closed-stub` (default `any`; `open` enforces exact per-loop `16`-vert boundary loops positioned at `wrist_l`/`wrist_r`; `closed-stub` enforces `0` boundary loops/edges — pair with `--expect-watertight` for full watertightness including non-manifold/loose/degenerate checks).
 ```bash
 # 1. Build biped base cage with open 16-vert wrist loops + matching pure-quad 5-finger hands
-blender -b --python-exit-code 1 --python scripts/local/build_biped_cage.py -- \
-  --landmarks configs/landmarks/biped_humanoid.example.json \
+blender -b --factory-startup --python-exit-code 1 --python scripts/local/build_biped_cage.py -- \
+  --rig-spec configs/landmarks/biped_humanoid.example.json \
   --open-wrist --out outputs/retopo_body_open_wrist.blend
 
-blender -b --python-exit-code 1 --python scripts/local/build_hand_cage.py -- \
-  --landmarks configs/landmarks/biped_humanoid.example.json \
+blender -b --factory-startup --python-exit-code 1 --python scripts/local/build_hand_cage.py -- \
+  --rig-spec configs/landmarks/biped_humanoid.example.json \
   --side both --wrist-mode open --out outputs/retopo_hands.blend
 
 # 2. Audit articulated hand finger-joint density & 16-vert wrist boundary contract
-blender -b --python-exit-code 1 --python scripts/local/audit_topology.py -- \
+blender -b --factory-startup --python-exit-code 1 --python scripts/local/audit_topology.py -- \
   --in outputs/retopo_hands.blend \
-  --landmarks configs/landmarks/biped_humanoid.example.json \
+  --rig-spec configs/landmarks/biped_humanoid.example.json \
   --audit-hands --hand-side both --wrist-mode open --strict-joints
 
 # 3. Physically weld hands onto body via splice_parts.py (produces 100% pure-quad, watertight articulated body)
-blender -b --python-exit-code 1 --python scripts/local/splice_parts.py -- \
+blender -b --factory-startup --python-exit-code 1 --python scripts/local/splice_parts.py -- \
   --blend-in outputs/retopo_body_open_wrist.blend \
   --detail-blend outputs/retopo_hands.blend \
   --mode weld --base Character_Body --detail Character_Hands \

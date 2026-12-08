@@ -744,7 +744,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(
         description="BYORig — Stage 4 Parametric Pure-Quad Quadruped Base Cage Builder (digitigrade & plantigrade)"
     )
-    ap.add_argument("--landmarks", required=True, help="Quadruped landmarks JSON (e.g. configs/landmarks/quadruped_feline.example.json)")
+    ap.add_argument("--rig-spec", required=True, help="Quadruped RigSpec JSON (e.g. configs/landmarks/quadruped_feline.example.json)")
     ap.add_argument("--out", required=True, help="Output .blend or .glb path")
     ap.add_argument("--name", default="Quadruped_Body", help="Output mesh object name (default: Quadruped_Body)")
     ap.add_argument("--high-poly", default="", help="Optional high-poly .glb/.gltf/.blend target mesh for Shrinkwrap")
@@ -759,7 +759,7 @@ def main() -> None:
     if args.smooth_iters < 0:
         raise ValueError(f"--smooth-iters must be >= 0, got {args.smooth_iters}")
 
-    spec = load_quadruped_spec(args.landmarks)
+    spec = load_quadruped_spec(args.rig_spec)
     bpy.ops.wm.read_factory_settings(use_empty=True)
 
     high_obj = None

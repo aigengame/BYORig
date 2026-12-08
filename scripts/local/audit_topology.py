@@ -5,7 +5,7 @@ Reusable Blender 5.2 LTS+ library & CLI (zero external dependencies) auditing `.
   - Universal integrity: watertightness (`boundary_edges == 0`, `non_manifold_edges == 0`,
     `non_manifold_verts == 0`, `loose_verts == 0`, `degenerate_faces == 0`), exact open boundary loop count
     (`--max-boundary-loops` for open garments), disconnected islands, and quad ratio %.
-  - Optional `--landmarks <json>` joint deformation readiness audit (aligned with
+  - Optional `--rig-spec <json>` joint deformation readiness audit (aligned with
     `docs/TOPOLOGY_CONTRACT.md`, `rig_biped_core.py`, and `rig_quadruped_core.py`): auto-dispatches
     between **biped** and **quadruped** (`archetype == "quadruped"`) landmark specs, auditing axial
     ring coverage & circumferential spread on limbs/spine/tail, joint-core spherical vertex density,
@@ -951,19 +951,19 @@ def main() -> None:
     ap.add_argument("--max-boundary-loops", type=int, default=None, help="Optional upper bound on open boundary loops (for open garments)")
     ap.add_argument("--max-non-manifold", type=int, default=0, help="Max allowed non-manifold edges (default: 0)")
     ap.add_argument(
-        "--landmarks",
+        "--rig-spec",
         default="",
-        help="Optional biped or quadruped landmarks JSON (auto-dispatches on archetype) for joint deformation-readiness diagnostics",
+        help="Optional biped or quadruped RigSpec JSON (auto-dispatches on archetype) for joint deformation-readiness diagnostics",
     )
     ap.add_argument(
         "--strict-joints",
         action="store_true",
-        help="Promote --landmarks / --audit-hands joint audit diagnostics into fail-closed CLI failures",
+        help="Promote --rig-spec / --audit-hands joint audit diagnostics into fail-closed CLI failures",
     )
     ap.add_argument(
         "--audit-hands",
         action="store_true",
-        help="Run articulated hand finger-joint density & 16-vert wrist splicing boundary audit (requires biped --landmarks)",
+        help="Run articulated hand finger-joint density & 16-vert wrist splicing boundary audit (requires biped --rig-spec)",
     )
     ap.add_argument("--hand-side", choices=("both", "L", "R"), default="both", help="Hand side(s) for --audit-hands (default: both)")
     ap.add_argument(
@@ -972,25 +972,25 @@ def main() -> None:
         default="any",
         help="Wrist boundary contract for --audit-hands: 'any' (default, no boundary check), 'open' (exact 16-vert weld loop/wrist), or 'closed-stub' (0 boundary loops/edges; pair with --expect-watertight for full watertightness)",
     )
-    ap.add_argument("--hand-scale", type=float, default=None, help="Optional hand scale override (defaults to landmarks JSON hand_scale or 1.0; recommended 0.7-1.5)")
+    ap.add_argument("--hand-scale", type=float, default=None, help="Optional hand scale override (defaults to RigSpec JSON hand_scale or 1.0; recommended 0.7-1.5)")
     ap.add_argument("--json-out", default="", help="Optional output path for JSON topology report")
     args = ap.parse_args(argv)
 
-    if (args.strict_joints or args.audit_hands) and not args.landmarks:
-        ap.error("--strict-joints and --audit-hands require --landmarks <json>")
+    if (args.strict_joints or args.audit_hands) and not args.rig_spec:
+        ap.error("--strict-joints and --audit-hands require --rig-spec <json>")
 
     landmarks_data = None
     landmarks_archetype = "biped"
     hand_scale_val = 1.0
-    if args.landmarks:
-        raw_lm = json.loads(Path(args.landmarks).read_text(encoding="utf-8"))
+    if args.rig_spec:
+        raw_lm = json.loads(Path(args.rig_spec).read_text(encoding="utf-8"))
         if isinstance(raw_lm, dict) and raw_lm.get("archetype") == "quadruped":
             if args.audit_hands:
-                ap.error("--audit-hands requires a biped landmarks JSON, got archetype='quadruped'")
+                ap.error("--audit-hands requires a biped RigSpec JSON, got archetype='quadruped'")
             landmarks_archetype = "quadruped"
-            landmarks_data = load_quadruped_spec(args.landmarks)
+            landmarks_data = load_quadruped_spec(args.rig_spec)
         else:
-            landmarks_data = load_biped_landmarks(args.landmarks)
+            landmarks_data = load_biped_landmarks(args.rig_spec)
             if isinstance(raw_lm, dict) and "hand_scale" in raw_lm:
                 raw_hs = raw_lm["hand_scale"]
                 if isinstance(raw_hs, bool):

@@ -172,7 +172,11 @@ def build_dual_layer_biped_armature(spec: dict, finger_bones: dict | None = None
     shoulder_push_m = round(arm_len * 0.0215, 4)
     elbow_push_m = round(arm_len * 0.0268, 4)
 
-    w_bone = str(ws.get("weapon_bone") or "DEF-weapon_root")
+    if isinstance(ws, dict) and "weapon_bone" in ws:
+        raise ValueError(
+            "Legacy key 'weapon_spec.weapon_bone' is no longer supported; use 'weapon_spec.weapon_socket'."
+        )
+    w_bone = str(ws.get("weapon_socket") or "DEF-weapon_root")
     w_parent = str(ws.get("parent_bone") or "DEF-spine.001")
     ctrl_weapon_bn = str(ws.get("ctrl_weapon_bone") or "CTRL-weapon")
     mch_grip_r_bn = str(ws.get("mch_grip_r_bone") or "MCH-grip.R")
@@ -834,8 +838,9 @@ def audit_rom_gate3a(
 def main() -> None:
     rc.check_blender_version()
     argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
-    ap = argparse.ArgumentParser(description="BYORig — Stage 5 Landmark-Driven Biped Rig Builder & Gate-3A ROM Auditor")
-    ap.add_argument("--landmarks", default="", help="Biped RigSpec JSON (configs/landmarks/*.json)")
+    ap = argparse.ArgumentParser(description="BYORig — Stage 5 RigSpec-Driven Biped Rig Builder & Gate-3A ROM Auditor")
+    ap.add_argument("--rig-spec", default="", help="Biped RigSpec JSON (configs/landmarks/*.json)")
+    ap.add_argument("--rig-profile", default="", help="Optional RigProfile JSON (derives armature/mesh prefix and metadata in --audit-rom-only)")
     ap.add_argument("--blend-in", default="", help="Optional input .blend (meshes to rig, or existing rigged .blend with --audit-rom-only)")
     ap.add_argument("--blend-out", default="", help="Output rigged .blend path")
     ap.add_argument("--glb-out", default="", help="Optional output game-ready .glb path (pure DEF-* skeleton)")
@@ -859,34 +864,71 @@ def main() -> None:
     if args.audit_rom_only:
         if not args.blend_in:
             ap.error("--audit-rom-only requires --blend-in")
+        spec_for_audit = load_biped_rig_spec(args.rig_spec) if args.rig_spec else None
+        audit_ctx = rc.resolve_audit_rom_context(
+            default_archetype="biped_weapon",
+            rig_profile_path=args.rig_profile or None,
+            rig_spec=spec_for_audit,
+            armature_name=args.armature_name,
+            mesh_prefix=args.mesh_prefix,
+        )
         bpy.ops.wm.open_mainfile(filepath=args.blend_in)
         arm_obj = (
-            bpy.data.objects.get(args.armature_name)
-            if args.armature_name
+            bpy.data.objects.get(audit_ctx["armature_name"])
+            if audit_ctx["armature_name"]
             else next((o for o in bpy.data.objects if o.type == "ARMATURE"), None)
         )
         if arm_obj is None:
-            raise RuntimeError(f"No armature found in {args.blend_in}")
+            raise RuntimeError(
+                f"No armature found in {args.blend_in}"
+                + (f" matching {audit_ctx['armature_name']!r}" if audit_ctx["armature_name"] else "")
+            )
+        has_bound_meshes = any(
+            o.type == "MESH"
+            and not o.hide_render
+            and any(m.type == "ARMATURE" and m.object == arm_obj for m in o.modifiers)
+            for o in bpy.data.objects
+        )
+        audit_mesh_prefix = audit_ctx["mesh_prefix"] if (args.mesh_prefix or has_bound_meshes) else ""
         audit_rom_gate3a(
             arm_obj,
-            mesh_prefix=args.mesh_prefix,
+            mesh_prefix=audit_mesh_prefix,
             metrics_out=args.rom_metrics_out or None,
             strict=True,
             contract=args.gate3a_contract,
             registry=registry,
-            require_meshes=bool(args.mesh_prefix),
+            require_meshes=bool(args.mesh_prefix or has_bound_meshes),
         )
+        if args.profile_out:
+            ws_meta = audit_ctx["weapon_spec"]
+            archetype = audit_ctx["archetype"]
+            if ws_meta is None:
+                has_weapon_sock = any(b.name == "DEF-weapon_root" and b.use_deform for b in arm_obj.data.bones)
+                archetype = "biped_weapon" if has_weapon_sock else "biped_unarmed"
+                ws_meta = {"enabled": has_weapon_sock}
+            prof = rc.extract_armature_rig_profile(
+                arm_obj,
+                name=Path(args.profile_out).stem,
+                archetype=archetype,
+                character_mesh_prefix=audit_ctx["mesh_prefix"],
+                weapon_mesh_name=audit_ctx["weapon_mesh_name"],
+                footwear_meshes=audit_ctx["footwear_meshes"],
+                weapon_spec=ws_meta,
+                export_names=audit_ctx["export_names"],
+            )
+            rc.write_rig_profile(prof, args.profile_out)
+            print(f"EMITTED_RIG_PROFILE={args.profile_out}", flush=True)
         print("BYORIG_BIPED_BUILD=OK", flush=True)
         return
 
-    if not args.landmarks or not args.blend_out:
-        ap.error("--landmarks and --blend-out are required unless --audit-rom-only is set")
+    if not args.rig_spec or not args.blend_out:
+        ap.error("--rig-spec and --blend-out are required unless --audit-rom-only is set")
     if Path(args.blend_out).suffix.lower() != ".blend":
         raise ValueError(f"--blend-out must end with .blend, got {Path(args.blend_out).suffix!r}")
     if args.glb_out and Path(args.glb_out).suffix.lower() != ".glb":
         raise ValueError(f"--glb-out must end with .glb, got {Path(args.glb_out).suffix!r}")
 
-    spec = load_biped_rig_spec(args.landmarks)
+    spec = load_biped_rig_spec(args.rig_spec)
     if args.blend_in:
         bpy.ops.wm.open_mainfile(filepath=args.blend_in)
     else:

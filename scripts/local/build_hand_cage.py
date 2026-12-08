@@ -658,7 +658,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(
         description="BYORig — Stage 4 Parametric Pure-Quad Articulated Hand Cage Builder (15 finger bones/hand)"
     )
-    ap.add_argument("--landmarks", required=True, help="Biped landmarks JSON (configs/landmarks/biped_*.json)")
+    ap.add_argument("--rig-spec", required=True, help="Biped RigSpec JSON (configs/landmarks/biped_*.json)")
     ap.add_argument("--out", required=True, help="Output .blend or .glb path")
     ap.add_argument("--name", default="Character_Hands", help="Output mesh object name (default: Character_Hands)")
     ap.add_argument("--side", choices=("both", "L", "R"), default="both", help="Which hand(s) to generate (default: both)")
@@ -681,10 +681,10 @@ def main() -> None:
     if args.smooth_iters < 0:
         raise ValueError(f"--smooth-iters must be >= 0, got {args.smooth_iters}")
 
-    raw_lm = json.loads(Path(args.landmarks).read_text(encoding="utf-8"))
+    raw_lm = json.loads(Path(args.rig_spec).read_text(encoding="utf-8"))
     if isinstance(raw_lm, dict) and raw_lm.get("archetype") == "quadruped":
-        raise ValueError("build_hand_cage.py requires a biped landmarks JSON, got archetype='quadruped'")
-    landmarks = load_biped_landmarks(args.landmarks)
+        raise ValueError("build_hand_cage.py requires a biped RigSpec JSON, got archetype='quadruped'")
+    landmarks = load_biped_landmarks(args.rig_spec)
     if args.hand_scale is not None:
         hand_scale = float(args.hand_scale)
     else:

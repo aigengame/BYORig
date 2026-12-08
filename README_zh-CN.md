@@ -50,7 +50,7 @@
 
 > **当前版本支持范围**：
 > - **全资产通用**：Stage 1–3（`docs/IMAGEGEN_GUIDE.md`、`prepare_views.py`、`run_multiview_3d.py`、`audit_raw_glbs.py`）、Stage 4 通用工具（`retopo_bake_core.py`、`unwrap_uv.py`、`fit_garment.py`、`audit_topology.py`、`pack_pbr_orm.py`、`splice_parts.py`）、`rig_contract.py` 与 `verify_glbs.py` 均直接支持全部 `AssetRole` 角色分类（`body` / `garment` / `prop` / `creature`）。
-> - **内置体型模板（Archetypes）**：参数化纯四边面基础低模（`BaseCage`）、按 `RigSpec` 关节点位运行的关节拓扑检查（`docs/TOPOLOGY_CONTRACT.md`、`audit_topology.py --landmarks`）以及 Stage 5 程序化绑骨 + 120 帧 Gate-3A `ROM_Test` 套件，现已同时覆盖**人形**（`biped_weapon` / `biped_unarmed`：`build_biped_cage.py`、`build_hand_cage.py`、`rig_biped_core.py`）与**四足生物**（`quadruped`：`build_quadruped_cage.py`、`rig_quadruped_core.py`，数据驱动支持趾行 `digitigrade` 与跖行 `plantigrade` 两种站姿、可配 `tail_segments` 尾节数及可选下颌/耳骨链）。
+> - **内置体型模板（Archetypes）**：参数化纯四边面基础低模（`BaseCage`）、按 `RigSpec` 关节点位运行的关节拓扑检查（`docs/TOPOLOGY_CONTRACT.md`、`audit_topology.py --rig-spec`）以及 Stage 5 程序化绑骨 + 120 帧 Gate-3A `ROM_Test` 套件，现已同时覆盖**人形**（`biped_weapon` / `biped_unarmed`：`build_biped_cage.py`、`build_hand_cage.py`、`rig_biped_core.py`）与**四足生物**（`quadruped`：`build_quadruped_cage.py`、`rig_quadruped_core.py`，数据驱动支持趾行 `digitigrade` 与跖行 `plantigrade` 两种站姿、可配 `tail_segments` 尾节数及可选下颌/耳骨链）。
 > - **暂未涵盖**：有蹄类（`unguligrade`）四肢与独立多趾爪骨模板暂未纳入 `v0.2`。
 
 ---
@@ -78,7 +78,7 @@
    - **重拓扑与 Cycles `EMIT` PBR 重烘焙（[`retopo_bake_core.py`](scripts/local/retopo_bake_core.py)）**：支持声明式 `--bake-profile <json>`（`BakeProfile` 配置色彩增益/伽马、粗糙度区间、采样数与多材质保留），提供原始 GLB 归一化、无扭转管状四边面生成（`build_tube_rings_bmesh`）、开放边界平滑、双遍 Shrinkwrap 与无阴影 Cycles `EMIT` 烘焙，统一委托 `pack_pbr_orm.py` 打包 glTF 2.0 **ORM** 贴图（`R=AO, G=Roughness, B=Metallic`），并支持 `--no-reunwrap` 保留手工 UV。
    - **独立 UV 展平与 Gate-2B UV 门禁（[`unwrap_uv.py`](scripts/local/unwrap_uv.py)）**：支持 `--method smart` 与 `--method seam`、纹素密度归一、UV 岛排布、`--mesh` 局部 `.glb` 导出，以及 fail-closed 的 `--audit-only` UV 门禁检查。
    - **可选着装贴合与防穿模工具（[`fit_garment.py`](scripts/local/fit_garment.py)）**：独立 CLI，支持贴合高模表面（`--mode surface`）以及相对素体的外表面防穿模净空贴合（`--mode outside-clearance --offset-m 0.005`），支持一键同步素体→服装的 Pure-LBS 蒙皮权重（`--sync-weights`）。
-   - **Gate-2B 水密性、流形与关节拓扑门禁（[`audit_topology.py`](scripts/local/audit_topology.py)）**：无外部依赖的 Blender `bmesh` CLI，检查水密性（`--expect-watertight`）、开放服装边界环数（`--max-boundary-loops`）、`0` 非流形/孤立点/退化面与四边面占比；传入 `--landmarks <json>` / `--strict-joints` 后按 `archetype` 自动分发校验**人形**与**四足**关节拓扑门禁，并支持 `--audit-hands` 校验**精细 5 指手部与 16 顶点腕口契约**。
+   - **Gate-2B 水密性、流形与关节拓扑门禁（[`audit_topology.py`](scripts/local/audit_topology.py)）**：无外部依赖的 Blender `bmesh` CLI，检查水密性（`--expect-watertight`）、开放服装边界环数（`--max-boundary-loops`）、`0` 非流形/孤立点/退化面与四边面占比；传入 `--rig-spec <json>` / `--strict-joints` 后按 `archetype` 自动分发校验**人形**与**四足**关节拓扑门禁，并支持 `--audit-hands` 校验**精细 5 指手部与 16 顶点腕口契约**。
    - **独立 PBR ORM 通道打包工具（[`pack_pbr_orm.py`](scripts/local/pack_pbr_orm.py)）**：纯 Python（`Pillow + NumPy`）CLI，将分散的 AO / Roughness / Metallic 贴图合并为标准 `*_orm.png`。
    - **可选精细部位拼接工具（[`splice_parts.py`](scripts/local/splice_parts.py)）**：支持自然遮挡接缝（`tuck-stub`、`tuck-core`）、物理边界焊接（`weld`，支持 `--weld-vgroup` 顶点组限定边界防误焊）与 KDTree Pure-LBS 接缝权重同步（`sync-weights`）。
 5. **Stage 5 — 双层骨架绑定、可插拔蒙皮策略与 Gate-3A/3B 门禁（[`scripts/local/rig_contract.py`](scripts/local/rig_contract.py)、[`scripts/local/rig_biped_core.py`](scripts/local/rig_biped_core.py)、[`scripts/local/rig_quadruped_core.py`](scripts/local/rig_quadruped_core.py)、[`scripts/local/verify_glbs.py`](scripts/local/verify_glbs.py)）**：
@@ -200,7 +200,7 @@ uv run --no-sync python scripts/colab/cache_models_to_drive.py \
   --drive-remote gdrive:byorig --rclone-conf /content/.rclone.conf --precision both
 
 # 本地 Blender 5.2 执行 Gate-2 几何指标与多视图 EEVEE 渲染质检
-blender -b --python scripts/local/audit_raw_glbs.py -- \
+blender -b --factory-startup --python-exit-code 1 --python scripts/local/audit_raw_glbs.py -- \
   --manifest configs/manifests/biped_character.example.json \
   --job-filter raw_hero_body_apose \
   --raw-dir outputs/stage3/raw \
@@ -212,32 +212,32 @@ blender -b --python scripts/local/audit_raw_glbs.py -- \
 
 ```bash
 # Stage 4A（参数化 100% 纯四边面人形、精细关节手部或四足基础低模 + 可选高模 Shrinkwrap）
-blender -b --python-exit-code 1 --python scripts/local/build_biped_cage.py -- \
-  --landmarks configs/landmarks/biped_humanoid.example.json \
+blender -b --factory-startup --python-exit-code 1 --python scripts/local/build_biped_cage.py -- \
+  --rig-spec configs/landmarks/biped_humanoid.example.json \
   --high-poly outputs/stage3/raw/raw_hero_body_apose.glb \
   --out outputs/retopo_body.blend
 
 # 可选模块化 5 指精细手部基础网格（精确 16 顶点开放腕口，匹配 build_biped_cage --open-wrist 一键焊接）
-blender -b --python-exit-code 1 --python scripts/local/build_hand_cage.py -- \
-  --landmarks configs/landmarks/biped_humanoid.example.json \
+blender -b --factory-startup --python-exit-code 1 --python scripts/local/build_hand_cage.py -- \
+  --rig-spec configs/landmarks/biped_humanoid.example.json \
   --side both --wrist-mode open --out outputs/retopo_hands.blend
 
-blender -b --python-exit-code 1 --python scripts/local/build_quadruped_cage.py -- \
-  --landmarks configs/landmarks/quadruped_feline.example.json \
+blender -b --factory-startup --python-exit-code 1 --python scripts/local/build_quadruped_cage.py -- \
+  --rig-spec configs/landmarks/quadruped_feline.example.json \
   --out outputs/retopo_quadruped.blend
 
 # Stage 4B（独立 UV 展平、UV 质量检查与单件 Cycles PBR 重烘焙）
-blender -b --python-exit-code 1 --python scripts/local/unwrap_uv.py -- \
+blender -b --factory-startup --python-exit-code 1 --python scripts/local/unwrap_uv.py -- \
   --in outputs/assembled.blend --out outputs/unwrapped.blend \
   --method smart --margin 0.008 --json-out outputs/uv_audit.json
 
 # 或只检查已有手工 UV 不改写（配合烘焙时传 --no-reunwrap / reunwrap=False 保留手工 UV）
-blender -b --python-exit-code 1 --python scripts/local/unwrap_uv.py -- \
+blender -b --factory-startup --python-exit-code 1 --python scripts/local/unwrap_uv.py -- \
   --in outputs/unwrapped.blend --audit-only --min-coverage-pct 30 --max-coverage-pct 100.5
 
 # 单件高模→低模 Cycles EMIT PBR + ORM 重烘焙（通过 --no-reunwrap 保留已有手工/独立展平 UV；
 # 可选传 --bake-profile bake_profile.json 配置 color_gain / roughness_range / samples / keep_materials）
-blender -b --python-exit-code 1 --python scripts/local/retopo_bake_core.py -- \
+blender -b --factory-startup --python-exit-code 1 --python scripts/local/retopo_bake_core.py -- \
   --blend-in outputs/unwrapped.blend --high Raw_High --low Retopo_Low \
   --tex-prefix asset_part --tex-dir outputs/textures --res 2048 --no-reunwrap \
   --bake-profile path/to/bake_profile.json \
@@ -251,15 +251,15 @@ uv run --no-sync python scripts/local/pack_pbr_orm.py \
   --out textures/asset_orm.png
 
 # Stage 4D（可选着装 Shrinkwrap 与防穿模外表面净空贴合）
-blender -b --python scripts/local/fit_garment.py -- \
+blender -b --factory-startup --python-exit-code 1 --python scripts/local/fit_garment.py -- \
   --blend-in outputs/assembled.blend --blend-out outputs/fitted.blend \
   --garment Character_Tunic --target Character_Body \
   --mode outside-clearance --offset-m 0.005 --sync-weights
 
-# Stage 4E（水密性、流形与关节拓扑门禁 — 闭合素体传 --landmarks --strict-joints，开口服装用 --max-boundary-loops）
-blender -b --python-exit-code 1 --python scripts/local/audit_topology.py -- \
+# Stage 4E（水密性、流形与关节拓扑门禁 — 闭合素体传 --rig-spec --strict-joints，开口服装用 --max-boundary-loops）
+blender -b --factory-startup --python-exit-code 1 --python scripts/local/audit_topology.py -- \
   --in outputs/retopo_body.blend --expect-watertight \
-  --landmarks configs/landmarks/biped_humanoid.example.json --strict-joints
+  --rig-spec configs/landmarks/biped_humanoid.example.json --strict-joints
 
 # Stage 4F（可选精细部位拼接 — 支持 tuck-core / tuck-stub / weld / sync-weights，传 --detail-blend 可跨 .blend 导入合并）
 blender -b --python scripts/local/splice_parts.py -- \
@@ -269,9 +269,9 @@ blender -b --python scripts/local/splice_parts.py -- \
 # Stage 5 — 在组装好的 .blend 上按 RigSpec 生成 64 骨纯 DEF-* + CTRL/MCH 双层人形骨架，
 # 按 SkinningStrategy（auto_heat / surface_transfer / rigid_bone 或 --plugin）蒙皮、执行 Gate-3A ROM、
 # 动态发射完整 RigProfile 并导出解耦 character_model.glb
-blender -b --python-exit-code 1 --python scripts/local/rig_biped_core.py -- \
+blender -b --factory-startup --python-exit-code 1 --python scripts/local/rig_biped_core.py -- \
   --blend-in outputs/assembled.blend \
-  --landmarks configs/landmarks/biped_humanoid.example.json \
+  --rig-spec configs/landmarks/biped_humanoid.example.json \
   --skinning auto_heat \
   --blend-out outputs/hero_rigged.blend \
   --glb-out outputs/character_model.glb \
@@ -279,17 +279,19 @@ blender -b --python-exit-code 1 --python scripts/local/rig_biped_core.py -- \
   --rom-test \
   --rom-metrics-out outputs/gate3a_rom_metrics.json
 
-# 或直接对已有蒙皮人形 .blend 独立执行 Gate-3A ROM 门禁校验
-blender -b --python-exit-code 1 --python scripts/local/rig_biped_core.py -- \
+# 或直接对已有蒙皮人形 .blend 独立执行 Gate-3A ROM 门禁校验（可选无损刷新 RigProfile）
+blender -b --factory-startup --python-exit-code 1 --python scripts/local/rig_biped_core.py -- \
   --blend-in outputs/hero_rigged.blend \
+  --rig-profile outputs/hero_rig_profile.json \
   --audit-rom-only \
+  --profile-out outputs/hero_rig_profile.json \
   --rom-metrics-out outputs/gate3a_rom_metrics.json
 
 # Stage 5（四足模板）— 生成 Hybrid Rigify + 纯 DEF-* 四足骨架、自动 Pure-LBS 蒙皮、
 # 执行 120 帧四足 Gate-3A ROM 门禁、动态发射 RigProfile 并导出游戏级 .glb
-blender -b --python-exit-code 1 --python scripts/local/rig_quadruped_core.py -- \
+blender -b --factory-startup --python-exit-code 1 --python scripts/local/rig_quadruped_core.py -- \
   --blend-in outputs/retopo_quadruped.blend \
-  --landmarks configs/landmarks/quadruped_feline.example.json \
+  --rig-spec configs/landmarks/quadruped_feline.example.json \
   --blend-out outputs/quadruped_rigged.blend \
   --glb-out outputs/quadruped_model.glb \
   --bundle-animations \
@@ -297,12 +299,11 @@ blender -b --python-exit-code 1 --python scripts/local/rig_quadruped_core.py -- 
   --rom-test \
   --rom-metrics-out outputs/gate3a_quadruped_rom.json
 
-# Gate-3B 无外部依赖二进制 glTF 2.0 门禁校验（直接读取 RigProfile 派生 Pure-DEF/WeaponSocket/Pure-LBS 契约）
+# Gate-3B 无外部依赖二进制 glTF 2.0 门禁校验（直接读取 RigProfile 派生 Pure-DEF/WeaponSocket/轨道/±10% 道具尺寸/Pure-LBS 契约）
 uv run --no-sync python scripts/local/verify_glbs.py \
   --rig-profile outputs/hero_rig_profile.json \
   --model outputs/character_model.glb \
   --prop outputs/weapon_staff.glb \
-  --min-max-extent 1.5 --max-max-extent 2.5 \
   --require-tangents
 ```
 
@@ -329,7 +330,7 @@ uv run --no-sync python scripts/local/verify_glbs.py \
 
 ```bash
 # 纯动作库导出：
-blender -b --python /path/to/BYOMocap/scripts/local/retarget_coupled_ik.py -- \
+blender -b --factory-startup --python-exit-code 1 --python /path/to/BYOMocap/scripts/local/retarget_coupled_ik.py -- \
   --blend-in outputs/hero_rigged.blend \
   --rig-profile outputs/hero_rig_profile.json \
   --config path/to/action_recipe.json \

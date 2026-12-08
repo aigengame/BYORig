@@ -40,12 +40,13 @@ def test_verify_rigged_model_passes_for_humanoid_and_quadruped(tmp_path: Path) -
         },
     )
     rep = vg.verify_rigged_model(
-        humanoid, expected_joints=3, expected_meshes=1, attach_bone="DEF-weapon_root", attach_parent="DEF-spine.001"
+        humanoid, expected_joints=3, expected_meshes=1, weapon_socket="DEF-weapon_root", weapon_parent="DEF-spine.001"
     )
     assert rep["status"] == "PASS"
-    assert rep["attach_parent"] == "DEF-spine.001"
+    assert rep["weapon_socket"] == "DEF-weapon_root"
+    assert rep["weapon_parent"] == "DEF-spine.001"
 
-    # Non-humanoid creature (no weapon bone required)
+    # Non-humanoid creature (no weapon socket required)
     quadruped = write_synthetic_glb(
         tmp_path / "tiger.glb",
         {
@@ -62,7 +63,7 @@ def test_verify_rigged_model_passes_for_humanoid_and_quadruped(tmp_path: Path) -
     )
     rep_q = vg.verify_rigged_model(quadruped, expected_joints=3, expected_meshes=1)
     assert rep_q["status"] == "PASS"
-    assert rep_q["attach_bone"] is None
+    assert rep_q["weapon_socket"] is None
 
 
 def test_verify_rigged_model_rejects_ctrl_bone_contamination(tmp_path: Path) -> None:
@@ -119,12 +120,14 @@ def test_verify_anims_glb_and_bundled_creature_model(tmp_path: Path) -> None:
         anims,
         expected_joints=3,
         expected_anims=["Slash_Combo"],
-        attach_bone="DEF-weapon_root",
-        attach_parent="DEF-spine.001",
-        require_attach_track=True,
+        weapon_socket="DEF-weapon_root",
+        weapon_parent="DEF-spine.001",
+        require_weapon_socket_track=True,
     )
     assert rep["status"] == "PASS"
+    assert rep["weapon_socket"] == "DEF-weapon_root"
     assert rep["animations"][0]["duration_s"] == 1.5
+    assert rep["animations"][0]["has_weapon_socket_track"] is True
 
     # Rejects non-DEF animated node even if it isn't CTRL-/MCH-
     bad_anims = write_synthetic_glb(
@@ -155,9 +158,12 @@ def test_verify_anims_glb_and_bundled_creature_model(tmp_path: Path) -> None:
     )
     with pytest.raises(AssertionError, match="0 animations"):
         vg.verify_rigged_model(tiger)
-    rep_t = vg.verify_rigged_model(tiger, allow_animations=True)
+    rep_t = vg.verify_rigged_model(tiger, allow_animations=True, expected_anims=["Pounce"])
     assert rep_t["status"] == "PASS"
     assert rep_t["animations"] == 1
+    assert rep_t["animation_names"] == ["Pounce"]
+    with pytest.raises(AssertionError, match="Roar"):
+        vg.verify_rigged_model(tiger, allow_animations=True, expected_anims=["Pounce", "Roar"])
 
 
 def test_verify_glbs_pure_lbs_joints1_tangents_org_leaks_and_prop_transforms(tmp_path: Path) -> None:
@@ -223,7 +229,7 @@ def test_verify_glbs_pure_lbs_joints1_tangents_org_leaks_and_prop_transforms(tmp
     assert rep_p["max_extent_m"] == 2.0
     assert rep_p["tangents_all_present"] is True
 
-    # 5. --rig-profile contract derivation & CLI overrides (--no-allow-animations, unnamed nodes, Rigify `root` leak)
+    # 5. --rig-profile contract derivation (weapon_socket, track default, ±10% prop extent, def_prefix) & legacy weapon_bone rejection
     prof_path = tmp_path / "hero_rig_profile.json"
     prof_path.write_text(
         json.dumps(
@@ -232,18 +238,39 @@ def test_verify_glbs_pure_lbs_joints1_tangents_org_leaks_and_prop_transforms(tmp
                 "archetype": "biped_weapon",
                 "deform_bone_count": 64,
                 "ctrl_prefixes": {"body_ctrl": "CTRL-", "finger_ctrl": "CTRL-", "finger_def": "DEF-"},
-                "weapon_spec": {"enabled": True, "weapon_bone": "DEF-weapon_root", "parent_bone": "DEF-spine.001"},
-                "engine_contract": {"pure_lbs_max_weights": 4, "animations_importer": "animation_library"},
+                "weapon_spec": {
+                    "enabled": True,
+                    "weapon_socket": "DEF-weapon_root",
+                    "parent_bone": "DEF-spine.001",
+                    "length_m": 2.0,
+                },
+                "engine_contract": {
+                    "def_prefix": "DEF-",
+                    "pure_lbs_max_weights": 4,
+                    "animations_importer": "animation_library",
+                },
             }
         ),
         encoding="utf-8",
     )
     derived = vg.resolve_contract_from_rig_profile(prof_path)
+    assert derived["def_prefix"] == "DEF-"
     assert derived["weapon_socket"] == "DEF-weapon_root"
     assert derived["weapon_parent"] == "DEF-spine.001"
+    assert derived["require_weapon_socket_track"] is True
+    assert derived["min_max_extent_m"] == 1.8
+    assert derived["max_max_extent_m"] == 2.2
     assert derived["expected_joints"] == 64
     assert derived["allow_animations"] is False
     assert derived["require_pure_lbs_4weights"] is True
+
+    legacy_prof = tmp_path / "legacy_rig_profile.json"
+    legacy_prof.write_text(
+        json.dumps({"weapon_spec": {"enabled": True, "weapon_bone": "DEF-weapon_root"}}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="weapon_socket"):
+        vg.resolve_contract_from_rig_profile(legacy_prof)
 
     # 6. Reporting pure_lbs_4weights_ok=False truthfully when require_pure_lbs_4weights=False
     rep_over = vg.verify_rigged_model(over_weighted, require_pure_lbs_4weights=False)
@@ -287,7 +314,7 @@ def test_verify_glbs_pure_lbs_joints1_tangents_org_leaks_and_prop_transforms(tmp
                 "archetype": "quadruped",
                 "deform_bone_count": 1,
                 "weapon_spec": {"enabled": False},
-                "engine_contract": {"pure_lbs_max_weights": 4, "animations_importer": "scene"},
+                "engine_contract": {"def_prefix": "DEF-", "pure_lbs_max_weights": 4, "animations_importer": "scene"},
             }
         ),
         encoding="utf-8",
@@ -303,11 +330,38 @@ def test_verify_glbs_pure_lbs_joints1_tangents_org_leaks_and_prop_transforms(tmp
         },
     )
     ok_proc = subprocess.run(
-        [sys.executable, str(REPO_ROOT / "scripts/local/verify_glbs.py"), "--rig-profile", str(q_prof_path), "--model", str(q_bundled)],
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts/local/verify_glbs.py"),
+            "--rig-profile",
+            str(q_prof_path),
+            "--model",
+            str(q_bundled),
+            "--expected-anims",
+            "Pounce",
+        ],
         capture_output=True,
         text=True,
     )
     assert ok_proc.returncode == 0, ok_proc.stderr
+
+    missing_anim_proc = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts/local/verify_glbs.py"),
+            "--rig-profile",
+            str(q_prof_path),
+            "--model",
+            str(q_bundled),
+            "--expected-anims",
+            "Pounce,Roar",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert missing_anim_proc.returncode != 0
+    assert "Roar" in missing_anim_proc.stderr
+
     forbid_proc = subprocess.run(
         [
             sys.executable,
@@ -323,3 +377,74 @@ def test_verify_glbs_pure_lbs_joints1_tangents_org_leaks_and_prop_transforms(tmp
     )
     assert forbid_proc.returncode != 0
     assert "0 animations" in forbid_proc.stderr
+
+    # 10. CLI --rig-profile auto-derives require_weapon_socket_track (with --no-require-weapon-socket-track opt-out) and ±10% prop extent
+    hero_small_prof = tmp_path / "hero_small_prof.json"
+    hero_small_prof.write_text(
+        json.dumps(
+            {
+                "name": "hero_small",
+                "archetype": "biped_weapon",
+                "deform_bone_count": 3,
+                "weapon_spec": {
+                    "enabled": True,
+                    "weapon_socket": "DEF-weapon_root",
+                    "parent_bone": "DEF-spine.001",
+                    "length_m": 2.0,
+                },
+                "engine_contract": {
+                    "def_prefix": "DEF-",
+                    "pure_lbs_max_weights": 4,
+                    "animations_importer": "animation_library",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    anims_no_track = write_synthetic_glb(
+        tmp_path / "anims_no_track.glb",
+        {
+            "asset": {"version": "2.0"},
+            "nodes": [
+                {"name": "DEF-root", "children": [1]},
+                {"name": "DEF-spine.001", "children": [2]},
+                {"name": "DEF-weapon_root"},
+            ],
+            "meshes": [],
+            "accessors": [{"min": [0.0], "max": [1.0]}],
+            "animations": [{"name": "Idle", "samplers": [{"input": 0}], "channels": [{"target": {"node": 0}}]}],
+        },
+    )
+    # Default from RigProfile requires WeaponSocket track -> fails
+    fail_track = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts/local/verify_glbs.py"),
+            "--rig-profile",
+            str(hero_small_prof),
+            "--anims",
+            str(anims_no_track),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert fail_track.returncode != 0
+    assert "DEF-weapon_root" in fail_track.stderr
+
+    # Opt-out via --no-require-weapon-socket-track + auto ±10% prop extent check (2.0m inside [1.8, 2.2]) -> passes
+    ok_optout = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts/local/verify_glbs.py"),
+            "--rig-profile",
+            str(hero_small_prof),
+            "--anims",
+            str(anims_no_track),
+            "--no-require-weapon-socket-track",
+            "--prop",
+            str(scaled_prop),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert ok_optout.returncode == 0, ok_optout.stderr

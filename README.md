@@ -48,7 +48,7 @@
 | :---: | :---: | :---: |
 | ![Tiger 4-View Turnaround](showcase/tiger/tiger_4view_input.png) | ![Tiger 3D PBR Assembly](showcase/tiger/tiger_3d_pbr.png) | ![Tiger 52-Bone Pounce Animation](showcase/tiger/tiger_pounce.gif) |
 
-> **Archetype Scope Note**: Stages 1–3 (`docs/IMAGEGEN_GUIDE.md`, `prepare_views.py`, `run_multiview_3d.py`, `audit_raw_glbs.py`), Stage 4's asset-agnostic CLIs (`retopo_bake_core.py`, `unwrap_uv.py`, `fit_garment.py`, `audit_topology.py`, `pack_pbr_orm.py`, `splice_parts.py`), `rig_contract.py`, and `verify_glbs.py` support **all** `AssetRole` categories (`body`, `garment`, `prop`, `creature`) out of the box. Dedicated parametric pure-quad base cages, landmark-aware joint audits (`docs/TOPOLOGY_CONTRACT.md`, `audit_topology.py --landmarks`), and Stage 5 procedural rig builders + 120f Gate-3A `ROM_Test` suites now ship for **both** **Biped** (`biped_weapon`, `biped_unarmed`: `build_biped_cage.py`, `build_hand_cage.py`, `rig_biped_core.py`) and **Quadruped** (`quadruped`: `build_quadruped_cage.py`, `rig_quadruped_core.py` — supporting data-driven `digitigrade` and `plantigrade` stances, configurable `tail_segments`, and optional jaw/ear chains; hoofed `unguligrade` limbs and individual multi-toe claws remain outside `v0.2` scope).
+> **Archetype Scope Note**: Stages 1–3 (`docs/IMAGEGEN_GUIDE.md`, `prepare_views.py`, `run_multiview_3d.py`, `audit_raw_glbs.py`), Stage 4's asset-agnostic CLIs (`retopo_bake_core.py`, `unwrap_uv.py`, `fit_garment.py`, `audit_topology.py`, `pack_pbr_orm.py`, `splice_parts.py`), `rig_contract.py`, and `verify_glbs.py` support **all** `AssetRole` categories (`body`, `garment`, `prop`, `creature`) out of the box. Dedicated parametric pure-quad base cages, landmark-aware joint audits (`docs/TOPOLOGY_CONTRACT.md`, `audit_topology.py --rig-spec`), and Stage 5 procedural rig builders + 120f Gate-3A `ROM_Test` suites now ship for **both** **Biped** (`biped_weapon`, `biped_unarmed`: `build_biped_cage.py`, `build_hand_cage.py`, `rig_biped_core.py`) and **Quadruped** (`quadruped`: `build_quadruped_cage.py`, `rig_quadruped_core.py` — supporting data-driven `digitigrade` and `plantigrade` stances, configurable `tail_segments`, and optional jaw/ear chains; hoofed `unguligrade` limbs and individual multi-toe claws remain outside `v0.2` scope).
 
 ---
 
@@ -75,7 +75,7 @@ Every stage is decoupled via explicit file contracts (`.png`, `.json`, `.glb`, `
    - **Retopo & Cycles `EMIT` PBR Re-Baking (`retopo_bake_core.py`)**: Asset-agnostic Blender 5.2 library & single-part baking CLI supporting declarative `--bake-profile <json>` (`BakeProfile` for color gain/gamma, roughness bounds, missed-normal fix, samples, and optional multi-material preservation), raw GLB normalization, twist-free parallel-transport quad tube cages (`build_tube_rings_bmesh`), open-boundary Laplacian smoothing, multi-pass shrinkwrap, and shadowless **Cycles `EMIT` Albedo + Normal + Roughness + AO + optional Metallic** baking delegating glTF 2.0 **ORM** packing (`R=AO, G=Roughness, B=Metallic`) to `pack_pbr_orm.py`. Delegates UV layout to `unwrap_uv.py` and supports `reunwrap=False` (`--no-reunwrap`) to preserve artist-authored UVs.
    - **Modular UV Unwrapping & Gate-2B UV Audit (`unwrap_uv.py`)**: Reusable Blender 5.2 CLI & library supporting `--method smart` and `--method seam`, texel-density normalization, contour packing, `--mesh`-scoped `.glb` export, and fail-closed `--audit-only` UV checks.
    - **Optional Garment Shrinkwrap & Anti-Poke-Through Fitting (`fit_garment.py`)**: Standalone CLI supporting `ON_SURFACE` high-poly projection (`--mode surface`) and `OUTSIDE_SURFACE` anti-poke-through body clearance (`--mode outside-clearance --offset-m 0.005`), plus optional boundary smoothing and KDTree body→garment Pure-LBS weight sync (`--sync-weights`).
-   - **Gate-2B Watertight, Manifold & Landmark-Aware Joint Topology Auditor (`audit_topology.py`)**: Zero-external-dep Blender `bmesh` CLI auditing `.blend` or `.glb` meshes for strict watertightness (`--expect-watertight`), exact open boundary loop counts (`--max-boundary-loops`), `0` non-manifold edges/verts, loose vertices, degenerate faces, disconnected islands, and quad ratio %, plus optional `--landmarks <json>` / `--strict-joints` auto-dispatching quantitative joint-readiness checks for **biped** and **quadruped** archetypes and `--audit-hands` for **articulated 5-finger hands + 16-vert wrist boundaries**.
+   - **Gate-2B Watertight, Manifold & Landmark-Aware Joint Topology Auditor (`audit_topology.py`)**: Zero-external-dep Blender `bmesh` CLI auditing `.blend` or `.glb` meshes for strict watertightness (`--expect-watertight`), exact open boundary loop counts (`--max-boundary-loops`), `0` non-manifold edges/verts, loose vertices, degenerate faces, disconnected islands, and quad ratio %, plus optional `--rig-spec <json>` / `--strict-joints` auto-dispatching quantitative joint-readiness checks for **biped** and **quadruped** archetypes and `--audit-hands` for **articulated 5-finger hands + 16-vert wrist boundaries**.
    - **Standalone PBR ORM Packer (`pack_pbr_orm.py`)**: Pure-Python (`Pillow + NumPy`) CLI packing separate AO / Roughness / Metallic maps into a single glTF 2.0 / Godot / Unity / Unreal `*_orm.png` texture (3× fewer GPU texture fetches).
    - **Optional High-Detail Part Splicing (`splice_parts.py`)**: Reusable Blender 5.2 toolkit for attaching separately generated high-detail heads, articulated hands, paws, or armor onto a base body via **Seam Concealment** (`tuck-stub`, `tuck-core`), **Physical Watertight Welding** (`weld`, with optional `--weld-vgroup` boundary scoping), and **KDTree Pure-LBS Seam Weight Synchronization** (`sync-weights`).
 5. **Stage 5 — Dual-Layer Rigging, Pluggable Skinning & Dual Gate-3A/3B Validation ([`scripts/local/rig_contract.py`](scripts/local/rig_contract.py), [`scripts/local/rig_biped_core.py`](scripts/local/rig_biped_core.py), [`scripts/local/rig_quadruped_core.py`](scripts/local/rig_quadruped_core.py), [`scripts/local/verify_glbs.py`](scripts/local/verify_glbs.py))**:
@@ -197,7 +197,7 @@ uv run --no-sync python scripts/colab/cache_models_to_drive.py \
   --drive-remote gdrive:byorig --rclone-conf /content/.rclone.conf --precision both
 
 # Local Blender 5.2 Gate-2 geometry + multi-view EEVEE audit
-blender -b --python scripts/local/audit_raw_glbs.py -- \
+blender -b --factory-startup --python-exit-code 1 --python scripts/local/audit_raw_glbs.py -- \
   --manifest configs/manifests/biped_character.example.json \
   --job-filter raw_hero_body_apose \
   --raw-dir outputs/stage3/raw \
@@ -209,32 +209,32 @@ blender -b --python scripts/local/audit_raw_glbs.py -- \
 
 ```bash
 # Stage 4A (Parametric 100% Pure-Quad Biped, Articulated Hand, or Quadruped Base Cage + optional high-poly Shrinkwrap)
-blender -b --python-exit-code 1 --python scripts/local/build_biped_cage.py -- \
-  --landmarks configs/landmarks/biped_humanoid.example.json \
+blender -b --factory-startup --python-exit-code 1 --python scripts/local/build_biped_cage.py -- \
+  --rig-spec configs/landmarks/biped_humanoid.example.json \
   --high-poly outputs/stage3/raw/raw_hero_body_apose.glb \
   --out outputs/retopo_body.blend
 
 # Optional modular 5-finger articulated hands (exact 16-vert wrist weld seam matching build_biped_cage --open-wrist)
-blender -b --python-exit-code 1 --python scripts/local/build_hand_cage.py -- \
-  --landmarks configs/landmarks/biped_humanoid.example.json \
+blender -b --factory-startup --python-exit-code 1 --python scripts/local/build_hand_cage.py -- \
+  --rig-spec configs/landmarks/biped_humanoid.example.json \
   --side both --wrist-mode open --out outputs/retopo_hands.blend
 
-blender -b --python-exit-code 1 --python scripts/local/build_quadruped_cage.py -- \
-  --landmarks configs/landmarks/quadruped_feline.example.json \
+blender -b --factory-startup --python-exit-code 1 --python scripts/local/build_quadruped_cage.py -- \
+  --rig-spec configs/landmarks/quadruped_feline.example.json \
   --out outputs/retopo_quadruped.blend
 
 # Stage 4B (Standalone UV Unwrapping, UV Quality Audit & Single-Part Cycles PBR Re-Bake)
-blender -b --python-exit-code 1 --python scripts/local/unwrap_uv.py -- \
+blender -b --factory-startup --python-exit-code 1 --python scripts/local/unwrap_uv.py -- \
   --in outputs/assembled.blend --out outputs/unwrapped.blend \
   --method smart --margin 0.008 --json-out outputs/uv_audit.json
 
 # Or audit existing artist-authored UVs without modifying them (before baking with --no-reunwrap / reunwrap=False)
-blender -b --python-exit-code 1 --python scripts/local/unwrap_uv.py -- \
+blender -b --factory-startup --python-exit-code 1 --python scripts/local/unwrap_uv.py -- \
   --in outputs/unwrapped.blend --audit-only --min-coverage-pct 30 --max-coverage-pct 100.5
 
 # Single-part Cycles EMIT PBR + ORM re-bake (preserving existing UVs via --no-reunwrap;
 # optionally pass --bake-profile bake_profile.json with color_gain / roughness_range / samples / keep_materials)
-blender -b --python-exit-code 1 --python scripts/local/retopo_bake_core.py -- \
+blender -b --factory-startup --python-exit-code 1 --python scripts/local/retopo_bake_core.py -- \
   --blend-in outputs/unwrapped.blend --high Raw_High --low Retopo_Low \
   --tex-prefix asset_part --tex-dir outputs/textures --res 2048 --no-reunwrap \
   --bake-profile path/to/bake_profile.json \
@@ -248,15 +248,15 @@ uv run --no-sync python scripts/local/pack_pbr_orm.py \
   --out textures/asset_orm.png
 
 # Stage 4D (Optional Garment Shrinkwrap & Anti-Poke-Through Clearance over Body)
-blender -b --python scripts/local/fit_garment.py -- \
+blender -b --factory-startup --python-exit-code 1 --python scripts/local/fit_garment.py -- \
   --blend-in outputs/assembled.blend --blend-out outputs/fitted.blend \
   --garment Character_Tunic --target Character_Body \
   --mode outside-clearance --offset-m 0.005 --sync-weights
 
-# Stage 4E (Watertight, Manifold & Optional Landmark-Aware Joint Topology Audit — use --landmarks --strict-joints for biped or quadruped bodies, --max-boundary-loops for open garments)
-blender -b --python-exit-code 1 --python scripts/local/audit_topology.py -- \
+# Stage 4E (Watertight, Manifold & Optional Landmark-Aware Joint Topology Audit — use --rig-spec --strict-joints for biped or quadruped bodies, --max-boundary-loops for open garments)
+blender -b --factory-startup --python-exit-code 1 --python scripts/local/audit_topology.py -- \
   --in outputs/retopo_body.blend --expect-watertight \
-  --landmarks configs/landmarks/biped_humanoid.example.json --strict-joints
+  --rig-spec configs/landmarks/biped_humanoid.example.json --strict-joints
 
 # Stage 4F (Optional Modular Part Splicing — tuck-core / tuck-stub / weld / sync-weights; pass --detail-blend to append directly)
 blender -b --python scripts/local/splice_parts.py -- \
@@ -266,9 +266,9 @@ blender -b --python scripts/local/splice_parts.py -- \
 # Stage 5 — Add landmark-driven 64-bone Pure-DEF + CTRL/MCH biped rig onto your assembled .blend,
 # apply SkinningStrategy (auto_heat / surface_transfer / rigid_bone or --plugin), run Gate-3A ROM,
 # auto-emit complete RigProfile & export decoupled character_model.glb
-blender -b --python-exit-code 1 --python scripts/local/rig_biped_core.py -- \
+blender -b --factory-startup --python-exit-code 1 --python scripts/local/rig_biped_core.py -- \
   --blend-in outputs/assembled.blend \
-  --landmarks configs/landmarks/biped_humanoid.example.json \
+  --rig-spec configs/landmarks/biped_humanoid.example.json \
   --skinning auto_heat \
   --blend-out outputs/hero_rigged.blend \
   --glb-out outputs/character_model.glb \
@@ -276,17 +276,19 @@ blender -b --python-exit-code 1 --python scripts/local/rig_biped_core.py -- \
   --rom-test \
   --rom-metrics-out outputs/gate3a_rom_metrics.json
 
-# Or run standalone Gate-3A ROM audit on any already-skinned biped .blend
-blender -b --python-exit-code 1 --python scripts/local/rig_biped_core.py -- \
+# Or run standalone Gate-3A ROM audit on any already-skinned biped .blend (optionally refresh RigProfile without rebuilding)
+blender -b --factory-startup --python-exit-code 1 --python scripts/local/rig_biped_core.py -- \
   --blend-in outputs/hero_rigged.blend \
+  --rig-profile outputs/hero_rig_profile.json \
   --audit-rom-only \
+  --profile-out outputs/hero_rig_profile.json \
   --rom-metrics-out outputs/gate3a_rom_metrics.json
 
 # Stage 5 (Quadruped) — Build Hybrid Rigify + Pure-DEF quadruped rig, auto-skin with Pure-LBS,
 # run 120f Gate-3A quadruped ROM audit, emit dynamic RigProfile & export game-ready .glb
-blender -b --python-exit-code 1 --python scripts/local/rig_quadruped_core.py -- \
+blender -b --factory-startup --python-exit-code 1 --python scripts/local/rig_quadruped_core.py -- \
   --blend-in outputs/retopo_quadruped.blend \
-  --landmarks configs/landmarks/quadruped_feline.example.json \
+  --rig-spec configs/landmarks/quadruped_feline.example.json \
   --blend-out outputs/quadruped_rigged.blend \
   --glb-out outputs/quadruped_model.glb \
   --bundle-animations \
@@ -294,12 +296,11 @@ blender -b --python-exit-code 1 --python scripts/local/rig_quadruped_core.py -- 
   --rom-test \
   --rom-metrics-out outputs/gate3a_quadruped_rom.json
 
-# Gate-3B binary glTF 2.0 contract verification (derives Pure-DEF, WeaponSocket & Pure-LBS defaults from RigProfile)
+# Gate-3B binary glTF 2.0 contract verification (derives Pure-DEF, WeaponSocket, track, ±10% prop extent & Pure-LBS defaults from RigProfile)
 uv run --no-sync python scripts/local/verify_glbs.py \
   --rig-profile outputs/hero_rig_profile.json \
   --model outputs/character_model.glb \
   --prop outputs/weapon_staff.glb \
-  --min-max-extent 1.5 --max-max-extent 2.5 \
   --require-tangents
 ```
 
@@ -326,7 +327,7 @@ Then pass `outputs/hero_rigged.blend` and `outputs/hero_rig_profile.json` direct
 
 ```bash
 # Animation-only export:
-blender -b --python /path/to/BYOMocap/scripts/local/retarget_coupled_ik.py -- \
+blender -b --factory-startup --python-exit-code 1 --python /path/to/BYOMocap/scripts/local/retarget_coupled_ik.py -- \
   --blend-in outputs/hero_rigged.blend \
   --rig-profile outputs/hero_rig_profile.json \
   --config path/to/action_recipe.json \
