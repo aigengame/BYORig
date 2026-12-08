@@ -599,15 +599,31 @@ def main() -> None:
         if out_p.suffix.lower() == ".blend":
             bpy.ops.wm.save_as_mainfile(filepath=str(out_p))
         else:
-            bpy.ops.export_scene.gltf(
-                filepath=str(out_p),
-                export_format="GLB",
-                export_yup=True,
-                export_texcoords=True,
-                export_normals=True,
-                export_tangents=True,
-                export_materials="EXPORT",
-            )
+            prev_active = bpy.context.view_layer.objects.active
+            prev_sel = [o for o in bpy.context.view_layer.objects if o.select_get()]
+            try:
+                bpy.ops.object.select_all(action="DESELECT")
+                for o in targets:
+                    o.select_set(True)
+                if targets:
+                    bpy.context.view_layer.objects.active = targets[0]
+                bpy.ops.export_scene.gltf(
+                    filepath=str(out_p),
+                    export_format="GLB",
+                    use_selection=True,
+                    export_yup=True,
+                    export_texcoords=True,
+                    export_normals=True,
+                    export_tangents=True,
+                    export_materials="EXPORT",
+                )
+            finally:
+                bpy.ops.object.select_all(action="DESELECT")
+                for o in prev_sel:
+                    if o and o.name in bpy.data.objects:
+                        o.select_set(True)
+                if prev_active and prev_active.name in bpy.data.objects:
+                    bpy.context.view_layer.objects.active = prev_active
         print(f"SAVED_UV_OUT={out_p}", flush=True)
 
     print("BYORIG_UV_UNWRAP=OK", flush=True)

@@ -4,7 +4,7 @@
 Asset-agnostic: audits humanoids, garments, quadrupeds/creatures, weapons, and props.
 Run via Blender 5.2 LTS+:
   blender -b --python scripts/local/audit_raw_glbs.py -- --manifest jobs.json --raw-dir raw/ --out-dir qc/
-  blender -b --python scripts/local/audit_raw_glbs.py -- --glb prop.glb --asset-type prop --target-height 0.5 --out-dir qc/
+  blender -b --python scripts/local/audit_raw_glbs.py -- --glb prop.glb --asset-role prop --target-height 0.5 --out-dir qc/
 """
 from __future__ import annotations
 
@@ -18,12 +18,11 @@ import bpy
 import numpy as np
 from mathutils import Vector
 
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
 
-def check_blender_version() -> None:
-    if bpy.app.version < (5, 2, 0):
-        raise RuntimeError(
-            f"BYORig requires Blender 5.2 LTS+ (verified on 5.2.1 LTS), got {bpy.app.version_string}."
-        )
+import rig_contract as rc  # noqa: E402
 
 
 def clear_scene(res_x: int = 960, res_y: int = 720) -> None:
@@ -116,7 +115,7 @@ def render_views(cam_specs: list[tuple[str, tuple, tuple]], out_dir: Path, out_p
 def audit_single_asset(
     glb_path: Path,
     name: str,
-    asset_type: str,
+    asset_role: str,
     target_h: float,
     out_dir: Path,
     render: bool = True,
@@ -124,19 +123,19 @@ def audit_single_asset(
     clear_scene()
     if not glb_path.exists():
         raise FileNotFoundError(f"Missing raw GLB: {glb_path}")
-    is_humanoid = asset_type in ("humanoid_body", "humanoid")
-    norm_mode = "max" if asset_type in ("prop", "creature", "quadruped") else "z"
+    is_body = asset_role == "body"
+    norm_mode = "max" if asset_role in ("prop", "creature") else "z"
     arr, tris = import_and_normalize(str(glb_path), target_size=target_h, normalize_by=norm_mode)
     bmin, bmax = arr.min(axis=0), arr.max(axis=0)
     ext = bmax - bmin
     info: dict = {
         "file": str(glb_path),
-        "asset_type": asset_type,
+        "asset_role": asset_role,
         "tris": tris,
         "extents_m": [round(float(x), 3) for x in ext],
     }
 
-    if is_humanoid:
+    if is_body:
         lr_ax = 0 if ext[0] >= ext[1] else 1
         torso = arr[(arr[:, 2] >= target_h * 0.40) & (arr[:, 2] <= target_h * 0.75)]
         x_mid = float(np.median(torso[:, lr_ax])) if len(torso) > 50 else float(np.median(arr[:, lr_ax]))
@@ -184,20 +183,20 @@ def audit_single_asset(
             ]
             info["renders"] = render_views(specs, out_dir, f"gate2_{name}")
 
-    print(f"[GATE2:{name}] type={asset_type} tris={tris} ext={info['extents_m']}", flush=True)
+    print(f"[GATE2:{name}] role={asset_role} tris={tris} ext={info['extents_m']}", flush=True)
     return info
 
 
 def main() -> None:
-    check_blender_version()
+    rc.check_blender_version()
     argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
     ap = argparse.ArgumentParser(description="BYORig — Gate-2 Blender 5.2 Raw GLB Auditor")
-    ap.add_argument("--manifest", default="", help="JSON manifest describing assets in --raw-dir")
+    ap.add_argument("--manifest", default="", help="JSON AssetManifest describing assets in --raw-dir")
     ap.add_argument("--raw-dir", default="", help="Directory containing raw .glb files (required with --manifest)")
     ap.add_argument("--glb", default="", help="Single raw .glb path (alternative to --manifest)")
     ap.add_argument("--name", default="asset", help="Asset tag when using --glb")
-    ap.add_argument("--asset-type", choices=("humanoid_body", "humanoid", "garment", "creature", "quadruped", "prop"), default="prop")
-    ap.add_argument("--target-height", type=float, default=1.0, help="Normalized Z-height (humanoid/garment) or max extent (prop/creature) in meters")
+    ap.add_argument("--asset-role", choices=rc.VALID_ASSET_ROLES, default="prop")
+    ap.add_argument("--target-height", type=float, default=1.0, help="Normalized Z-height (body/garment) or max extent (prop/creature) in meters")
     ap.add_argument("--job-filter", default="", help="Optional comma-separated job names to audit from --manifest")
     ap.add_argument("--out-dir", required=True, help="Output directory for renders and gate2_blender_audit.json")
     ap.add_argument("--no-render", action="store_true", help="Skip EEVEE renders and compute geometry metrics only")
@@ -224,7 +223,7 @@ def main() -> None:
             report[nm] = audit_single_asset(
                 glb_p,
                 name=nm,
-                asset_type=job.get("asset_type", "prop"),
+                asset_role=rc.validate_manifest_asset_role(job),
                 target_h=float(job.get("target_height_m", 1.0)),
                 out_dir=out_dir,
                 render=not args.no_render,
@@ -233,7 +232,7 @@ def main() -> None:
         report[args.name] = audit_single_asset(
             Path(args.glb),
             name=args.name,
-            asset_type=args.asset_type,
+            asset_role=args.asset_role,
             target_h=args.target_height,
             out_dir=out_dir,
             render=not args.no_render,

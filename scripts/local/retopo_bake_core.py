@@ -7,6 +7,7 @@ character, creature, garment, weapon, and prop pipelines. Zero hardcoded project
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import sys
 from pathlib import Path
@@ -20,14 +21,104 @@ _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
+import pack_pbr_orm as orm_mod  # noqa: E402
+import rig_contract as rc  # noqa: E402
 import unwrap_uv as uv_mod  # noqa: E402
 
+VALID_BAKE_PROFILE_KEYS: frozenset[str] = frozenset(
+    {
+        "res",
+        "cage_extrusion",
+        "samples",
+        "bake_margin",
+        "color_gain",
+        "color_gamma",
+        "dark_fill_rgb",
+        "bright_clamp_luma",
+        "uv_v_max",
+        "roughness_range",
+        "specular_ior",
+        "fix_missed_normals",
+        "bake_metallic",
+        "bake_ao",
+        "pack_orm",
+        "reunwrap",
+        "uv_method",
+        "uv_margin",
+        "keep_materials",
+    }
+)
 
-def check_blender_version() -> None:
-    if bpy.app.version < (5, 2, 0):
-        raise RuntimeError(
-            f"BYORig requires Blender 5.2 LTS+ (verified on 5.2.1 LTS), got {bpy.app.version_string}."
-        )
+
+def load_bake_profile(path: str | Path) -> dict:
+    """Load and validate a declarative Stage 4 `BakeProfile` JSON."""
+    p = Path(path)
+    if not p.is_file():
+        raise FileNotFoundError(f"BakeProfile JSON not found: {p}")
+    raw = json.loads(p.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError(f"BakeProfile must be a JSON object, got {type(raw).__name__}")
+    unknown = sorted(set(raw.keys()) - VALID_BAKE_PROFILE_KEYS - {"name", "description"})
+    if unknown:
+        raise ValueError(f"Unknown BakeProfile key(s): {unknown}")
+    out = dict(raw)
+    non_null_keys = (
+        "res", "cage_extrusion", "samples", "bake_margin", "color_gain", "color_gamma",
+        "uv_method", "uv_margin", "uv_v_max", "reunwrap", "bake_ao", "bake_metallic",
+        "pack_orm", "keep_materials", "fix_missed_normals",
+    )
+    for k in non_null_keys:
+        if k in out and out[k] is None:
+            raise ValueError(f"BakeProfile key {k!r} cannot be null")
+    if "res" in out and (isinstance(out["res"], bool) or int(out["res"]) < 16):
+        raise ValueError(f"BakeProfile res must be an integer >= 16, got {out['res']!r}")
+    if "samples" in out and (isinstance(out["samples"], bool) or int(out["samples"]) < 1):
+        raise ValueError(f"BakeProfile samples must be an integer >= 1, got {out['samples']!r}")
+    if "bake_margin" in out and (isinstance(out["bake_margin"], bool) or int(out["bake_margin"]) < 0):
+        raise ValueError(f"BakeProfile bake_margin must be an integer >= 0, got {out['bake_margin']!r}")
+    if "cage_extrusion" in out:
+        ce = float(out["cage_extrusion"])
+        if not math.isfinite(ce) or ce < 0.0:
+            raise ValueError(f"BakeProfile cage_extrusion must be finite and >= 0.0, got {out['cage_extrusion']!r}")
+    if "color_gamma" in out:
+        cgam = float(out["color_gamma"])
+        if not math.isfinite(cgam) or cgam <= 0.0:
+            raise ValueError(f"BakeProfile color_gamma must be finite and > 0.0, got {out['color_gamma']!r}")
+    if "color_gain" in out:
+        cg = out["color_gain"]
+        if not isinstance(cg, (list, tuple)) or len(cg) != 3:
+            raise ValueError(f"BakeProfile color_gain must be a list of 3 finite numbers, got {cg!r}")
+        vals = tuple(float(x) for x in cg)
+        if not all(math.isfinite(x) for x in vals):
+            raise ValueError(f"BakeProfile color_gain values must be finite, got {cg!r}")
+        out["color_gain"] = vals
+    if "dark_fill_rgb" in out and out["dark_fill_rgb"] is not None:
+        df = out["dark_fill_rgb"]
+        if not isinstance(df, (list, tuple)) or len(df) != 3:
+            raise ValueError(f"BakeProfile dark_fill_rgb must be a list of 3 finite numbers, got {df!r}")
+        vals = tuple(float(x) for x in df)
+        if not all(math.isfinite(x) for x in vals):
+            raise ValueError(f"BakeProfile dark_fill_rgb values must be finite, got {df!r}")
+        out["dark_fill_rgb"] = vals
+    if "roughness_range" in out and out["roughness_range"] is not None:
+        rr = out["roughness_range"]
+        if not isinstance(rr, (list, tuple)) or len(rr) != 2:
+            raise ValueError(f"BakeProfile roughness_range must be [min, max], got {rr!r}")
+        r0, r1 = float(rr[0]), float(rr[1])
+        if not (math.isfinite(r0) and math.isfinite(r1)) or r0 < 0.0 or r1 > 1.0 or r0 > r1:
+            raise ValueError(f"BakeProfile roughness_range must satisfy 0.0 <= min <= max <= 1.0, got {rr!r}")
+        out["roughness_range"] = (r0, r1)
+    if "bright_clamp_luma" in out and out["bright_clamp_luma"] is not None:
+        bcl = float(out["bright_clamp_luma"])
+        if not math.isfinite(bcl) or bcl <= 0.0:
+            raise ValueError(f"BakeProfile bright_clamp_luma must be finite and > 0.0, got {out['bright_clamp_luma']!r}")
+        out["bright_clamp_luma"] = bcl
+    if "specular_ior" in out and out["specular_ior"] is not None:
+        sior = float(out["specular_ior"])
+        if not math.isfinite(sior) or sior < 0.0 or sior > 1.0:
+            raise ValueError(f"BakeProfile specular_ior must be finite in [0.0, 1.0], got {out['specular_ior']!r}")
+        out["specular_ior"] = sior
+    return out
 
 
 def load_raw_glb_normalized(
@@ -39,6 +130,7 @@ def load_raw_glb_normalized(
     normalize_by: str = "z",
 ):
     """Import a raw `.glb`, join meshes, apply transforms, and normalize Z-height (or max extent) to `target_h`."""
+    before_objs = set(bpy.data.objects)
     bpy.ops.object.select_all(action="DESELECT")
     bpy.ops.import_scene.gltf(filepath=str(glb_path))
     meshes = [o for o in bpy.context.selected_objects if o.type == "MESH"]
@@ -55,9 +147,14 @@ def load_raw_glb_normalized(
     obj.parent = None
     obj.matrix_world = mw
     bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
-    for o in list(bpy.data.objects):
-        if o.type == "EMPTY" and len(o.children) == 0:
-            bpy.data.objects.remove(o, do_unlink=True)
+    # Remove ONLY newly imported childless EMPTY wrappers (iterate to prune nested wrappers cleanly)
+    removed = True
+    while removed:
+        removed = False
+        for o in list(bpy.data.objects):
+            if o not in before_objs and o.type == "EMPTY" and len(o.children) == 0:
+                bpy.data.objects.remove(o, do_unlink=True)
+                removed = True
 
     pts = np.array([v.co for v in obj.data.vertices], dtype=np.float32)
     bmin, bmax = pts.min(axis=0), pts.max(axis=0)
@@ -327,45 +424,34 @@ def unwrap_and_cycles_bake_pbr(
     reunwrap: bool = True,
     uv_method: str = "smart",
     uv_margin: float = 0.008,
+    *,
+    samples: int = 8,
+    bake_margin: int = 16,
+    keep_materials: bool = False,
 ):
     """Unwrap `low_obj` (or preserve existing UVs when `reunwrap=False`) and Cycles-bake Albedo (EMIT),
-    Normal, Roughness, optional AO & Metallic, plus optional glTF 2.0 ORM packing."""
+    Normal, Roughness, optional AO & Metallic, plus optional glTF 2.0 ORM packing (RAII scene restore)."""
     tex_dir_p = Path(tex_dir)
     tex_dir_p.mkdir(parents=True, exist_ok=True)
 
-    if bpy.context.mode != "OBJECT":
-        bpy.ops.object.mode_set(mode="OBJECT")
-
-    if reunwrap:
-        uv_mod.unwrap_mesh_uv(
-            low_obj,
-            method=uv_method,
-            margin=uv_margin,
-            uv_v_max=uv_v_max,
-        )
-    elif not low_obj.data.uv_layers:
-        raise ValueError(
-            f"Mesh {low_obj.name!r} has no UV layer and reunwrap=False; unwrap via unwrap_uv.py first."
-        )
-
-    mat = bpy.data.materials.new(f"Mat_{tex_prefix}")
-    mat.use_nodes = True
-    nt = mat.node_tree
-    nt.nodes.clear()
-    out_n = nt.nodes.new("ShaderNodeOutputMaterial")
-    bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
-    nt.links.new(bsdf.outputs["BSDF"], out_n.inputs["Surface"])
-    low_obj.data.materials.clear()
-    low_obj.data.materials.append(mat)
-
     scene = bpy.context.scene
-    scene.render.engine = "CYCLES"
-    scene.cycles.device = "CPU"
-    scene.cycles.samples = 8
-    scene.render.bake.use_selected_to_active = True
-    scene.render.bake.cage_extrusion = cage_extrusion
-    scene.render.bake.max_ray_distance = cage_extrusion * 3.0
-    scene.render.bake.margin = 16
+    prev_render_state = (
+        scene.render.engine,
+        scene.cycles.device,
+        scene.cycles.samples,
+        scene.render.bake.use_selected_to_active,
+        scene.render.bake.cage_extrusion,
+        scene.render.bake.max_ray_distance,
+        scene.render.bake.margin,
+    )
+    prev_active, prev_mode, prev_selected = rc.save_blender_selection_state()
+    prev_vis = {
+        high_obj.name: (high_obj.hide_viewport, high_obj.hide_render, high_obj.hide_get()),
+        low_obj.name: (low_obj.hide_viewport, low_obj.hide_render, low_obj.hide_get()),
+    }
+    prev_materials = list(low_obj.data.materials)
+    prev_poly_mats = [p.material_index for p in low_obj.data.polygons]
+    prev_active_mat_idx = low_obj.active_material_index
 
     channels = [
         ("albedo", "EMIT", "sRGB", "Base Color"),
@@ -379,119 +465,197 @@ def unwrap_and_cycles_bake_pbr(
 
     imgs = {}
     saved_paths: dict[str, Path] = {}
-    for ch, btype, cspace, emit_socket in channels:
-        restores = convert_high_material_socket_to_emit(high_obj, emit_socket) if emit_socket else []
-        try:
-            img = bpy.data.images.new(f"{tex_prefix}_{ch}", width=res, height=res, alpha=False)
-            img.colorspace_settings.name = cspace
-            tex_n = nt.nodes.new("ShaderNodeTexImage")
-            tex_n.image = img
-            for n in nt.nodes:
-                n.select = False
-            tex_n.select = True
-            nt.nodes.active = tex_n
+    bake_succeeded = False
+    mat = None
+    nt = None
+    bsdf = None
+    try:
+        if bpy.context.mode != "OBJECT":
+            bpy.ops.object.mode_set(mode="OBJECT")
 
-            bpy.ops.object.select_all(action="DESELECT")
-            high_obj.hide_viewport = False
-            high_obj.hide_render = False
-            high_obj.hide_set(False)
-            low_obj.hide_viewport = False
-            low_obj.hide_render = False
-            low_obj.hide_set(False)
-            high_obj.select_set(True)
-            low_obj.select_set(True)
-            bpy.context.view_layer.objects.active = low_obj
-            if not high_obj.select_get() or not low_obj.select_get():
-                raise RuntimeError(
-                    f"Cannot select high={high_obj.name!r} / low={low_obj.name!r} for Cycles bake "
-                    "(check if their collection is excluded from the active ViewLayer)."
-                )
-            bpy.ops.object.bake(type=btype)
+        if reunwrap:
+            uv_mod.unwrap_mesh_uv(
+                low_obj,
+                method=uv_method,
+                margin=uv_margin,
+                uv_v_max=uv_v_max,
+            )
+        elif not low_obj.data.uv_layers:
+            raise ValueError(
+                f"Mesh {low_obj.name!r} has no UV layer and reunwrap=False; unwrap via unwrap_uv.py first."
+            )
 
-            if ch == "albedo" and (
-                color_gain != (1.0, 1.0, 1.0)
-                or abs(color_gamma - 1.0) > 1e-3
-                or dark_fill_rgb is not None
-                or bright_clamp_luma is not None
-            ):
-                buf = np.empty(res * res * 4, dtype=np.float32)
-                img.pixels.foreach_get(buf)
-                px = buf.reshape((-1, 4))
-                luma = 0.2126 * px[:, 0] + 0.7152 * px[:, 1] + 0.0722 * px[:, 2]
-                fill = np.array(dark_fill_rgb, dtype=np.float32)[None, :] if dark_fill_rgb is not None else None
-                if fill is not None:
-                    mask = np.clip((0.15 - luma) / 0.08, 0.0, 1.0)[:, None]
-                    px[:, :3] = px[:, :3] * (1.0 - mask) + fill * mask
-                if bright_clamp_luma is not None:
+        mat = bpy.data.materials.new(f"Mat_{tex_prefix}")
+        mat.use_nodes = True
+        nt = mat.node_tree
+        nt.nodes.clear()
+        out_n = nt.nodes.new("ShaderNodeOutputMaterial")
+        bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+        nt.links.new(bsdf.outputs["BSDF"], out_n.inputs["Surface"])
+
+        # Isolate [mat] during Cycles bake so multi-slot meshes never skip faces or overwrite sibling materials' images
+        low_obj.data.materials.clear()
+        low_obj.data.materials.append(mat)
+        for p in low_obj.data.polygons:
+            p.material_index = 0
+        low_obj.active_material_index = 0
+
+        scene.render.engine = "CYCLES"
+        scene.cycles.device = "CPU"
+        scene.cycles.samples = int(samples)
+        scene.render.bake.use_selected_to_active = True
+        scene.render.bake.cage_extrusion = cage_extrusion
+        scene.render.bake.max_ray_distance = cage_extrusion * 3.0
+        scene.render.bake.margin = int(bake_margin)
+
+        for ch, btype, cspace, emit_socket in channels:
+            restores = convert_high_material_socket_to_emit(high_obj, emit_socket) if emit_socket else []
+            try:
+                img = bpy.data.images.new(f"{tex_prefix}_{ch}", width=res, height=res, alpha=False)
+                img.colorspace_settings.name = cspace
+                tex_n = nt.nodes.new("ShaderNodeTexImage")
+                tex_n.image = img
+                for n in nt.nodes:
+                    n.select = False
+                tex_n.select = True
+                nt.nodes.active = tex_n
+
+                bpy.ops.object.select_all(action="DESELECT")
+                high_obj.hide_viewport = False
+                high_obj.hide_render = False
+                high_obj.hide_set(False)
+                low_obj.hide_viewport = False
+                low_obj.hide_render = False
+                low_obj.hide_set(False)
+                high_obj.select_set(True)
+                low_obj.select_set(True)
+                bpy.context.view_layer.objects.active = low_obj
+                if not high_obj.select_get() or not low_obj.select_get():
+                    raise RuntimeError(
+                        f"Cannot select high={high_obj.name!r} / low={low_obj.name!r} for Cycles bake "
+                        "(check if their collection is excluded from the active ViewLayer)."
+                    )
+                bpy.ops.object.bake(type=btype)
+
+                if ch == "albedo" and (
+                    color_gain != (1.0, 1.0, 1.0)
+                    or abs(color_gamma - 1.0) > 1e-3
+                    or dark_fill_rgb is not None
+                    or bright_clamp_luma is not None
+                ):
+                    buf = np.empty(res * res * 4, dtype=np.float32)
+                    img.pixels.foreach_get(buf)
+                    px = buf.reshape((-1, 4))
+                    luma = 0.2126 * px[:, 0] + 0.7152 * px[:, 1] + 0.0722 * px[:, 2]
+                    fill = np.array(dark_fill_rgb, dtype=np.float32)[None, :] if dark_fill_rgb is not None else None
                     if fill is not None:
-                        bmask = np.clip((luma - bright_clamp_luma) / 0.06, 0.0, 1.0)[:, None]
-                        px[:, :3] = px[:, :3] * (1.0 - bmask) + fill * bmask
-                        sat = px[:, :3].max(axis=1) - px[:, :3].min(axis=1)
-                        fmask = np.clip((luma - (bright_clamp_luma - 0.04)) / 0.05, 0.0, 1.0) * np.clip(
-                            (0.045 - sat) / 0.025, 0.0, 1.0
-                        )
-                        px[:, :3] = px[:, :3] * (1.0 - fmask[:, None]) + fill * fmask[:, None]
-                    else:
-                        over = luma > bright_clamp_luma
-                        scale_c = np.where(over, bright_clamp_luma / np.maximum(luma, 1e-6), 1.0)[:, None]
-                        px[:, :3] = np.clip(px[:, :3] * scale_c, 0.0, 1.0)
-                if color_gain != (1.0, 1.0, 1.0) or abs(color_gamma - 1.0) > 1e-3:
-                    for ci in range(3):
-                        px[:, ci] = np.clip((np.maximum(px[:, ci], 0.0) ** color_gamma) * color_gain[ci], 0.0, 1.0)
-                img.pixels.foreach_set(px.ravel())
+                        mask = np.clip((0.15 - luma) / 0.08, 0.0, 1.0)[:, None]
+                        px[:, :3] = px[:, :3] * (1.0 - mask) + fill * mask
+                    if bright_clamp_luma is not None:
+                        if fill is not None:
+                            bmask = np.clip((luma - bright_clamp_luma) / 0.06, 0.0, 1.0)[:, None]
+                            px[:, :3] = px[:, :3] * (1.0 - bmask) + fill * bmask
+                            sat = px[:, :3].max(axis=1) - px[:, :3].min(axis=1)
+                            fmask = np.clip((luma - (bright_clamp_luma - 0.04)) / 0.05, 0.0, 1.0) * np.clip(
+                                (0.045 - sat) / 0.025, 0.0, 1.0
+                            )
+                            px[:, :3] = px[:, :3] * (1.0 - fmask[:, None]) + fill * fmask[:, None]
+                        else:
+                            over = luma > bright_clamp_luma
+                            scale_c = np.where(over, bright_clamp_luma / np.maximum(luma, 1e-6), 1.0)[:, None]
+                            px[:, :3] = np.clip(px[:, :3] * scale_c, 0.0, 1.0)
+                    if color_gain != (1.0, 1.0, 1.0) or abs(color_gamma - 1.0) > 1e-3:
+                        for ci in range(3):
+                            px[:, ci] = np.clip((np.maximum(px[:, ci], 0.0) ** color_gamma) * color_gain[ci], 0.0, 1.0)
+                    img.pixels.foreach_set(px.ravel())
 
-            if ch == "roughness" and roughness_range is not None:
-                r_min, r_max = roughness_range
-                r_mid = 0.5 * (r_min + r_max)
-                buf = np.empty(res * res * 4, dtype=np.float32)
-                img.pixels.foreach_get(buf)
-                px = buf.reshape((-1, 4))
-                missed_thr = min(0.08, max(1e-3, r_min * 0.5))
-                missed = px[:, 0] < missed_thr
-                px[missed, :3] = r_mid
-                px[:, :3] = np.clip(px[:, :3], r_min, r_max)
-                px[:, 3] = 1.0
-                img.pixels.foreach_set(px.ravel())
+                if ch == "roughness" and roughness_range is not None:
+                    r_min, r_max = roughness_range
+                    r_mid = 0.5 * (r_min + r_max)
+                    buf = np.empty(res * res * 4, dtype=np.float32)
+                    img.pixels.foreach_get(buf)
+                    px = buf.reshape((-1, 4))
+                    missed_thr = min(0.08, max(1e-3, r_min * 0.5))
+                    missed = px[:, 0] < missed_thr
+                    px[missed, :3] = r_mid
+                    px[:, :3] = np.clip(px[:, :3], r_min, r_max)
+                    px[:, 3] = 1.0
+                    img.pixels.foreach_set(px.ravel())
 
-            if ch == "normal" and fix_missed_normals:
-                buf = np.empty(res * res * 4, dtype=np.float32)
-                img.pixels.foreach_get(buf)
-                px = buf.reshape((-1, 4))
-                bad_n = (px[:, 2] < 0.55) | ((px[:, 0] + px[:, 1] + px[:, 2]) < 0.30)
-                px[bad_n, 0] = 0.5
-                px[bad_n, 1] = 0.5
-                px[bad_n, 2] = 1.0
-                px[:, 3] = 1.0
-                img.pixels.foreach_set(px.ravel())
+                if ch == "normal" and fix_missed_normals:
+                    buf = np.empty(res * res * 4, dtype=np.float32)
+                    img.pixels.foreach_get(buf)
+                    px = buf.reshape((-1, 4))
+                    bad_n = (px[:, 2] < 0.55) | ((px[:, 0] + px[:, 1] + px[:, 2]) < 0.30)
+                    px[bad_n, 0] = 0.5
+                    px[bad_n, 1] = 0.5
+                    px[bad_n, 2] = 1.0
+                    px[:, 3] = 1.0
+                    img.pixels.foreach_set(px.ravel())
 
-            fpath = tex_dir_p / f"{tex_prefix}_{ch}.png"
-            img.filepath_raw = str(fpath)
-            img.file_format = "PNG"
-            img.save()
-            imgs[ch] = (img, tex_n)
-            saved_paths[ch] = fpath
-            print(f"[BAKE] Saved {fpath}", flush=True)
-        finally:
-            if restores:
-                restore_high_materials(restores)
+                fpath = tex_dir_p / f"{tex_prefix}_{ch}.png"
+                img.filepath_raw = str(fpath)
+                img.file_format = "PNG"
+                img.save()
+                imgs[ch] = (img, tex_n)
+                saved_paths[ch] = fpath
+                print(f"[BAKE] Saved {fpath}", flush=True)
+            finally:
+                if restores:
+                    restore_high_materials(restores)
+        bake_succeeded = True
+    finally:
+        if not bake_succeeded:
+            low_obj.data.materials.clear()
+            for m_prev in prev_materials:
+                low_obj.data.materials.append(m_prev)
+            for p, midx in zip(low_obj.data.polygons, prev_poly_mats, strict=True):
+                p.material_index = midx
+            low_obj.active_material_index = prev_active_mat_idx
+        elif keep_materials and prev_materials:
+            low_obj.data.materials.clear()
+            for idx, m_prev in enumerate(prev_materials):
+                low_obj.data.materials.append(mat if idx == prev_active_mat_idx else m_prev)
+            for p, midx in zip(low_obj.data.polygons, prev_poly_mats, strict=True):
+                p.material_index = midx
+            low_obj.active_material_index = prev_active_mat_idx
+        (
+            scene.render.engine,
+            scene.cycles.device,
+            scene.cycles.samples,
+            scene.render.bake.use_selected_to_active,
+            scene.render.bake.cage_extrusion,
+            scene.render.bake.max_ray_distance,
+            scene.render.bake.margin,
+        ) = prev_render_state
+        for nm, (hv, hr, hg) in prev_vis.items():
+            if nm in bpy.data.objects:
+                o = bpy.data.objects[nm]
+                o.hide_viewport = hv
+                o.hide_render = hr
+                o.hide_set(hg)
+        rc.restore_blender_selection_state(prev_active, prev_mode, prev_selected)
 
     nt.links.new(imgs["albedo"][1].outputs["Color"], bsdf.inputs["Base Color"])
     if pack_orm:
-        # Pack R=AO, G=Roughness, B=Metallic into one glTF 2.0-ready ORM image & wire via Separate Color!
-        orm_img = bpy.data.images.new(f"{tex_prefix}_orm", width=res, height=res, alpha=False)
-        orm_img.colorspace_settings.name = "Non-Color"
-        orm_rgba = np.ones((res * res, 4), dtype=np.float32)
-
-        def _read_r(key: str, default_val: float) -> np.ndarray:
+        # Delegate ORM channel packing to pure-NumPy `pack_pbr_orm.pack_orm_arrays` (SSOT)
+        def _read_r_2d(key: str) -> np.ndarray | None:
             if key not in imgs:
-                return np.full(res * res, default_val, dtype=np.float32)
+                return None
             buf = np.empty(res * res * 4, dtype=np.float32)
             imgs[key][0].pixels.foreach_get(buf)
-            return buf.reshape((-1, 4))[:, 0]
+            return buf.reshape((res, res, 4))[:, :, 0]
 
-        orm_rgba[:, 0] = _read_r("ao", 1.0)
-        orm_rgba[:, 1] = _read_r("roughness", 0.75)
-        orm_rgba[:, 2] = _read_r("metallic", 0.0)
+        orm_rgb_u8 = orm_mod.pack_orm_arrays(
+            ao=_read_r_2d("ao"),
+            roughness=_read_r_2d("roughness"),
+            metallic=_read_r_2d("metallic"),
+            size=(res, res),
+        )
+        orm_img = bpy.data.images.new(f"{tex_prefix}_orm", width=res, height=res, alpha=False)
+        orm_img.colorspace_settings.name = "Non-Color"
+        orm_rgba = np.ones((res, res, 4), dtype=np.float32)
+        orm_rgba[:, :, :3] = orm_rgb_u8.astype(np.float32) / 255.0
         orm_img.pixels.foreach_set(orm_rgba.ravel())
         orm_path = tex_dir_p / f"{tex_prefix}_orm.png"
         orm_img.filepath_raw = str(orm_path)
@@ -532,7 +696,7 @@ def unwrap_and_cycles_bake_pbr(
 
 
 def main() -> None:
-    check_blender_version()
+    rc.check_blender_version()
 
     argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
     ap = argparse.ArgumentParser(
@@ -544,8 +708,11 @@ def main() -> None:
     ap.add_argument("--tex-prefix", required=True, help="Single-segment output texture prefix (e.g. asset_body)")
     ap.add_argument("--tex-dir", required=True, help="Output directory for baked PBR & ORM PNG maps")
     ap.add_argument("--blend-out", default="", help="Optional output .blend path with wired baked PBR/ORM material")
-    ap.add_argument("--res", type=int, default=2048, help="Bake resolution in pixels (default: 2048)")
-    ap.add_argument("--cage-extrusion", type=float, default=0.05, help="Cycles ray cage extrusion in meters (default: 0.05)")
+    ap.add_argument("--bake-profile", default="", help="Optional declarative BakeProfile JSON (color_gain, roughness_range, samples, etc.)")
+    ap.add_argument("--res", type=int, default=None, help="Bake resolution in pixels (default: 2048 or BakeProfile)")
+    ap.add_argument("--cage-extrusion", type=float, default=None, help="Cycles ray cage extrusion in meters (default: 0.05 or BakeProfile)")
+    ap.add_argument("--samples", type=int, default=None, help="Cycles bake sample count (default: 8 or BakeProfile)")
+    ap.add_argument("--bake-margin", type=int, default=None, help="Bake dilation margin in pixels (default: 16 or BakeProfile)")
     ap.add_argument(
         "--no-reunwrap",
         action="store_true",
@@ -554,15 +721,30 @@ def main() -> None:
     ap.add_argument(
         "--uv-method",
         choices=uv_mod.VALID_UV_METHODS,
-        default="smart",
-        help="UV unwrap method when re-unwrapping (default: smart)",
+        default=None,
+        help="UV unwrap method when re-unwrapping (default: smart or BakeProfile)",
     )
-    ap.add_argument("--uv-margin", type=float, default=0.008, help="UV island margin when re-unwrapping (default: 0.008)")
-    ap.add_argument("--uv-v-max", type=float, default=1.0, help="Max V cap in (0, 1] when re-unwrapping (default: 1.0)")
+    ap.add_argument("--uv-margin", type=float, default=None, help="UV island margin when re-unwrapping (default: 0.008 or BakeProfile)")
+    ap.add_argument("--uv-v-max", type=float, default=None, help="Max V cap in (0, 1] when re-unwrapping (default: 1.0 or BakeProfile)")
     ap.add_argument("--bake-metallic", action="store_true", help="Also bake Metallic channel via Cycles EMIT")
     ap.add_argument("--no-ao", action="store_true", help="Skip Ambient Occlusion bake")
     ap.add_argument("--no-orm", action="store_true", help="Skip glTF 2.0 ORM channel packing (*_orm.png)")
+    ap.add_argument("--keep-materials", action="store_true", help="Replace only active material slot on --low instead of clearing all slots")
     args = ap.parse_args(argv)
+
+    bp = load_bake_profile(args.bake_profile) if args.bake_profile else {}
+    res = int(args.res if args.res is not None else bp.get("res", 2048))
+    cage_extrusion = float(args.cage_extrusion if args.cage_extrusion is not None else bp.get("cage_extrusion", 0.05))
+    samples = int(args.samples if args.samples is not None else bp.get("samples", 8))
+    bake_margin = int(args.bake_margin if args.bake_margin is not None else bp.get("bake_margin", 16))
+    reunwrap = False if args.no_reunwrap else bool(bp.get("reunwrap", True))
+    uv_method = str(args.uv_method if args.uv_method is not None else bp.get("uv_method", "smart"))
+    uv_margin = float(args.uv_margin if args.uv_margin is not None else bp.get("uv_margin", 0.008))
+    uv_v_max = float(args.uv_v_max if args.uv_v_max is not None else bp.get("uv_v_max", 1.0))
+    bake_metallic = bool(args.bake_metallic or bp.get("bake_metallic", False))
+    bake_ao = False if args.no_ao else bool(bp.get("bake_ao", True))
+    pack_orm = False if args.no_orm else bool(bp.get("pack_orm", True))
+    keep_materials = bool(args.keep_materials or bp.get("keep_materials", False))
 
     in_p = Path(args.blend_in)
     if in_p.suffix.lower() != ".blend":
@@ -575,12 +757,16 @@ def main() -> None:
         raise ValueError(f"--high and --low must be distinct objects, both were {args.high!r}")
     if not args.tex_prefix or "/" in args.tex_prefix or "\\" in args.tex_prefix or ".." in args.tex_prefix:
         raise ValueError(f"--tex-prefix must be a clean single filename segment, got {args.tex_prefix!r}")
-    if args.res < 16:
-        raise ValueError(f"--res must be >= 16, got {args.res}")
-    if not math.isfinite(args.cage_extrusion) or args.cage_extrusion < 0.0:
-        raise ValueError(f"--cage-extrusion must be finite and >= 0.0, got {args.cage_extrusion}")
-    if not args.no_reunwrap:
-        uv_mod.validate_unwrap_params(method=args.uv_method, margin=args.uv_margin, uv_v_max=args.uv_v_max)
+    if res < 16:
+        raise ValueError(f"--res must be >= 16, got {res}")
+    if samples < 1:
+        raise ValueError(f"--samples must be >= 1, got {samples}")
+    if bake_margin < 0:
+        raise ValueError(f"--bake-margin must be >= 0, got {bake_margin}")
+    if not math.isfinite(cage_extrusion) or cage_extrusion < 0.0:
+        raise ValueError(f"--cage-extrusion must be finite and >= 0.0, got {cage_extrusion}")
+    if reunwrap:
+        uv_mod.validate_unwrap_params(method=uv_method, margin=uv_margin, uv_v_max=uv_v_max)
 
     bpy.ops.wm.open_mainfile(filepath=str(in_p))
     high_obj = bpy.data.objects.get(args.high)
@@ -595,15 +781,25 @@ def main() -> None:
         low_obj=low_obj,
         tex_prefix=args.tex_prefix,
         tex_dir=args.tex_dir,
-        res=args.res,
-        cage_extrusion=args.cage_extrusion,
-        uv_v_max=args.uv_v_max,
-        bake_metallic=args.bake_metallic,
-        bake_ao=not args.no_ao,
-        pack_orm=not args.no_orm,
-        reunwrap=not args.no_reunwrap,
-        uv_method=args.uv_method,
-        uv_margin=args.uv_margin,
+        res=res,
+        cage_extrusion=cage_extrusion,
+        color_gain=bp.get("color_gain", (1.0, 1.0, 1.0)),
+        color_gamma=float(bp.get("color_gamma", 1.0)),
+        dark_fill_rgb=bp.get("dark_fill_rgb"),
+        bright_clamp_luma=bp.get("bright_clamp_luma"),
+        uv_v_max=uv_v_max,
+        roughness_range=bp.get("roughness_range"),
+        specular_ior=bp.get("specular_ior"),
+        fix_missed_normals=bool(bp.get("fix_missed_normals", False)),
+        bake_metallic=bake_metallic,
+        bake_ao=bake_ao,
+        pack_orm=pack_orm,
+        reunwrap=reunwrap,
+        uv_method=uv_method,
+        uv_margin=uv_margin,
+        samples=samples,
+        bake_margin=bake_margin,
+        keep_materials=keep_materials,
     )
 
     if args.blend_out:

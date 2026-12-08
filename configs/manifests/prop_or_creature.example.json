@@ -3,7 +3,7 @@
   "jobs": [
     {
       "name": "raw_quadruped_tiger",
-      "asset_type": "creature",
+      "asset_role": "creature",
       "views": ["tiger_front.png", "tiger_left.png", "tiger_back.png", "tiger_right.png"],
       "target_faces": 100000,
       "tex_size": 2048,
@@ -11,7 +11,7 @@
     },
     {
       "name": "raw_prop_lantern",
-      "asset_type": "prop",
+      "asset_role": "prop",
       "views": ["lantern_front.png", "lantern_side.png", "lantern_back.png", "lantern_side.png"],
       "target_faces": 25000,
       "tex_size": 1024,

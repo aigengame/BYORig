@@ -5,7 +5,7 @@ Pure Python (Pillow + NumPy; zero Blender required). Works for humanoids, quadru
 garments, weapons, and props:
   1. Auto-segments horizontal multi-view turnaround sheets into N equal-scale square views.
   2. Computes cross-view vertical alignment spread (crown/top & sole/bottom).
-  3. When `--asset-type humanoid`, also measures armpit 3-segment clearance & A-Pose arm abduction angle.
+  3. When `--asset-role body`, also measures armpit 3-segment clearance & A-Pose arm abduction angle.
 """
 from __future__ import annotations
 
@@ -101,7 +101,7 @@ def split_turnaround_sheet(
     sheet_path: Path,
     out_dir: Path,
     view_names: list[str],
-    asset_type: str = "prop",
+    asset_role: str = "prop",
     size: int = 1024,
     bg_threshold: float = 0.07,
     min_width_px: int = 80,
@@ -134,7 +134,7 @@ def split_turnaround_sheet(
     max_w = max(x1 - x0 for x0, _, x1, _ in boxes)
     pad_box = int(max(max_h, max_w) * pad_ratio)
 
-    effective_anchor = ("bottom" if asset_type in ("humanoid", "quadruped") else "center") if anchor == "auto" else anchor
+    effective_anchor = ("bottom" if asset_role in ("body", "creature") else "center") if anchor == "auto" else anchor
     view_info = {}
     for (x0, y0, x1, y1), nm in zip(boxes, view_names, strict=True):
         h_fig = y1 - y0 + 1
@@ -159,18 +159,18 @@ def split_turnaround_sheet(
 
     metrics: dict = {
         "sheet": str(sheet_path),
-        "asset_type": asset_type,
+        "asset_role": asset_role,
         "anchor": effective_anchor,
         "views": view_info,
         "top_alignment_spread_pct": round(top_spread_pct, 2),
         "bottom_alignment_spread_pct": round(bot_spread_pct, 2),
     }
-    if asset_type == "humanoid":
+    if asset_role == "body":
         x0, y0, x1, y1 = boxes[0]
         h_metrics = measure_humanoid_front_apose(fg[y0 : y1 + 1, x0:x1])
         metrics.update(h_metrics)
         print(
-            f"[GATE1-HUMANOID] armpit_3seg={h_metrics['armpit_3seg_slices']}/19 | "
+            f"[GATE1-BODY] armpit_3seg={h_metrics['armpit_3seg_slices']}/19 | "
             f"arm_abduction L={h_metrics['arm_abduction_deg_left']} deg, R={h_metrics['arm_abduction_deg_right']} deg",
             flush=True,
         )
@@ -187,7 +187,7 @@ def main() -> None:
         default="front,left,back,right",
         help="Comma-separated view suffixes (e.g. front,left,back,right or front,back,side)",
     )
-    ap.add_argument("--asset-type", choices=("humanoid", "quadruped", "prop"), default="prop")
+    ap.add_argument("--asset-role", choices=("body", "garment", "prop", "creature"), default="prop")
     ap.add_argument("--anchor", choices=("auto", "bottom", "center"), default="auto")
     ap.add_argument("--size", type=int, default=1024, help="Output square image resolution (default: 1024)")
     ap.add_argument("--bg-threshold", type=float, default=0.07)
@@ -214,7 +214,7 @@ def main() -> None:
         sheet_path=Path(args.sheet),
         out_dir=out_dir,
         view_names=view_names,
-        asset_type=args.asset_type,
+        asset_role=args.asset_role,
         size=args.size,
         bg_threshold=args.bg_threshold,
         min_width_px=args.min_width_px,
