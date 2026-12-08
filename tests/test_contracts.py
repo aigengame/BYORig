@@ -56,14 +56,26 @@ def test_rig_profile_contract_matches_byomocap_schema() -> None:
     assert prof["def_bones"]["root"] == "DEF-root"
     assert prof["ctrl_prefixes"] == {"body_ctrl": "CTRL-", "finger_ctrl": "CTRL-", "finger_def": "DEF-"}
     assert prof["export_names"] == {"model": "chr_hero_base.glb", "anims": "anim_hero_combat.glb"}
+    assert prof["weapon_spec"]["weapon_socket"] == "DEF-weapon_root"
+    assert "weapon_bone" not in prof["weapon_spec"]
     assert prof["weapon_spec"]["ctrl_weapon_bone"] == "CTRL-weapon"
     assert prof["engine_contract"] == {
+        "def_prefix": "DEF-",
         "pure_lbs_preserve_volume": False,
         "pure_lbs_max_weights": rc.DEFAULT_PURE_LBS_MAX_WEIGHTS,
         "weapon_socket": "DEF-weapon_root",
         "animations_importer": "animation_library",
         "godot_humanoid_retarget": False,
     }
+
+    # Legacy weapon_spec.weapon_bone must fail closed (direct contract switch)
+    with pytest.raises(ValueError, match="weapon_socket"):
+        rc.build_byomocap_rig_profile(
+            name="legacy_bone",
+            armature_name="Legacy_Rig",
+            archetype="biped_weapon",
+            weapon_spec={"enabled": True, "weapon_bone": "DEF-weapon_root"},
+        )
 
     # Path traversal in export_names must fail fast
     with pytest.raises(ValueError, match="single-segment"):
@@ -73,7 +85,7 @@ def test_rig_profile_contract_matches_byomocap_schema() -> None:
             export_names={"model": "../escape.glb"},
         )
 
-    # Unarmed biped & custom/None weapon_bone normalization
+    # Unarmed biped & custom/None weapon_socket normalization
     unarmed = rc.build_byomocap_rig_profile(
         name="citizen_unarmed",
         armature_name="Citizen_Rig",
@@ -88,7 +100,7 @@ def test_rig_profile_contract_matches_byomocap_schema() -> None:
         name="guard_null_bone",
         armature_name="Guard_Rig",
         archetype="biped_weapon",
-        weapon_spec={"enabled": True, "weapon_bone": None},
+        weapon_spec={"enabled": True, "weapon_socket": None},
     )
     assert null_bone["engine_contract"]["weapon_socket"] == "DEF-weapon_root"
 
@@ -96,11 +108,12 @@ def test_rig_profile_contract_matches_byomocap_schema() -> None:
         name="knight_sword",
         armature_name="Knight_Rig",
         archetype="biped_weapon",
-        weapon_spec={"enabled": True, "weapon_bone": "DEF-weapon_r"},
+        weapon_spec={"enabled": True, "weapon_socket": "DEF-weapon_r"},
     )
+    assert custom_bone["weapon_spec"]["weapon_socket"] == "DEF-weapon_r"
     assert custom_bone["engine_contract"]["weapon_socket"] == "DEF-weapon_r"
 
-    # Quadruped omits humanoid fields (smpl_to_ctrl, footwear_meshes, ctrl_prefixes), emits ctrl_bones + stance
+    # Quadruped omits humanoid fields (smpl_to_ctrl, footwear_meshes, ctrl_prefixes), emits ctrl_bones + stance + def_prefix
     q_prof = rc.build_byomocap_rig_profile(
         name="feline_quadruped",
         armature_name="Quadruped_Rig",
@@ -118,6 +131,7 @@ def test_rig_profile_contract_matches_byomocap_schema() -> None:
     assert q_prof["archetype"] == "quadruped"
     assert q_prof["weapon_spec"] == {"enabled": False}
     assert q_prof["engine_contract"] == {
+        "def_prefix": "DEF-",
         "pure_lbs_preserve_volume": False,
         "pure_lbs_max_weights": rc.DEFAULT_PURE_LBS_MAX_WEIGHTS,
         "weapon_socket": "",
@@ -237,9 +251,101 @@ def test_extract_armature_rig_profile_quadruped_dynamic_and_bake_profile_validat
     assert q_prof["def_bones"]["elbow_helper.L"] == "DEF-elbow_helper.L"
     assert q_prof["ctrl_bones"]["tail.001"] == "tail.001"
     assert q_prof["ctrl_bones"]["jaw"] == "jaw"
+    assert q_prof["engine_contract"]["def_prefix"] == "DEF-"
     assert "smpl_to_ctrl" not in q_prof
     assert "footwear_meshes" not in q_prof
     assert "ctrl_prefixes" not in q_prof
+
+    # 1b. resolve_audit_rom_context precedence (CLI > RigProfile > RigSpec) & legacy weapon_bone rejection
+    rp_file = tmp_path / "hero_prof.json"
+    rp_file.write_text(
+        json.dumps(
+            {
+                "name": "hero",
+                "archetype": "biped_weapon",
+                "armature_name": "Hero_Rig",
+                "character_mesh_prefix": "Hero_",
+                "weapon_mesh_name": "Hero_Staff",
+                "weapon_spec": {"enabled": True, "weapon_socket": "DEF-weapon_root", "length_m": 2.14},
+                "export_names": {"model": "chr_hero_base.glb"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    ctx_prof = rc.resolve_audit_rom_context(default_archetype="biped_weapon", rig_profile_path=rp_file)
+    assert ctx_prof["armature_name"] == "Hero_Rig"
+    assert ctx_prof["mesh_prefix"] == "Hero_"
+    assert ctx_prof["weapon_mesh_name"] == "Hero_Staff"
+    assert ctx_prof["export_names"] == {"model": "chr_hero_base.glb"}
+
+    ctx_override = rc.resolve_audit_rom_context(
+        default_archetype="biped_weapon",
+        rig_profile_path=rp_file,
+        rig_spec={
+            "archetype": "biped_weapon",
+            "armature_name": "Spec_Rig",
+            "character_mesh_prefix": "Spec_",
+            "weapon_mesh_name": "Spec_Staff",
+            "weapon_spec": {"enabled": True, "weapon_socket": "DEF-weapon_r", "length_m": 1.8},
+        },
+        armature_name="CLI_Rig",
+        mesh_prefix="CLI_",
+    )
+    assert ctx_override["armature_name"] == "CLI_Rig"
+    assert ctx_override["mesh_prefix"] == "CLI_"
+    assert ctx_override["weapon_mesh_name"] == "Spec_Staff"
+    assert ctx_override["weapon_spec"]["weapon_socket"] == "DEF-weapon_r"
+
+    # Isolated RigProfile > RigSpec lookup precedence (no CLI override) & biped_unarmed does not inherit armed weapon_spec
+    ctx_prec = rc.resolve_audit_rom_context(
+        default_archetype="biped_weapon",
+        rig_profile_path=rp_file,
+        rig_spec={
+            "archetype": "biped_unarmed",
+            "armature_name": "Spec_Rig",
+            "character_mesh_prefix": "Spec_",
+        },
+    )
+    assert ctx_prec["armature_name"] == "Hero_Rig"
+    assert ctx_prec["mesh_prefix"] == "Hero_"
+    assert ctx_prec["archetype"] == "biped_unarmed"
+    assert ctx_prec["weapon_spec"] == {"enabled": False}
+    assert ctx_prec["weapon_mesh_name"] == ""
+
+    # Quadruped stance/tail_segments & RigSpec legacy weapon_bone rejection
+    ctx_quad = rc.resolve_audit_rom_context(
+        default_archetype="quadruped",
+        rig_spec={
+            "archetype": "quadruped",
+            "armature_name": "Tiger_Rig",
+            "character_mesh_prefix": "Tiger_",
+            "stance": "plantigrade",
+            "tail_segments": 4,
+        },
+    )
+    assert ctx_quad["armature_name"] == "Tiger_Rig"
+    assert ctx_quad["stance"] == "plantigrade"
+    assert ctx_quad["tail_segments"] == 4
+
+    with pytest.raises(ValueError, match="weapon_socket"):
+        rc.resolve_audit_rom_context(
+            default_archetype="biped_weapon",
+            rig_spec={"weapon_spec": {"enabled": True, "weapon_bone": "DEF-weapon_root"}},
+        )
+
+    # Bundled biped RigSpec example conforms strictly to weapon_socket (zero weapon_bone)
+    biped_ex = json.loads((REPO_ROOT / "configs/landmarks/biped_humanoid.example.json").read_text(encoding="utf-8"))
+    assert "weapon_bone" not in biped_ex["weapon_spec"]
+    assert biped_ex["weapon_spec"]["weapon_socket"] == "DEF-weapon_root"
+    rc.validate_weapon_spec_keys(biped_ex["weapon_spec"])
+
+    legacy_rp = tmp_path / "legacy_prof.json"
+    legacy_rp.write_text(
+        json.dumps({"weapon_spec": {"enabled": True, "weapon_bone": "DEF-weapon_root"}}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="weapon_socket"):
+        rc.load_rig_profile(legacy_rp)
 
     # 2. load_bake_profile rejects nulls, string 3-tuples, and out-of-bounds values
     for mod_name in ("bpy", "bmesh", "mathutils"):

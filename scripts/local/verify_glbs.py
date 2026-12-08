@@ -5,9 +5,9 @@ Validates exported glTF 2.0 deliverables directly against a `RigProfile` (`--rig
 or explicit CLI expectations for both humanoid and non-humanoid game assets:
   - `--model <glb>`: Verifies pure `DEF-*` skeleton (0 CTRL/MCH/ORG leaks), Pure-LBS `<= 4`
     bone weights per vertex (forbids `JOINTS_1`/`WEIGHTS_1`), optional `TANGENT` attributes,
-    optional weapon socket parent invariant (`DEF-weapon_root -> DEF-spine.001`), and animation count.
+    optional WeaponSocket parent invariant (`DEF-weapon_root -> DEF-spine.001`), and animation count.
   - `--anims <glb>`: Verifies animation-only `.glb` (0 meshes, pure `DEF-*` joints catching
-    CTRL/MCH/ORG/WGT/`root` leaks, expected clips, optional weapon socket track check).
+    CTRL/MCH/ORG/WGT/`root` leaks, expected clips, optional WeaponSocket track check).
   - `--prop <glb>`: Verifies standalone static prop/weapon `.glb` (mesh count, optional `TANGENT`,
     and node-transformed Y-up bounding-box extents).
 """
@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import struct
 from pathlib import Path
 
@@ -149,9 +150,10 @@ def verify_rigged_model(
     def_prefix: str = "DEF-",
     expected_joints: int | None = None,
     expected_meshes: int | None = None,
-    attach_bone: str = "",
-    attach_parent: str = "",
+    weapon_socket: str = "",
+    weapon_parent: str = "",
     allow_animations: bool = False,
+    expected_anims: list[str] | None = None,
     *,
     require_pure_lbs_4weights: bool = True,
     require_tangents: bool = False,
@@ -168,11 +170,11 @@ def verify_rigged_model(
     if expected_joints is not None and len(joints) != expected_joints:
         raise AssertionError(f"Joint count mismatch in {path.name}: got {len(joints)}, expected {expected_joints}")
 
-    attach_actual_parent = None
-    if attach_bone:
+    weapon_actual_parent = None
+    if weapon_socket:
         pm = parent_map(g)
-        _, attach_actual_parent = _verify_weapon_socket_parent(
-            nodes, pm, attach_bone, attach_parent, path.name, require_parent=True
+        _, weapon_actual_parent = _verify_weapon_socket_parent(
+            nodes, pm, weapon_socket, weapon_parent, path.name, require_parent=True
         )
 
     mesh_objs = g.get("meshes", [])
@@ -205,8 +207,17 @@ def verify_rigged_model(
                     )
 
     anims = g.get("animations", [])
+    if expected_anims and not allow_animations:
+        raise ValueError(
+            f"expected_anims={expected_anims!r} requires allow_animations=True when verifying {path.name}."
+        )
     if not allow_animations and len(anims) != 0:
         raise AssertionError(f"Model GLB {path.name} should have 0 animations, got {len(anims)}")
+    anim_names = sorted(a.get("name", "") for a in anims)
+    if allow_animations and expected_anims:
+        missing = set(expected_anims) - set(anim_names)
+        if missing:
+            raise AssertionError(f"Missing animations in {path.name}: {sorted(missing)}")
 
     return {
         "file": str(path),
@@ -214,8 +225,9 @@ def verify_rigged_model(
         "meshes": len(meshes),
         "mesh_names": meshes,
         "animations": len(anims),
-        "attach_bone": attach_bone or None,
-        "attach_parent": attach_actual_parent,
+        "animation_names": anim_names,
+        "weapon_socket": weapon_socket or None,
+        "weapon_parent": weapon_actual_parent,
         "pure_lbs_4weights_ok": pure_lbs_4weights_ok,
         "tangents_all_present": tangents_all_present if checked_prims > 0 else None,
         "status": "PASS",
@@ -227,10 +239,10 @@ def verify_anims_glb(
     def_prefix: str = "DEF-",
     expected_joints: int | None = None,
     expected_anims: list[str] | None = None,
-    attach_bone: str = "",
-    attach_parent: str = "",
-    require_attach_track: bool = False,
-    attach_track_exempt: set[str] | None = None,
+    weapon_socket: str = "",
+    weapon_parent: str = "",
+    require_weapon_socket_track: bool = False,
+    weapon_socket_track_exempt: set[str] | None = None,
 ) -> dict:
     g = read_glb_json(path)
     nodes = g.get("nodes", [])
@@ -267,11 +279,15 @@ def verify_anims_glb(
     if len(g.get("meshes", [])) != 0:
         raise AssertionError(f"Anims GLB {path.name} must have 0 meshes, got {len(g.get('meshes', []))}")
 
-    attach_idx = None
-    attach_actual_parent = None
-    if attach_bone:
-        attach_idx, attach_actual_parent = _verify_weapon_socket_parent(
-            nodes, pm, attach_bone, attach_parent, path.name, require_parent=False
+    if require_weapon_socket_track and not weapon_socket:
+        raise ValueError(
+            f"require_weapon_socket_track=True requires a non-empty weapon_socket when verifying {path.name}."
+        )
+    socket_idx = None
+    weapon_actual_parent = None
+    if weapon_socket:
+        socket_idx, weapon_actual_parent = _verify_weapon_socket_parent(
+            nodes, pm, weapon_socket, weapon_parent, path.name, require_parent=False
         )
 
     anim_names = {a.get("name", "") for a in anims}
@@ -281,7 +297,7 @@ def verify_anims_glb(
             raise AssertionError(f"Missing animations in {path.name}: {sorted(missing)}")
 
     accessors = g.get("accessors", [])
-    exempt = attach_track_exempt or set()
+    exempt = weapon_socket_track_exempt or set()
     clip_reports = []
     for a in sorted(anims, key=lambda x: x.get("name", "")):
         aname = a.get("name", "")
@@ -293,19 +309,19 @@ def verify_anims_glb(
                 dur = max(dur, float(t_acc["max"][0] - t_acc["min"][0]))
         dur = round(dur, 3)
         channels = a.get("channels", [])
-        has_attach = attach_idx is not None and any(ch.get("target", {}).get("node") == attach_idx for ch in channels)
-        if require_attach_track and attach_idx is not None and aname not in exempt and not has_attach:
-            raise AssertionError(f"Animation {aname!r} in {path.name} missing {attach_bone} track!")
+        has_socket = socket_idx is not None and any(ch.get("target", {}).get("node") == socket_idx for ch in channels)
+        if require_weapon_socket_track and socket_idx is not None and aname not in exempt and not has_socket:
+            raise AssertionError(f"Animation {aname!r} in {path.name} missing {weapon_socket} track!")
         clip_reports.append(
-            {"name": aname, "duration_s": dur, "channels": len(channels), "has_attach_track": has_attach}
+            {"name": aname, "duration_s": dur, "channels": len(channels), "has_weapon_socket_track": has_socket}
         )
 
     return {
         "file": str(path),
         "joints": len(bone_nodes),
         "meshes": 0,
-        "attach_bone": attach_bone or None,
-        "attach_parent": attach_actual_parent,
+        "weapon_socket": weapon_socket or None,
+        "weapon_parent": weapon_actual_parent,
         "animations": clip_reports,
         "status": "PASS",
     }
@@ -319,6 +335,14 @@ def verify_static_prop(
     *,
     require_tangents: bool = False,
 ) -> dict:
+    if (
+        min_max_extent_m is not None
+        and max_max_extent_m is not None
+        and float(min_max_extent_m) > float(max_max_extent_m)
+    ):
+        raise ValueError(
+            f"Invalid prop extent bounds: min_max_extent_m ({min_max_extent_m}) > max_max_extent_m ({max_max_extent_m})."
+        )
     g = read_glb_json(path)
     meshes = g.get("meshes", [])
     if not meshes:
@@ -407,20 +431,51 @@ def resolve_contract_from_rig_profile(profile_path: str | Path) -> dict:
     if not p.is_file():
         raise FileNotFoundError(f"RigProfile not found: {p}")
     prof = json.loads(p.read_text(encoding="utf-8"))
-    ws = prof.get("weapon_spec") or {}
-    ec = prof.get("engine_contract") or {}
-    ctrl_pre = prof.get("ctrl_prefixes") or {}
+    if not isinstance(prof, dict):
+        raise ValueError(f"RigProfile must be a JSON object: {p}")
+    ws_raw = prof.get("weapon_spec")
+    if ws_raw is not None and not isinstance(ws_raw, dict):
+        raise ValueError(f"weapon_spec in {p} must be a JSON object, got {type(ws_raw).__name__}.")
+    ws = ws_raw or {}
+    if "weapon_bone" in ws:
+        raise ValueError(
+            f"Legacy key 'weapon_spec.weapon_bone' in {p} is no longer supported; use 'weapon_spec.weapon_socket'."
+        )
+    ec_raw = prof.get("engine_contract")
+    if ec_raw is not None and not isinstance(ec_raw, dict):
+        raise ValueError(f"engine_contract in {p} must be a JSON object, got {type(ec_raw).__name__}.")
+    ec = ec_raw or {}
+    ctrl_pre_raw = prof.get("ctrl_prefixes")
+    if ctrl_pre_raw is not None and not isinstance(ctrl_pre_raw, dict):
+        raise ValueError(f"ctrl_prefixes in {p} must be a JSON object, got {type(ctrl_pre_raw).__name__}.")
+    ctrl_pre = ctrl_pre_raw or {}
     weapon_enabled = bool(ws.get("enabled", False))
-    weapon_bone = str(ws.get("weapon_bone") or ec.get("weapon_socket") or "") if weapon_enabled else ""
-    weapon_parent = str(ws.get("parent_bone") or "") if weapon_enabled else ""
-    def_prefix = str(ctrl_pre.get("finger_def") or "DEF-")
+    weapon_socket = str(ws.get("weapon_socket") or ec.get("weapon_socket") or "").strip() if weapon_enabled else ""
+    weapon_parent = str(ws.get("parent_bone") or "").strip() if weapon_enabled else ""
+    def_prefix = str(ec.get("def_prefix") or ctrl_pre.get("finger_def") or "DEF-")
     max_weights = int(ec.get("pure_lbs_max_weights", 4))
     allow_anims = str(ec.get("animations_importer", "")).strip() == "scene"
     expected_joints = prof.get("deform_bone_count")
+
+    min_max_extent_m = None
+    max_max_extent_m = None
+    if weapon_enabled and ws.get("length_m") is not None:
+        raw_len = ws["length_m"]
+        if isinstance(raw_len, bool) or not isinstance(raw_len, (int, float)):
+            raise ValueError(f"weapon_spec.length_m in {p} must be a finite positive number, got {raw_len!r}")
+        length_m = float(raw_len)
+        if not math.isfinite(length_m) or length_m <= 0.0:
+            raise ValueError(f"weapon_spec.length_m in {p} must be a finite positive number, got {length_m}")
+        min_max_extent_m = round(length_m * 0.9, 4)
+        max_max_extent_m = round(length_m * 1.1, 4)
+
     return {
         "def_prefix": def_prefix,
-        "weapon_socket": weapon_bone,
+        "weapon_socket": weapon_socket,
         "weapon_parent": weapon_parent,
+        "require_weapon_socket_track": bool(weapon_enabled and weapon_socket),
+        "min_max_extent_m": min_max_extent_m,
+        "max_max_extent_m": max_max_extent_m,
         "require_pure_lbs_4weights": max_weights <= 4,
         "allow_animations": allow_anims,
         "expected_joints": int(expected_joints) if expected_joints is not None else None,
@@ -429,7 +484,7 @@ def resolve_contract_from_rig_profile(profile_path: str | Path) -> dict:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="BYORig — Gate-3B Binary glTF 2.0 Contract Validator")
-    ap.add_argument("--rig-profile", default="", help="Optional RigProfile JSON deriving def_prefix, WeaponSocket, Pure-LBS & importer defaults")
+    ap.add_argument("--rig-profile", default="", help="Optional RigProfile JSON deriving def_prefix, WeaponSocket, Pure-LBS, extent & importer defaults")
     ap.add_argument("--model", default="", help="Path to rigged character/creature model .glb")
     ap.add_argument("--anims", default="", help="Path to decoupled animation-only .glb")
     ap.add_argument("--prop", default="", help="Path to standalone non-humanoid / static prop or weapon .glb")
@@ -437,8 +492,8 @@ def main() -> None:
     ap.add_argument("--expected-joints", type=int, default=None)
     ap.add_argument("--expected-meshes", type=int, default=None)
     ap.add_argument("--expected-prop-meshes", type=int, default=None)
-    ap.add_argument("--min-max-extent", type=float, default=None, help="Optional min bound (m) on prop max bbox extent")
-    ap.add_argument("--max-max-extent", type=float, default=None, help="Optional max bound (m) on prop max bbox extent")
+    ap.add_argument("--min-max-extent", type=float, default=None, help="Optional min bound (m) on prop max bbox extent (defaults to 0.9x weapon_spec.length_m when RigProfile weapon_spec.enabled is true)")
+    ap.add_argument("--max-max-extent", type=float, default=None, help="Optional max bound (m) on prop max bbox extent (defaults to 1.1x weapon_spec.length_m when RigProfile weapon_spec.enabled is true)")
     ap.add_argument(
         "--allow-animations",
         action=argparse.BooleanOptionalAction,
@@ -446,11 +501,16 @@ def main() -> None:
         help="Allow/forbid bundled animations inside --model (overrides RigProfile importer default)",
     )
     ap.add_argument("--require-tangents", action="store_true", help="Require TANGENT attributes on all exported mesh primitives")
-    ap.add_argument("--attach-bone", default=None, help="Optional WeaponSocket bone to verify (e.g. DEF-weapon_root)")
-    ap.add_argument("--attach-parent", default=None, help="Optional expected parent of WeaponSocket (e.g. DEF-spine.001)")
-    ap.add_argument("--require-attach-track", action="store_true")
-    ap.add_argument("--attach-track-exempt", default="ROM_Test", help="Comma-separated animation names exempt from attach track check")
-    ap.add_argument("--expected-anims", default="", help="Optional comma-separated animation names required in --anims")
+    ap.add_argument("--weapon-socket", default=None, help="Optional WeaponSocket bone to verify (e.g. DEF-weapon_root)")
+    ap.add_argument("--weapon-parent", default=None, help="Optional expected parent of WeaponSocket (e.g. DEF-spine.001)")
+    ap.add_argument(
+        "--require-weapon-socket-track",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Require WeaponSocket animation track in --anims (defaults to true when --rig-profile enables WeaponSocket; false otherwise)",
+    )
+    ap.add_argument("--weapon-socket-track-exempt", default="ROM_Test", help="Comma-separated animation names exempt from WeaponSocket track check")
+    ap.add_argument("--expected-anims", default="", help="Optional comma-separated animation names required in --anims (or bundled --model when --allow-animations is enabled and --anims is omitted)")
     ap.add_argument("--json-out", default="", help="Optional output path for JSON audit report")
     args = ap.parse_args()
 
@@ -459,16 +519,35 @@ def main() -> None:
 
     prof_defaults = resolve_contract_from_rig_profile(args.rig_profile) if args.rig_profile else {}
     def_prefix = args.def_prefix if args.def_prefix is not None else prof_defaults.get("def_prefix", "DEF-")
-    attach_bone = args.attach_bone if args.attach_bone is not None else prof_defaults.get("weapon_socket", "")
-    attach_parent = args.attach_parent if args.attach_parent is not None else prof_defaults.get("weapon_parent", "")
+    weapon_socket = args.weapon_socket if args.weapon_socket is not None else prof_defaults.get("weapon_socket", "")
+    weapon_parent = args.weapon_parent if args.weapon_parent is not None else prof_defaults.get("weapon_parent", "")
     expected_joints = args.expected_joints if args.expected_joints is not None else prof_defaults.get("expected_joints")
     allow_animations = (
         bool(args.allow_animations)
         if args.allow_animations is not None
         else bool(prof_defaults.get("allow_animations", False))
     )
+    require_weapon_socket_track = (
+        bool(args.require_weapon_socket_track)
+        if args.require_weapon_socket_track is not None
+        else bool(prof_defaults.get("require_weapon_socket_track", False))
+    )
+    min_max_extent = (
+        args.min_max_extent if args.min_max_extent is not None else prof_defaults.get("min_max_extent_m")
+    )
+    max_max_extent = (
+        args.max_max_extent if args.max_max_extent is not None else prof_defaults.get("max_max_extent_m")
+    )
     require_pure_lbs_4weights = bool(prof_defaults.get("require_pure_lbs_4weights", True))
     require_tangents = bool(args.require_tangents)
+    exp_a = [s.strip() for s in args.expected_anims.split(",") if s.strip()] or None
+
+    if exp_a and not args.anims and not (args.model and allow_animations):
+        ap.error("--expected-anims requires --anims or (--model with --allow-animations enabled).")
+    if args.anims and require_weapon_socket_track and not weapon_socket:
+        ap.error("--require-weapon-socket-track requires a non-empty --weapon-socket (or armed --rig-profile).")
+    if args.prop and min_max_extent is not None and max_max_extent is not None and min_max_extent > max_max_extent:
+        ap.error(f"--min-max-extent ({min_max_extent}) cannot exceed --max-max-extent ({max_max_extent}).")
 
     report: dict = {}
     if args.model:
@@ -477,30 +556,30 @@ def main() -> None:
             def_prefix=def_prefix,
             expected_joints=expected_joints,
             expected_meshes=args.expected_meshes,
-            attach_bone=attach_bone,
-            attach_parent=attach_parent,
+            weapon_socket=weapon_socket,
+            weapon_parent=weapon_parent,
             allow_animations=allow_animations,
+            expected_anims=(exp_a if (allow_animations and not args.anims) else None),
             require_pure_lbs_4weights=require_pure_lbs_4weights,
             require_tangents=require_tangents,
         )
         report["model"] = r_m
         print(
             f"[PASS] model: {Path(args.model).name} | joints={r_m['joints']} | meshes={r_m['meshes']} | "
-            f"attach={r_m['attach_bone']}->{r_m['attach_parent']}"
+            f"weapon_socket={r_m['weapon_socket']}->{r_m['weapon_parent']}"
         )
 
     if args.anims:
-        exp_a = [s.strip() for s in args.expected_anims.split(",") if s.strip()] or None
-        exempt = {s.strip() for s in args.attach_track_exempt.split(",") if s.strip()}
+        exempt = {s.strip() for s in args.weapon_socket_track_exempt.split(",") if s.strip()}
         r_a = verify_anims_glb(
             Path(args.anims),
             def_prefix=def_prefix,
             expected_joints=expected_joints,
             expected_anims=exp_a,
-            attach_bone=attach_bone,
-            attach_parent=attach_parent,
-            require_attach_track=args.require_attach_track,
-            attach_track_exempt=exempt,
+            weapon_socket=weapon_socket,
+            weapon_parent=weapon_parent,
+            require_weapon_socket_track=require_weapon_socket_track,
+            weapon_socket_track_exempt=exempt,
         )
         report["anims"] = r_a
         print(f"[PASS] anims: {Path(args.anims).name} | joints={r_a['joints']} | clips={len(r_a['animations'])}")
@@ -509,8 +588,8 @@ def main() -> None:
         r_p = verify_static_prop(
             Path(args.prop),
             expected_meshes=args.expected_prop_meshes,
-            min_max_extent_m=args.min_max_extent,
-            max_max_extent_m=args.max_max_extent,
+            min_max_extent_m=min_max_extent,
+            max_max_extent_m=max_max_extent,
             require_tangents=require_tangents,
         )
         report["prop"] = r_p

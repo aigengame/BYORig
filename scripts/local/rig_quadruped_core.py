@@ -952,7 +952,8 @@ def main() -> None:
     ap = argparse.ArgumentParser(
         description="BYORig — Stage 5 Hybrid Rigify Quadruped Rig Builder & Gate-3A ROM Auditor"
     )
-    ap.add_argument("--landmarks", default="", help="Quadruped RigSpec JSON (configs/landmarks/quadruped_*.json)")
+    ap.add_argument("--rig-spec", default="", help="Quadruped RigSpec JSON (configs/landmarks/quadruped_*.json)")
+    ap.add_argument("--rig-profile", default="", help="Optional RigProfile JSON (derives armature/mesh prefix and metadata in --audit-rom-only)")
     ap.add_argument("--blend-in", default="", help="Optional input .blend (quadruped cage/mesh to skin, or rigged .blend for --audit-rom-only)")
     ap.add_argument("--blend-out", default="", help="Output rigged .blend path")
     ap.add_argument("--glb-out", default="", help="Optional output game-ready .glb path (pure DEF-* skeleton)")
@@ -966,7 +967,11 @@ def main() -> None:
     ap.add_argument("--skinning", default=None, help="SkinningStrategy name (`auto_heat`, `surface_transfer`, `rigid_bone`, plugin key), `none`, or per-mesh rules JSON (overrides RigSpec `skinning`)")
     ap.add_argument("--gate3a-contract", default="quadruped", help="Gate3AContract preset name (default: quadruped) or registered --plugin contract")
     ap.add_argument("--rom-test", action="store_true", help="Build 120f ROM_Test action and run Gate-3A quadruped audit")
-    ap.add_argument("--audit-rom-only", action="store_true", help="Open existing rigged --blend-in and run Gate-3A audit only")
+    ap.add_argument(
+        "--audit-rom-only",
+        action="store_true",
+        help="Open existing rigged --blend-in and run Gate-3A quadruped audit (optionally refreshing RigProfile via --profile-out)",
+    )
     ap.add_argument("--armature-name", default="", help="Armature object name (used with --audit-rom-only)")
     ap.add_argument("--mesh-prefix", default="", help="Optional skinned mesh prefix filter")
     ap.add_argument("--no-auto-bind", action="store_true", help="Skip automatic mesh skinning when --blend-in has meshes")
@@ -978,34 +983,82 @@ def main() -> None:
     if args.audit_rom_only:
         if not args.blend_in:
             ap.error("--audit-rom-only requires --blend-in")
+        spec_for_audit = topo_mod.load_quadruped_spec(args.rig_spec) if args.rig_spec else None
+        audit_ctx = rc.resolve_audit_rom_context(
+            default_archetype="quadruped",
+            rig_profile_path=args.rig_profile or None,
+            rig_spec=spec_for_audit,
+            armature_name=args.armature_name,
+            mesh_prefix=args.mesh_prefix,
+        )
+        if audit_ctx["archetype"] != "quadruped":
+            raise ValueError(
+                f"rig_quadruped_core.py --audit-rom-only requires archetype='quadruped', got {audit_ctx['archetype']!r}; "
+                "use rig_biped_core.py for bipeds."
+            )
         bpy.ops.wm.open_mainfile(filepath=args.blend_in)
         arm_obj = (
-            bpy.data.objects.get(args.armature_name)
-            if args.armature_name
+            bpy.data.objects.get(audit_ctx["armature_name"])
+            if audit_ctx["armature_name"]
             else next((o for o in bpy.data.objects if o.type == "ARMATURE"), None)
         )
         if arm_obj is None:
-            raise RuntimeError(f"No armature found in {args.blend_in}")
+            raise RuntimeError(
+                f"No armature found in {args.blend_in}"
+                + (f" matching {audit_ctx['armature_name']!r}" if audit_ctx["armature_name"] else "")
+            )
+        has_bound_meshes = any(
+            o.type == "MESH"
+            and not o.hide_render
+            and any(m.type == "ARMATURE" and m.object == arm_obj for m in o.modifiers)
+            for o in bpy.data.objects
+        )
+        audit_mesh_prefix = audit_ctx["mesh_prefix"] if (args.mesh_prefix or has_bound_meshes) else ""
         audit_quadruped_rom_gate3a(
             arm_obj,
-            mesh_prefix=args.mesh_prefix,
-            require_meshes=bool(args.mesh_prefix),
+            mesh_prefix=audit_mesh_prefix,
+            require_meshes=bool(args.mesh_prefix or has_bound_meshes),
             metrics_out=args.rom_metrics_out or None,
             strict=True,
             contract=args.gate3a_contract,
             registry=registry,
         )
+        if args.profile_out:
+            stance_val = audit_ctx["stance"]
+            if stance_val is None and arm_obj.get("byorig_stance") is not None:
+                stance_val = str(arm_obj["byorig_stance"])
+            tail_segs = audit_ctx["tail_segments"]
+            if tail_segs is None and arm_obj.get("byorig_tail_segments") is not None:
+                tail_segs = int(arm_obj["byorig_tail_segments"])
+            desc = (
+                f"Auto-emitted BYORig Hybrid Rigify quadruped RigProfile "
+                f"(stance={stance_val}, tail_segments={tail_segs})."
+                if stance_val is not None and tail_segs is not None
+                else ""
+            )
+            prof = rc.extract_armature_rig_profile(
+                arm_obj,
+                name=Path(args.profile_out).stem,
+                archetype=audit_ctx["archetype"],
+                character_mesh_prefix=audit_ctx["mesh_prefix"],
+                export_names=audit_ctx["export_names"],
+                stance=stance_val,
+                tail_segments=tail_segs,
+                description=desc,
+            )
+            rc.write_rig_profile(prof, args.profile_out)
+            print(f"EMITTED_RIG_PROFILE={args.profile_out}", flush=True)
         print("BYORIG_QUADRUPED_BUILD=OK", flush=True)
         return
 
-    if not args.landmarks or not args.blend_out:
-        ap.error("--landmarks and --blend-out are required unless --audit-rom-only is set")
+    if not args.rig_spec or not args.blend_out:
+        ap.error("--rig-spec and --blend-out are required unless --audit-rom-only is set")
     if Path(args.blend_out).suffix.lower() != ".blend":
         raise ValueError(f"--blend-out must end with .blend, got {Path(args.blend_out).suffix!r}")
     if args.glb_out and Path(args.glb_out).suffix.lower() != ".glb":
         raise ValueError(f"--glb-out must end with .glb, got {Path(args.glb_out).suffix!r}")
 
-    spec = topo_mod.load_quadruped_spec(args.landmarks)
+    spec = topo_mod.load_quadruped_spec(args.rig_spec)
     if args.blend_in:
         bpy.ops.wm.open_mainfile(filepath=args.blend_in)
     else:

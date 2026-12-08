@@ -1126,7 +1126,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(
         description="BYORig — Stage 4 Parametric Pure-Quad Biped Base Cage Builder (8-zone Pure-LBS topology)"
     )
-    ap.add_argument("--landmarks", required=True, help="Biped landmarks JSON (same file used by rig_biped_core.py)")
+    ap.add_argument("--rig-spec", required=True, help="Biped RigSpec JSON (same file used by rig_biped_core.py)")
     ap.add_argument("--out", required=True, help="Output .blend or .glb path")
     ap.add_argument("--name", default="Character_Body", help="Output mesh object name (default: Character_Body)")
     ap.add_argument(
@@ -1159,7 +1159,7 @@ def main() -> None:
     if args.forearm_rings < 4 or args.shin_rings < 4:
         raise ValueError("Require --forearm-rings >= 4 and --shin-rings >= 4 per TOPOLOGY_CONTRACT.md.")
 
-    landmarks = load_biped_landmarks(args.landmarks)
+    landmarks = load_biped_landmarks(args.rig_spec)
     bpy.ops.wm.read_factory_settings(use_empty=True)
 
     high_obj = None
