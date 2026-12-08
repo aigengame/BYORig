@@ -49,7 +49,7 @@ By default, `BYORig` runs **ComfyUI native `Pixal3D Multi-View` + `TRELLIS.2` (S
 ## 3. Swappable Alternative 3D Generators (Hunyuan3D, Tripo, etc.)
 
 **Stage 3 is strictly decoupled by a single file contract: `raw/<part_name>.glb` (textured high-poly `.glb`).**  
-You are NOT locked into `Pixal3D + TRELLIS.2`. Any 3D generator or sculpting tool that produces a textured `.glb` plugs directly into `BYORig`'s Stage 3 Gate-2 audit (`audit_raw_glbs.py`), Stage 4 retopology & Cycles `EMIT` PBR re-baking (`retopo_bake_core.py`), and Stage 5 dual-layer rigging + Gate-3 validation:
+You are NOT locked into `Pixal3D + TRELLIS.2`. Any 3D generator or sculpting tool that produces a textured `.glb` plugs directly into `BYORig`'s Stage 3 Gate-2 audit (`audit_raw_glbs.py`), Stage 4 retopology, Gate-2B topology audit & Cycles `EMIT` PBR re-baking (`retopo_bake_core.py`), and Stage 5 dual-layer rigging + Gate-3A/3B validation:
 
 | Alternative Generator | Integration Path | Notes |
 |---|---|---|

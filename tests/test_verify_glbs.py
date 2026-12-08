@@ -223,7 +223,7 @@ def test_verify_glbs_pure_lbs_joints1_tangents_org_leaks_and_prop_transforms(tmp
     assert rep_p["max_extent_m"] == 2.0
     assert rep_p["tangents_all_present"] is True
 
-    # 5. --rig-profile contract derivation
+    # 5. --rig-profile contract derivation & CLI overrides (--no-allow-animations, unnamed nodes, Rigify `root` leak)
     prof_path = tmp_path / "hero_rig_profile.json"
     prof_path.write_text(
         json.dumps(
@@ -239,8 +239,87 @@ def test_verify_glbs_pure_lbs_joints1_tangents_org_leaks_and_prop_transforms(tmp
         encoding="utf-8",
     )
     derived = vg.resolve_contract_from_rig_profile(prof_path)
-    assert derived["attach_bone"] == "DEF-weapon_root"
-    assert derived["attach_parent"] == "DEF-spine.001"
+    assert derived["weapon_socket"] == "DEF-weapon_root"
+    assert derived["weapon_parent"] == "DEF-spine.001"
     assert derived["expected_joints"] == 64
     assert derived["allow_animations"] is False
     assert derived["require_pure_lbs_4weights"] is True
+
+    # 6. Reporting pure_lbs_4weights_ok=False truthfully when require_pure_lbs_4weights=False
+    rep_over = vg.verify_rigged_model(over_weighted, require_pure_lbs_4weights=False)
+    assert rep_over["pure_lbs_4weights_ok"] is False
+
+    # 7. Rigify `root` leak in anims GLB must fail closed
+    root_leak = write_synthetic_glb(
+        tmp_path / "root_leak.glb",
+        {
+            "asset": {"version": "2.0"},
+            "nodes": [{"name": "root", "children": [1]}, {"name": "DEF-root"}],
+            "meshes": [],
+            "animations": [],
+        },
+    )
+    with pytest.raises(AssertionError, match="root"):
+        vg.verify_anims_glb(root_leak)
+
+    # 8. Unnamed glTF node / mesh must not crash with KeyError
+    unnamed_glb = write_synthetic_glb(
+        tmp_path / "unnamed.glb",
+        {
+            "asset": {"version": "2.0"},
+            "nodes": [{"name": "DEF-root"}, {}],
+            "skins": [{"joints": [0, 1]}],
+            "meshes": [{}],
+            "animations": [],
+        },
+    )
+    with pytest.raises(AssertionError, match="<unnamed:1>"):
+        vg.verify_rigged_model(unnamed_glb)
+
+    # 9. CLI --rig-profile with --no-allow-animations overrides quadruped `animations_importer: scene`
+    import subprocess
+
+    q_prof_path = tmp_path / "quad_rig_profile.json"
+    q_prof_path.write_text(
+        json.dumps(
+            {
+                "name": "quad",
+                "archetype": "quadruped",
+                "deform_bone_count": 1,
+                "weapon_spec": {"enabled": False},
+                "engine_contract": {"pure_lbs_max_weights": 4, "animations_importer": "scene"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    q_bundled = write_synthetic_glb(
+        tmp_path / "quad_bundled.glb",
+        {
+            "asset": {"version": "2.0"},
+            "nodes": [{"name": "DEF-root"}],
+            "skins": [{"joints": [0]}],
+            "meshes": [{"name": "Quad_Body"}],
+            "animations": [{"name": "Pounce", "samplers": [], "channels": []}],
+        },
+    )
+    ok_proc = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "scripts/local/verify_glbs.py"), "--rig-profile", str(q_prof_path), "--model", str(q_bundled)],
+        capture_output=True,
+        text=True,
+    )
+    assert ok_proc.returncode == 0, ok_proc.stderr
+    forbid_proc = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts/local/verify_glbs.py"),
+            "--rig-profile",
+            str(q_prof_path),
+            "--model",
+            str(q_bundled),
+            "--no-allow-animations",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert forbid_proc.returncode != 0
+    assert "0 animations" in forbid_proc.stderr

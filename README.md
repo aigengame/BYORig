@@ -22,7 +22,7 @@
 
 > **No messy auto-rigged AI slop. Build *Your Own Rig* — from 2D multi-view sheets to clean quad topology, shadowless PBR textures, Pure-LBS dual-layer rigs, and decoupled `glTF 2.0` game assets.**
 
-**BYORig** (**B**uild **Y**our **O**wn **Rig**) is the geometry & rigging sister pipeline to **[BYOMocap](https://github.com/aigengame/BYOMocap)** (**B**uild **Y**our **O**wn **Mocap**). Rather than shipping raw, high-poly, un-riggable AI meshes straight into a game engine, **BYORig** enforces quantitative quality gates (**Gate 1 → Gate 2 → Gate 3**) across **both humanoid and non-humanoid assets** (characters, quadruped creatures, garments, weapons, and static props) and automatically emits the exact **`rig_profile.json`** contract consumed downstream by **BYOMocap** and game engines (Godot 4, Unity, Unreal).
+**BYORig** (**B**uild **Y**our **O**wn **Rig**) is the geometry & rigging sister pipeline to **[BYOMocap](https://github.com/aigengame/BYOMocap)** (**B**uild **Y**our **O**wn **Mocap**). Rather than shipping raw, high-poly, un-riggable AI meshes straight into a game engine, **BYORig** enforces quantitative quality gates (**Gate-1 → Gate-2 → Gate-2B → Gate-3A → Gate-3B**, feeding downstream **Gate-4** in BYOMocap) across **both humanoid and non-humanoid assets** (characters, quadruped creatures, garments, weapons, and static props) and automatically emits the exact **`rig_profile.json`** contract consumed downstream by **BYOMocap** and game engines (Godot 4, Unity, Unreal).
 
 ---
 
@@ -42,23 +42,23 @@
 | ![Standalone Polearm Staff Full View](showcase/humanoid/weapon_prop_full.png) | ![Standalone Polearm Staff Close-Up Detail](showcase/humanoid/weapon_prop_detail.png) |
 
 ### 2. Non-Humanoid Quadruped Creature (`Tiger`)
-***BYORig* is not humanoid-only.** Stages 1–4, the unified Pure-LBS export contract (`rig_contract.py`), and Gate-3 binary glTF verification (`verify_glbs.py`) are fully asset-agnostic—handling quadruped anatomy, articulated tails/jaws, and standalone weapons/props under the exact same pipeline discipline:
+***BYORig* is not humanoid-only.** Stages 1–4, the unified Pure-LBS export contract (`rig_contract.py`), and Gate-3B binary glTF verification (`verify_glbs.py`) are fully asset-agnostic—handling quadruped anatomy, articulated tails/jaws, and standalone weapons/props under the exact same pipeline discipline:
 
 | Stage 1–2 · 2D 4-View Quadruped Sheet | Stage 3–4 · Modular 3D PBR Assembly | Stage 5 · 52-Bone Quadruped Rig (`Pounce`) |
 | :---: | :---: | :---: |
 | ![Tiger 4-View Turnaround](showcase/tiger/tiger_4view_input.png) | ![Tiger 3D PBR Assembly](showcase/tiger/tiger_3d_pbr.png) | ![Tiger 52-Bone Pounce Animation](showcase/tiger/tiger_pounce.gif) |
 
-> **Archetype Scope Note**: Stages 1–3 (`docs/IMAGEGEN_GUIDE.md`, `prepare_views.py`, `run_multiview_3d.py`, `audit_raw_glbs.py`), Stage 4's asset-agnostic CLIs (`retopo_bake_core.py`, `unwrap_uv.py`, `fit_garment.py`, `audit_topology.py`, `pack_pbr_orm.py`, `splice_parts.py`), `rig_contract.py`, and `verify_glbs.py` support **all** asset types (`humanoid`, `quadruped`, `creature`, `garment`, `prop`) out of the box. Dedicated parametric pure-quad base cages, landmark-aware joint audits (`docs/TOPOLOGY_CONTRACT.md`, `audit_topology.py --landmarks`), and Stage 5 procedural rig builders + 120f Gate-3A `ROM_Test` suites now ship for **both** **Biped** (`build_biped_cage.py`, `build_hand_cage.py`, `rig_biped_core.py`) and **Quadruped** (`build_quadruped_cage.py`, `rig_quadruped_core.py` — supporting data-driven `digitigrade` and `plantigrade` stances, configurable `tail_segments`, and optional jaw/ear chains; hoofed `unguligrade` limbs and individual multi-toe claws remain outside `v0.2` scope).
+> **Archetype Scope Note**: Stages 1–3 (`docs/IMAGEGEN_GUIDE.md`, `prepare_views.py`, `run_multiview_3d.py`, `audit_raw_glbs.py`), Stage 4's asset-agnostic CLIs (`retopo_bake_core.py`, `unwrap_uv.py`, `fit_garment.py`, `audit_topology.py`, `pack_pbr_orm.py`, `splice_parts.py`), `rig_contract.py`, and `verify_glbs.py` support **all** `AssetRole` categories (`body`, `garment`, `prop`, `creature`) out of the box. Dedicated parametric pure-quad base cages, landmark-aware joint audits (`docs/TOPOLOGY_CONTRACT.md`, `audit_topology.py --landmarks`), and Stage 5 procedural rig builders + 120f Gate-3A `ROM_Test` suites now ship for **both** **Biped** (`biped_weapon`, `biped_unarmed`: `build_biped_cage.py`, `build_hand_cage.py`, `rig_biped_core.py`) and **Quadruped** (`quadruped`: `build_quadruped_cage.py`, `rig_quadruped_core.py` — supporting data-driven `digitigrade` and `plantigrade` stances, configurable `tail_segments`, and optional jaw/ear chains; hoofed `unguligrade` limbs and individual multi-toe claws remain outside `v0.2` scope).
 
 ---
 
 ## BYORig Pipeline
 
 <p>
-  <img src="assets/byorig-pipeline.svg" alt="BYORig Modular 5-Stage Pipeline Architecture — ImageGen Sheets, View Prep, Multi-View 3D, Retopo &amp; PBR Bake, Dual-Layer Rig &amp; Gate-3 Contract" width="100%" />
+  <img src="assets/byorig-pipeline.svg" alt="BYORig Modular 5-Stage Pipeline Architecture — ImageGen Sheets, View Prep &amp; Gate-1, Multi-View 3D &amp; Gate-2, Retopo/UV &amp; Gate-2B, Dual-Layer Rig &amp; Gate-3A/3B Contract" width="100%" />
 </p>
 
-Every stage is decoupled via explicit file contracts (`.png`, `.json`, `.glb`, `.blend`) and composed from **Standalone Modular CLIs** (`uv run --no-sync python ...` or headless **Blender 5.2 LTS+**) plus reusable Blender Python core libraries (`retopo_bake_core.py`, `rig_contract.py`). Gate-1 and Gate-2 produce quantitative diagnostic audits + visual QC sheets, while Gate-3A, Gate-3B, `build_biped_cage.py`, `build_hand_cage.py`, `build_quadruped_cage.py`, `unwrap_uv.py`, and `audit_topology.py` enforce hard fail-closed gates:
+Every stage is decoupled via explicit file contracts (`.png`, `.json`, `.glb`, `.blend`) and composed from **Standalone Modular CLIs** (`uv run --no-sync python ...` or headless **Blender 5.2 LTS+**) plus reusable Blender Python core libraries (`retopo_bake_core.py`, `rig_contract.py`). Gate-1 and Gate-2 produce quantitative diagnostic audits + visual QC sheets, while Gate-2B (`unwrap_uv.py`, `audit_topology.py`), Gate-3A, Gate-3B, and parametric cage builders (`build_biped_cage.py`, `build_hand_cage.py`, `build_quadruped_cage.py`) enforce hard fail-closed gates:
 
 1. **Stage 1 — Multi-View Concept Sheet Generation ([`docs/IMAGEGEN_GUIDE.md`](docs/IMAGEGEN_GUIDE.md))**:
    - Generate **de-lit, orthographic 4-view turnarounds** (for humanoids & creatures) or **modular exploded/callout breakdown sheets** (for garments, weapons & props) using your preferred ImageGen model—enforcing flat shadowless diffuse lighting, solid neutral grey background, bilateral symmetry, 35°–45° A-Pose with clear armpit gaps (humanoids), and separated unheld parts.
@@ -79,9 +79,9 @@ Every stage is decoupled via explicit file contracts (`.png`, `.json`, `.glb`, `
    - **Standalone PBR ORM Packer (`pack_pbr_orm.py`)**: Pure-Python (`Pillow + NumPy`) CLI packing separate AO / Roughness / Metallic maps into a single glTF 2.0 / Godot / Unity / Unreal `*_orm.png` texture (3× fewer GPU texture fetches).
    - **Optional High-Detail Part Splicing (`splice_parts.py`)**: Reusable Blender 5.2 toolkit for attaching separately generated high-detail heads, articulated hands, paws, or armor onto a base body via **Seam Concealment** (`tuck-stub`, `tuck-core`), **Physical Watertight Welding** (`weld`, with optional `--weld-vgroup` boundary scoping), and **KDTree Pure-LBS Seam Weight Synchronization** (`sync-weights`).
 5. **Stage 5 — Dual-Layer Rigging, Pluggable Skinning & Dual Gate-3A/3B Validation ([`scripts/local/rig_contract.py`](scripts/local/rig_contract.py), [`scripts/local/rig_biped_core.py`](scripts/local/rig_biped_core.py), [`scripts/local/rig_quadruped_core.py`](scripts/local/rig_quadruped_core.py), [`scripts/local/verify_glbs.py`](scripts/local/verify_glbs.py))**:
-   - Enforces a strict **PureDEF** deform tree (`DEF-*` only, zero `CTRL`/`MCH`/`ORG` leaks), **PureLBS** skinning (`Preserve Volume = False`, `<= 4` weights/vert), built-in `SkinningStrategy` dispatch (`auto_heat`, `surface_transfer`, `rigid_bone`) plus `--plugin` extension for custom `SkinningStrategy` / `Gate3AContract`, dynamic **`RigProfile` SSOT emission** (complete for both biped and quadruped), decoupled/bundled `glTF 2.0` export (`--glb-out`), and unified **Gate-3A + Gate-3B** validation:
+   - Enforces a strict **Pure-DEF** deform tree (`DEF-*` only, zero `CTRL`/`MCH`/`ORG` leaks), **Pure-LBS** skinning (`Preserve Volume = False`, `<= 4` weights/vert), built-in `SkinningStrategy` dispatch (`auto_heat`, `surface_transfer`, `rigid_bone`) plus `--plugin` extension for custom `SkinningStrategy` / `Gate3AContract`, dynamic **`RigProfile` SSOT emission** (complete for both biped and quadruped), decoupled/bundled `glTF 2.0` export (`--glb-out`), and unified **Gate-3A + Gate-3B** validation:
      - **Biped (`rig_biped_core.py`) & Quadruped (`rig_quadruped_core.py`) Gate-3A `ROM_Test`**: Both archetypes share the same Pure-LBS auditor, `RigRegistry` (`--plugin`), scale-proportional thresholds, unified Gate-3A JSON report schema, and RAII scene hygiene.
-     - **Gate-3B (`verify_glbs.py` Binary glTF 2.0 Gate — All Assets)**: Zero-dependency binary validator accepting `--rig-profile` to auto-derive `PureDEF`, `WeaponSocket`, `PureLBS` (`<= 4` weights / zero `JOINTS_1`), `TANGENT`, `ORG-*`/`root` animation leak checks, and node-transformed static prop extents.
+     - **Gate-3B (`verify_glbs.py` Binary glTF 2.0 Gate — All Assets)**: Zero-dependency binary validator accepting `--rig-profile` to auto-derive `Pure-DEF`, `WeaponSocket`, `Pure-LBS` (`<= 4` weights / zero `JOINTS_1`), `TANGENT`, `ORG-*`/`root` animation leak checks, and node-transformed static prop extents.
 
 ---
 
@@ -232,10 +232,12 @@ blender -b --python-exit-code 1 --python scripts/local/unwrap_uv.py -- \
 blender -b --python-exit-code 1 --python scripts/local/unwrap_uv.py -- \
   --in outputs/unwrapped.blend --audit-only --min-coverage-pct 30 --max-coverage-pct 100.5
 
-# Single-part Cycles EMIT PBR + ORM re-bake (preserving existing UVs via --no-reunwrap)
+# Single-part Cycles EMIT PBR + ORM re-bake (preserving existing UVs via --no-reunwrap;
+# optionally pass --bake-profile bake_profile.json with color_gain / roughness_range / samples / keep_materials)
 blender -b --python-exit-code 1 --python scripts/local/retopo_bake_core.py -- \
   --blend-in outputs/unwrapped.blend --high Raw_High --low Retopo_Low \
   --tex-prefix asset_part --tex-dir outputs/textures --res 2048 --no-reunwrap \
+  --bake-profile path/to/bake_profile.json \
   --blend-out outputs/baked.blend
 
 # Stage 4C (Standalone ORM Packer — pure Python, glTF 2.0 R=AO / G=Roughness / B=Metallic)
@@ -292,7 +294,7 @@ blender -b --python-exit-code 1 --python scripts/local/rig_quadruped_core.py -- 
   --rom-test \
   --rom-metrics-out outputs/gate3a_quadruped_rom.json
 
-# Gate-3B binary glTF 2.0 contract verification (derives PureDEF, WeaponSocket & PureLBS defaults from RigProfile)
+# Gate-3B binary glTF 2.0 contract verification (derives Pure-DEF, WeaponSocket & Pure-LBS defaults from RigProfile)
 uv run --no-sync python scripts/local/verify_glbs.py \
   --rig-profile outputs/hero_rig_profile.json \
   --model outputs/character_model.glb \
@@ -303,9 +305,9 @@ uv run --no-sync python scripts/local/verify_glbs.py \
 
 ### 5. Downstream Reuse Contract, Ubiquitous Language (`CONTEXT.md`) & Handoff to `BYOMocap` / Godot 4
 
-**BYORig** is a stateless, asset-agnostic upstream pipeline governed by the canonical DDD domain glossary in **[`CONTEXT.md`](CONTEXT.md)** (Single Source of Truth for `AssetRole`, `Archetype`, `AssetManifest`, `RigSpec`, `RigProfile`, `BakeProfile`, `SkinningStrategy`, `RigPlugin`, and `Gate-1 / Gate-2 / Gate-2B / Gate-3A / Gate-3B / Gate-4`). Downstream game repositories integrate with BYORig through a **3-tier reuse model** symmetric with **[BYOMocap](https://github.com/aigengame/BYOMocap)**:
+**BYORig** is a stateless, asset-agnostic upstream pipeline governed by the canonical DDD domain glossary in **[`CONTEXT.md`](CONTEXT.md)** (Single Source of Truth for all BYORig domain terms and quality-gate names). Downstream game repositories integrate with BYORig through a **3-tier reuse model** symmetric with **[BYOMocap](https://github.com/aigengame/BYOMocap)**:
 
-1. **Tier 1 — Declarative CLI & Contracts (default)**: Keep pure JSON data (`AssetManifest`, `RigSpec`, `BakeProfile`) in your game repository and invoke BYORig CLIs as stateless build steps. Stage 5 emits a complete `RigProfile` (`root_ctrl`, `def_bones`, `ctrl_bones`/`ctrl_prefixes`, `weapon_spec`, `export_names`, `engine_contract`) consumed directly by `verify_glbs.py --rig-profile` and BYOMocap with zero hand-maintained duplicates.
+1. **Tier 1 — Declarative CLI & Contracts (default)**: Keep pure JSON data (`AssetManifest`, `RigSpec`, `BakeProfile`) in your game repository and invoke BYORig CLIs as stateless build steps. Stage 5 emits a complete `RigProfile` (`root_ctrl`, `def_bones`, `ctrl_bones`/`ctrl_prefixes`, `weapon_spec`, `engine_contract`, plus optional `export_names` when declared in `RigSpec`) consumed directly by `verify_glbs.py --rig-profile` and BYOMocap with zero hand-maintained duplicates.
 2. **Tier 2 — Stage 5 Strategy Plugins (`--plugin <module.py>`)**: Register custom `SkinningStrategy` or `Gate3AContract` entries via `register(registry)` without modifying BYORig source:
    ```python
    import rig_contract as rc
@@ -317,6 +319,7 @@ uv run --no-sync python scripts/local/verify_glbs.py \
        registry.register_skinning_strategy("mygame:plate_armor", my_plate_armor_skinning)
        registry.register_gate3a_contract("mygame:giant_biped", {"preset": "biped", "max_clavicle_asym_deg": 0.5})
    ```
+   Invoke via `--plugin path/to/my_rig_plugin.py --skinning mygame:plate_armor --gate3a-contract mygame:giant_biped`.
 3. **Tier 3 — Blender Primitives SDK**: For bespoke multi-layer garment assembly or custom creature topology, import BYORig's RAII library modules (`retopo_bake_core.py`, `splice_parts.py`, `unwrap_uv.py`, `rig_contract.py`) directly while keeping project-specific orchestration inside your game repo.
 
 Then pass `outputs/hero_rigged.blend` and `outputs/hero_rig_profile.json` directly into **[BYOMocap](https://github.com/aigengame/BYOMocap)**:

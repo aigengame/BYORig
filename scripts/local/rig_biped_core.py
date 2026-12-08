@@ -202,11 +202,6 @@ def build_dual_layer_biped_armature(spec: dict, finger_bones: dict | None = None
     add_edit_bone(eb, "DEF-neck", lm["neck"], lm["head_base"], "DEF-spine.003", True)
     add_edit_bone(eb, "DEF-head", lm["head_base"], lm["head_top"], "DEF-neck", True)
 
-    if weapon_enabled:
-        w_head = Vector(ws.get("rest_head", [-0.26, -0.25, 1.00]))
-        w_tail = Vector(ws.get("rest_tail", [-0.26, -0.55, 1.05]))
-        add_edit_bone(eb, w_bone, w_head, w_tail, w_parent, True)
-
     for side, sgn in (("L", +1.0), ("R", -1.0)):
         hip_p = mir_x(lm["hip_l"], sgn)
         knee_p = mir_x(lm["knee_l"], sgn)
@@ -264,6 +259,12 @@ def build_dual_layer_biped_armature(spec: dict, finger_bones: dict | None = None
         ef = add_edit_bone(eb, fn, fb["head"], fb["tail"], fb["parent"], True)
         ef.align_roll(fb["z_axis"])
 
+    # Create optional WeaponSocket bone AFTER all anatomical DEF-* bones exist so any parent_bone (e.g. DEF-hand.R) works
+    if weapon_enabled:
+        w_head = Vector(ws.get("rest_head", [-0.26, -0.25, 1.00]))
+        w_tail = Vector(ws.get("rest_tail", [-0.26, -0.55, 1.05]))
+        add_edit_bone(eb, w_bone, w_head, w_tail, w_parent, True)
+
     # LAYER 2: `CTRL-*` & `MCH-*` CONTROL & MECHANISM LAYER (`use_deform = False`)
     for bn, par in (
         ("root", None),
@@ -311,7 +312,13 @@ def build_dual_layer_biped_armature(spec: dict, finger_bones: dict | None = None
         cf.align_roll(fb["z_axis"])
 
     bpy.ops.object.mode_set(mode="OBJECT")
-    verify_res = rc.verify_pure_def_tree(arm_obj)
+    allowed_ctrl_prefixes = ("CTRL-", "MCH-")
+    if weapon_enabled:
+        extra_ctrls = [b for b in (ctrl_weapon_bn, mch_grip_r_bn, mch_grip_l_bn) if not b.startswith(("CTRL-", "MCH-"))]
+        if extra_ctrls:
+            arm_obj["byorig_extra_ctrl_bones"] = json.dumps(extra_ctrls)
+            allowed_ctrl_prefixes = (*allowed_ctrl_prefixes, *extra_ctrls)
+    verify_res = rc.verify_pure_def_tree(arm_obj, ctrl_prefixes=allowed_ctrl_prefixes)
     print(f"[BYORIG-BIPED] Pure DEF-* tree verified: {verify_res['def_count']} DEF / {verify_res['ctrl_mch_count']} CTRL+MCH", flush=True)
 
     # WIRE CONSTRAINTS & DRIVERS (4 Deformation Mechanisms + Optional Weapon Rail)
@@ -502,6 +509,8 @@ def build_rom_test_action(arm_obj):
       - f091..f120: ±90° Forearm Pronation/Supination Twist (tests 2-Segment Swing & Y Twist 45%/85%)
     """
     scene = bpy.context.scene
+    prev_active, prev_mode, prev_selected = rc.save_blender_selection_state()
+    prev_frame = scene.frame_current
     scene.render.fps = 60
     scene.frame_start = 1
     scene.frame_end = 120
@@ -543,51 +552,55 @@ def build_rom_test_action(arm_obj):
         R_loc = R_rest_local.transposed() @ (R_par.transposed() @ R_target)
         b.rotation_euler = R_loc.to_euler("XYZ")
 
-    for fr in range(1, 121):
-        scene.frame_set(fr)
-        for bn in ctrl_bones:
-            pb[bn].rotation_euler = (0.0, 0.0, 0.0)
-        bpy.context.view_layer.update()
+    try:
+        for fr in range(1, 121):
+            scene.frame_set(fr)
+            for bn in ctrl_bones:
+                pb[bn].rotation_euler = (0.0, 0.0, 0.0)
+            bpy.context.view_layer.update()
 
-        if fr <= 30:
-            k = ss((fr - 1) / 29.0)
-            for side, sgn in (("L", +1.0), ("R", -1.0)):
-                R_d = Matrix.Rotation(math.radians(-sgn * 105.0 * k), 3, "Y")
-                set_world_rot_local(pb[f"CTRL-upper_arm.{side}"], R_d)
-        elif fr <= 60:
-            k = ss((fr - 30) / 30.0)
-            k_stag = ss((fr - 46) / 14.0) if fr > 46 else 0.0
-            for side, sgn in (("L", +1.0), ("R", -1.0)):
-                base_up = 105.0 * (1.0 - k) + 34.0 * k
-                ang_up = base_up + (11.0 * k_stag if side == "L" else -11.0 * k_stag)
-                ang_fw = 76.0 * k + (2.0 * k_stag if side == "L" else -2.0 * k_stag)
-                elb_fl = -55.0 * k
-                R_d = Matrix.Rotation(math.radians(-sgn * ang_fw), 3, "Z") @ Matrix.Rotation(math.radians(-sgn * ang_up), 3, "Y")
-                set_world_rot_local(pb[f"CTRL-upper_arm.{side}"], R_d)
-                pb[f"CTRL-forearm.{side}"].rotation_euler = Euler((math.radians(elb_fl), 0.0, 0.0), "XYZ")
-        elif fr <= 90:
-            k = ss((fr - 60) / 30.0)
-            for side, sgn in (("L", +1.0), ("R", -1.0)):
-                start_up = 45.0 if side == "L" else 23.0
-                start_fw = 78.0 if side == "L" else 74.0
-                ang_up = start_up * (1.0 - k) + 18.0 * k
-                ang_fw = start_fw * (1.0 - k) + 12.0 * k
-                R_d = Matrix.Rotation(math.radians(-sgn * ang_fw), 3, "Z") @ Matrix.Rotation(math.radians(-sgn * ang_up), 3, "Y")
-                set_world_rot_local(pb[f"CTRL-upper_arm.{side}"], R_d)
-                elb_flex = -55.0 * (1.0 - k) - 125.0 * k
-                pb[f"CTRL-forearm.{side}"].rotation_euler = Euler((math.radians(elb_flex), 0.0, 0.0), "XYZ")
-        else:
-            k1 = ss((fr - 90) / 15.0) if fr <= 105 else 1.0
-            k2 = ss((fr - 105) / 15.0) if fr > 105 else 0.0
-            tw_deg = 90.0 * k1 - 180.0 * k2
-            for side, sgn in (("L", +1.0), ("R", -1.0)):
-                R_d = Matrix.Rotation(math.radians(-sgn * 28.0), 3, "Z") @ Matrix.Rotation(math.radians(-sgn * 18.0), 3, "Y")
-                set_world_rot_local(pb[f"CTRL-upper_arm.{side}"], R_d)
-                pb[f"CTRL-forearm.{side}"].rotation_euler = Euler((math.radians(-75.0), 0.0, 0.0), "XYZ")
-                pb[f"CTRL-hand.{side}"].rotation_euler = Euler((0.0, math.radians(tw_deg * sgn), 0.0), "XYZ")
+            if fr <= 30:
+                k = ss((fr - 1) / 29.0)
+                for side, sgn in (("L", +1.0), ("R", -1.0)):
+                    R_d = Matrix.Rotation(math.radians(-sgn * 105.0 * k), 3, "Y")
+                    set_world_rot_local(pb[f"CTRL-upper_arm.{side}"], R_d)
+            elif fr <= 60:
+                k = ss((fr - 30) / 30.0)
+                k_stag = ss((fr - 46) / 14.0) if fr > 46 else 0.0
+                for side, sgn in (("L", +1.0), ("R", -1.0)):
+                    base_up = 105.0 * (1.0 - k) + 34.0 * k
+                    ang_up = base_up + (11.0 * k_stag if side == "L" else -11.0 * k_stag)
+                    ang_fw = 76.0 * k + (2.0 * k_stag if side == "L" else -2.0 * k_stag)
+                    elb_fl = -55.0 * k
+                    R_d = Matrix.Rotation(math.radians(-sgn * ang_fw), 3, "Z") @ Matrix.Rotation(math.radians(-sgn * ang_up), 3, "Y")
+                    set_world_rot_local(pb[f"CTRL-upper_arm.{side}"], R_d)
+                    pb[f"CTRL-forearm.{side}"].rotation_euler = Euler((math.radians(elb_fl), 0.0, 0.0), "XYZ")
+            elif fr <= 90:
+                k = ss((fr - 60) / 30.0)
+                for side, sgn in (("L", +1.0), ("R", -1.0)):
+                    start_up = 45.0 if side == "L" else 23.0
+                    start_fw = 78.0 if side == "L" else 74.0
+                    ang_up = start_up * (1.0 - k) + 18.0 * k
+                    ang_fw = start_fw * (1.0 - k) + 12.0 * k
+                    R_d = Matrix.Rotation(math.radians(-sgn * ang_fw), 3, "Z") @ Matrix.Rotation(math.radians(-sgn * ang_up), 3, "Y")
+                    set_world_rot_local(pb[f"CTRL-upper_arm.{side}"], R_d)
+                    elb_flex = -55.0 * (1.0 - k) - 125.0 * k
+                    pb[f"CTRL-forearm.{side}"].rotation_euler = Euler((math.radians(elb_flex), 0.0, 0.0), "XYZ")
+            else:
+                k1 = ss((fr - 90) / 15.0) if fr <= 105 else 1.0
+                k2 = ss((fr - 105) / 15.0) if fr > 105 else 0.0
+                tw_deg = 90.0 * k1 - 180.0 * k2
+                for side, sgn in (("L", +1.0), ("R", -1.0)):
+                    R_d = Matrix.Rotation(math.radians(-sgn * 28.0), 3, "Z") @ Matrix.Rotation(math.radians(-sgn * 18.0), 3, "Y")
+                    set_world_rot_local(pb[f"CTRL-upper_arm.{side}"], R_d)
+                    pb[f"CTRL-forearm.{side}"].rotation_euler = Euler((math.radians(-75.0), 0.0, 0.0), "XYZ")
+                    pb[f"CTRL-hand.{side}"].rotation_euler = Euler((0.0, math.radians(tw_deg * sgn), 0.0), "XYZ")
 
-        for bn in ctrl_bones:
-            pb[bn].keyframe_insert(data_path="rotation_euler", frame=fr)
+            for bn in ctrl_bones:
+                pb[bn].keyframe_insert(data_path="rotation_euler", frame=fr)
+    finally:
+        scene.frame_set(prev_frame)
+        rc.restore_blender_selection_state(prev_active, prev_mode, prev_selected)
 
     print("[GATE3A-ROM] Built 120-frame ROM_Test stress action!", flush=True)
     return act
@@ -608,88 +621,98 @@ def audit_rom_gate3a(
     c = reg.resolve_gate3a_contract(contract, default_name="biped")
     scene = bpy.context.scene
     prev_frame = scene.frame_current
+    prev_fps = scene.render.fps
+    prev_frame_start = scene.frame_start
+    prev_frame_end = scene.frame_end
+    prev_active, prev_mode, prev_selected = rc.save_blender_selection_state()
     mw = arm_obj.matrix_world
     pb = arm_obj.pose.bones
     archetype = str(arm_obj.get("byorig_archetype", "biped_weapon"))
 
-    if not arm_obj.animation_data or arm_obj.animation_data.action is None or arm_obj.animation_data.action.name != "ROM_Test":
-        rom_act = bpy.data.actions.get("ROM_Test") or build_rom_test_action(arm_obj)
-        if not arm_obj.animation_data:
-            arm_obj.animation_data_create()
-        arm_obj.animation_data.use_nla = False
-        arm_obj.animation_data.action = rom_act
+    extra_ctrl_raw = arm_obj.get("byorig_extra_ctrl_bones")
+    extra_ctrls = tuple(json.loads(extra_ctrl_raw)) if extra_ctrl_raw else ()
+    allowed_ctrl_prefixes = ("CTRL-", "MCH-", *extra_ctrls)
 
     failures: list[str] = []
     try:
-        tree_info = rc.verify_pure_def_tree(arm_obj)
-        pure_def_ok = True
-    except AssertionError as exc:
-        tree_info = {"def_count": sum(1 for b in arm_obj.data.bones if b.use_deform), "ctrl_mch_count": 0}
-        pure_def_ok = False
-        failures.append(f"Pure-DEF hierarchy violation: {exc}")
+        if not arm_obj.animation_data or arm_obj.animation_data.action is None or arm_obj.animation_data.action.name != "ROM_Test":
+            rom_act = bpy.data.actions.get("ROM_Test") or build_rom_test_action(arm_obj)
+            if not arm_obj.animation_data:
+                arm_obj.animation_data_create()
+            arm_obj.animation_data.use_nla = False
+            arm_obj.animation_data.action = rom_act
 
-    candidate_meshes = [
-        o for o in bpy.data.objects
-        if o.type == "MESH" and not o.hide_render and (not mesh_prefix or o.name.startswith(mesh_prefix))
-        and any(m.type == "ARMATURE" and m.object == arm_obj for m in o.modifiers)
-    ]
-    max_w = int(c.get("max_weights_per_vert", rc.DEFAULT_PURE_LBS_MAX_WEIGHTS))
-    lbs_res = rc.audit_pure_lbs_meshes(candidate_meshes, arm_obj=arm_obj, max_weights=max_w)
+        try:
+            tree_info = rc.verify_pure_def_tree(arm_obj, ctrl_prefixes=allowed_ctrl_prefixes)
+            pure_def_ok = True
+        except AssertionError as exc:
+            tree_info = {"def_count": sum(1 for b in arm_obj.data.bones if b.use_deform), "ctrl_mch_count": 0}
+            pure_def_ok = False
+            failures.append(f"Pure-DEF hierarchy violation: {exc}")
 
-    arm_len = max(
-        0.15,
-        arm_obj.data.bones["DEF-upper_arm.L"].length + arm_obj.data.bones["DEF-forearm.L"].length,
-    )
-    clav_asym_max = float(c.get("max_clavicle_asym_deg", 0.25))
-    hand_dz_max_cm = max(0.10, arm_len * 100.0 * float(c.get("max_hand_dz_asym_ratio", 0.005)))
-    elb_tw_max = float(c.get("max_elbow_twist_deg", 0.5))
-    ov_clav_min = float(c.get("min_overhead_clav_deg", 15.0))
-    sh_push_min_cm = max(0.05, arm_len * 100.0 * float(c.get("min_shoulder_push_ratio", 0.002)))
-    eh_push_min_cm = max(0.10, arm_len * 100.0 * float(c.get("min_elbow_push_ratio", 0.008)))
-    tw01_tgt = float(c.get("twist_target_01_deg", 40.5))
-    tw02_tgt = float(c.get("twist_target_02_deg", 76.5))
-    tw_tol = float(c.get("twist_tol_deg", 1.0))
-    ut_drift_max = float(c.get("max_upper_arm_twist_drift_deg", 15.0))
+        candidate_meshes = [
+            o for o in bpy.data.objects
+            if o.type == "MESH" and not o.hide_render and (not mesh_prefix or o.name.startswith(mesh_prefix))
+            and any(m.type == "ARMATURE" and m.object == arm_obj for m in o.modifiers)
+        ]
+        max_w = int(c.get("max_weights_per_vert", rc.DEFAULT_PURE_LBS_MAX_WEIGHTS))
+        lbs_res = rc.audit_pure_lbs_meshes(candidate_meshes, arm_obj=arm_obj, max_weights=max_w)
 
-    metrics: dict = {
-        "gate": "Gate-3A_ROM",
-        "archetype": archetype,
-        "contract": c["name"],
-        "armature": arm_obj.name,
-        "def_count": tree_info["def_count"],
-        "pure_def_tree_ok": pure_def_ok,
-        "audited_meshes": lbs_res["meshes_checked"],
-        "preserve_volume_all_off": lbs_res["preserve_volume_all_false"],
-        "max_influences_all_le_4": lbs_res["max_weights_per_vert"] <= max_w,
-        "max_weights_per_vert": lbs_res["max_weights_per_vert"],
-        "frames": {},
-        "checks": {},
-    }
+        arm_len = max(
+            0.15,
+            arm_obj.data.bones["DEF-upper_arm.L"].length + arm_obj.data.bones["DEF-forearm.L"].length,
+        )
+        clav_asym_max = float(c.get("max_clavicle_asym_deg", 0.25))
+        hand_dz_max_cm = max(0.10, arm_len * 100.0 * float(c.get("max_hand_dz_asym_ratio", 0.005)))
+        elb_tw_max = float(c.get("max_elbow_twist_deg", 0.5))
+        ov_clav_min = float(c.get("min_overhead_clav_deg", 15.0))
+        sh_push_min_cm = max(0.05, arm_len * 100.0 * float(c.get("min_shoulder_push_ratio", 0.002)))
+        eh_push_min_cm = max(0.10, arm_len * 100.0 * float(c.get("min_elbow_push_ratio", 0.008)))
+        tw01_tgt = float(c.get("twist_target_01_deg", 40.5))
+        tw02_tgt = float(c.get("twist_target_02_deg", 76.5))
+        tw_tol = float(c.get("twist_tol_deg", 1.0))
+        ut_drift_max = float(c.get("max_upper_arm_twist_drift_deg", 15.0))
 
-    def _constrained_local_delta_euler(bone_name: str):
-        pbone = pb[bone_name]
-        dbone = arm_obj.data.bones[bone_name]
-        if pbone.parent is not None and dbone.parent is not None:
-            rest_local = dbone.parent.matrix_local.inverted() @ dbone.matrix_local
-            pose_local = pbone.parent.matrix.inverted() @ pbone.matrix
-        else:
-            rest_local = dbone.matrix_local
-            pose_local = pbone.matrix
-        return (rest_local.inverted() @ pose_local).to_euler("XYZ")
+        metrics: dict = {
+            "gate": "Gate-3A_ROM",
+            "archetype": archetype,
+            "contract": c["name"],
+            "armature": arm_obj.name,
+            "def_count": tree_info["def_count"],
+            "pure_def_tree_ok": pure_def_ok,
+            "audited_meshes": lbs_res["meshes_checked"],
+            "preserve_volume_all_off": lbs_res["preserve_volume_all_false"],
+            "max_influences_all_le_4": lbs_res["max_weights_per_vert"] <= 4,
+            "max_influences_within_limit": lbs_res["max_weights_per_vert"] <= max_w,
+            "max_weights_per_vert": lbs_res["max_weights_per_vert"],
+            "pure_lbs": lbs_res,
+            "frames": {},
+            "checks": {},
+        }
 
-    milestones = [
-        (10, "RAISE_f10"),
-        (29, "OVERHEAD_f29"),
-        (40, "TPOSE_f40"),
-        (55, "CHEST_HUG_f55"),
-        (90, "ELBOW_135"),
-        (105, "TWIST_+90"),
-        (120, "TWIST_-90"),
-    ]
-    if (require_meshes or mesh_prefix) and metrics["audited_meshes"] == 0:
-        failures.append(f"No rigged meshes matched mesh_prefix={mesh_prefix!r}")
+        def _constrained_local_delta_euler(bone_name: str):
+            pbone = pb[bone_name]
+            dbone = arm_obj.data.bones[bone_name]
+            if pbone.parent is not None and dbone.parent is not None:
+                rest_local = dbone.parent.matrix_local.inverted() @ dbone.matrix_local
+                pose_local = pbone.parent.matrix.inverted() @ pbone.matrix
+            else:
+                rest_local = dbone.matrix_local
+                pose_local = pbone.matrix
+            return (rest_local.inverted() @ pose_local).to_euler("XYZ")
 
-    try:
+        milestones = [
+            (10, "RAISE_f10"),
+            (29, "OVERHEAD_f29"),
+            (40, "TPOSE_f40"),
+            (55, "CHEST_HUG_f55"),
+            (90, "ELBOW_135"),
+            (105, "TWIST_+90"),
+            (120, "TWIST_-90"),
+        ]
+        if (require_meshes or mesh_prefix) and metrics["audited_meshes"] == 0:
+            failures.append(f"No rigged meshes matched mesh_prefix={mesh_prefix!r}")
+
         for fr, lbl in milestones:
             scene.frame_set(fr)
             bpy.context.view_layer.update()
@@ -755,7 +778,11 @@ def audit_rom_gate3a(
                 flush=True,
             )
     finally:
+        scene.render.fps = prev_fps
+        scene.frame_start = prev_frame_start
+        scene.frame_end = prev_frame_end
         scene.frame_set(prev_frame)
+        rc.restore_blender_selection_state(prev_active, prev_mode, prev_selected)
 
     f29 = metrics["frames"]["f029_OVERHEAD_f29"]
     f90 = metrics["frames"]["f090_ELBOW_135"]
@@ -786,9 +813,10 @@ def audit_rom_gate3a(
         )
     if bool(c.get("require_preserve_volume_false", True)) and not metrics["preserve_volume_all_off"]:
         failures.append("Preserve Volume must be OFF on all armature modifiers (Pure-LBS required)")
-    if not metrics["max_influences_all_le_4"]:
+    if not metrics["max_influences_within_limit"]:
         failures.append(f"Vertex weight influences exceeded {max_w} on at least one skinned mesh")
 
+    metrics["pass"] = len(failures) == 0
     metrics["checks"] = {"failures": failures, "status": "PASS" if not failures else "FAIL"}
     if metrics_out:
         out_p = Path(metrics_out)
@@ -803,15 +831,6 @@ def audit_rom_gate3a(
     return metrics
 
 
-def _resolve_skinning_arg(raw: str) -> str | dict:
-    s = raw.strip()
-    if s.endswith(".json") and Path(s).is_file():
-        return json.loads(Path(s).read_text(encoding="utf-8"))
-    if s.startswith("{"):
-        return json.loads(s)
-    return s
-
-
 def main() -> None:
     rc.check_blender_version()
     argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
@@ -823,7 +842,7 @@ def main() -> None:
     ap.add_argument("--bundle-animations", action="store_true", help="Bundle rig animations into --glb-out (default: decoupled 0-anim model)")
     ap.add_argument("--profile-out", default="", help="Optional output path for auto-emitted RigProfile JSON")
     ap.add_argument("--plugin", action="append", default=[], help="Optional RigPlugin .py path registering custom SkinningStrategy / Gate3AContract")
-    ap.add_argument("--skinning", default="auto_heat", help="SkinningStrategy name (`auto_heat`, `surface_transfer`, `rigid_bone`, plugin key), `none`, or per-mesh rules JSON")
+    ap.add_argument("--skinning", default=None, help="SkinningStrategy name (`auto_heat`, `surface_transfer`, `rigid_bone`, plugin key), `none`, or per-mesh rules JSON (overrides RigSpec `skinning`)")
     ap.add_argument("--no-auto-bind", action="store_true", help="Skip automatic mesh skinning when --blend-in has meshes")
     ap.add_argument("--gate3a-contract", default="biped", help="Gate3AContract preset name (default: biped) or registered --plugin contract")
     ap.add_argument("--finger-donor-blend", default="", help="Optional donor .blend containing 30 DEF-* finger bones")
@@ -892,9 +911,9 @@ def main() -> None:
     arm_obj = build_dual_layer_biped_armature(spec, finger_bones=finger_bones)
 
     bound_n = 0
-    skin_mode = args.skinning.strip()
-    if scene_meshes and not args.no_auto_bind and skin_mode.lower() != "none":
-        skin_spec = spec.get("skinning") if skin_mode == "auto_heat" and spec.get("skinning") else _resolve_skinning_arg(skin_mode)
+    cli_skin = args.skinning.strip() if args.skinning is not None else None
+    if scene_meshes and not args.no_auto_bind and (cli_skin is None or cli_skin.lower() != "none"):
+        skin_spec = rc.resolve_skinning_arg(cli_skin) if cli_skin is not None else (spec.get("skinning") or "auto_heat")
         rc.apply_skinning_plan(arm_obj, scene_meshes, skin_spec, spec, registry=registry)
         bound_n = len(scene_meshes)
         print(f"[BIPED-SKIN] Bound {bound_n} mesh(es) via {skin_spec!r} with Pure-LBS enforcement", flush=True)

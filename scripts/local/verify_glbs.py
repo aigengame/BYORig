@@ -118,28 +118,28 @@ def _compute_world_matrices(gltf: dict) -> dict[int, list[float]]:
     return cache
 
 
-def _verify_attach_parent(
+def _verify_weapon_socket_parent(
     nodes: list[dict],
     pm: dict[int, int],
-    attach_bone: str,
-    attach_parent: str,
+    weapon_socket: str,
+    weapon_parent: str,
     file_name: str,
     *,
     require_parent: bool = True,
 ) -> tuple[int, str | None]:
-    matches = [i for i, n in enumerate(nodes) if n.get("name") == attach_bone]
+    matches = [i for i, n in enumerate(nodes) if n.get("name") == weapon_socket]
     if not matches:
-        raise AssertionError(f"Missing required attachment bone {attach_bone!r} in {file_name}")
+        raise AssertionError(f"Missing required WeaponSocket bone {weapon_socket!r} in {file_name}")
     idx = matches[0]
     if idx not in pm:
         if require_parent:
-            raise AssertionError(f"Attachment bone {attach_bone!r} has no parent in {file_name}")
+            raise AssertionError(f"WeaponSocket bone {weapon_socket!r} has no parent in {file_name}")
         actual_parent = None
     else:
-        actual_parent = nodes[pm[idx]]["name"]
-    if attach_parent and actual_parent != attach_parent:
+        actual_parent = nodes[pm[idx]].get("name", f"<unnamed:{pm[idx]}>")
+    if weapon_parent and actual_parent != weapon_parent:
         raise AssertionError(
-            f"{attach_bone} parent is {actual_parent!r}, expected {attach_parent!r} in {file_name}"
+            f"{weapon_socket} parent is {actual_parent!r}, expected {weapon_parent!r} in {file_name}"
         )
     return idx, actual_parent
 
@@ -161,7 +161,7 @@ def verify_rigged_model(
     skins = g.get("skins", [])
     if len(skins) != 1:
         raise AssertionError(f"Expected 1 skin in {path.name}, got {len(skins)}")
-    joints = [nodes[j]["name"] for j in skins[0]["joints"]]
+    joints = [nodes[j].get("name", f"<unnamed:{j}>") for j in skins[0]["joints"]]
     bad = [n for n in joints if def_prefix and not n.startswith(def_prefix)]
     if bad:
         raise AssertionError(f"Non-{def_prefix}* joints exported in {path.name}: {bad}")
@@ -171,17 +171,18 @@ def verify_rigged_model(
     attach_actual_parent = None
     if attach_bone:
         pm = parent_map(g)
-        _, attach_actual_parent = _verify_attach_parent(
+        _, attach_actual_parent = _verify_weapon_socket_parent(
             nodes, pm, attach_bone, attach_parent, path.name, require_parent=True
         )
 
     mesh_objs = g.get("meshes", [])
-    meshes = [m["name"] for m in mesh_objs]
+    meshes = [m.get("name", f"<unnamed_mesh:{i}>") for i, m in enumerate(mesh_objs)]
     if expected_meshes is not None and len(meshes) != expected_meshes:
         raise AssertionError(f"Mesh count mismatch in {path.name}: got {len(meshes)} ({meshes}), expected {expected_meshes}")
 
     # Pure-LBS <=4 weights/vert & optional TANGENT attribute verification across all mesh primitives
     checked_prims = 0
+    pure_lbs_4weights_ok = True
     tangents_all_present = True
     for m in mesh_objs:
         mname = m.get("name", "<unnamed>")
@@ -190,10 +191,12 @@ def verify_rigged_model(
             if not attrs:
                 continue
             checked_prims += 1
-            if require_pure_lbs_4weights and ("JOINTS_1" in attrs or "WEIGHTS_1" in attrs):
-                raise AssertionError(
-                    f"Pure-LBS violation in {path.name}: mesh {mname!r} primitive {pi} exports >4 bone weights/vert (JOINTS_1/WEIGHTS_1)."
-                )
+            if "JOINTS_1" in attrs or "WEIGHTS_1" in attrs:
+                pure_lbs_4weights_ok = False
+                if require_pure_lbs_4weights:
+                    raise AssertionError(
+                        f"Pure-LBS violation in {path.name}: mesh {mname!r} primitive {pi} exports >4 bone weights/vert (JOINTS_1/WEIGHTS_1)."
+                    )
             if "TANGENT" not in attrs:
                 tangents_all_present = False
                 if require_tangents:
@@ -213,7 +216,7 @@ def verify_rigged_model(
         "animations": len(anims),
         "attach_bone": attach_bone or None,
         "attach_parent": attach_actual_parent,
-        "pure_lbs_4weights_ok": True,
+        "pure_lbs_4weights_ok": pure_lbs_4weights_ok,
         "tangents_all_present": tangents_all_present if checked_prims > 0 else None,
         "status": "PASS",
     }
@@ -239,7 +242,7 @@ def verify_anims_glb(
         for ch in a.get("channels", [])
         if "node" in ch.get("target", {})
     }
-    suspicious_prefixes = ("DEF-", "CTRL-", "MCH-", "ORG-", "WGT-")
+    suspicious_prefixes = tuple(dict.fromkeys((*(("DEF-", "CTRL-", "MCH-", "ORG-", "WGT-")), *([def_prefix] if def_prefix else []))))
     # Flag animated nodes, any bone-prefixed or Rigify `root` nodes, AND any child of a bone-prefixed node
     bone_node_idxs: set[int] = set()
     for i, n in enumerate(nodes):
@@ -267,7 +270,7 @@ def verify_anims_glb(
     attach_idx = None
     attach_actual_parent = None
     if attach_bone:
-        attach_idx, attach_actual_parent = _verify_attach_parent(
+        attach_idx, attach_actual_parent = _verify_weapon_socket_parent(
             nodes, pm, attach_bone, attach_parent, path.name, require_parent=False
         )
 
@@ -416,8 +419,8 @@ def resolve_contract_from_rig_profile(profile_path: str | Path) -> dict:
     expected_joints = prof.get("deform_bone_count")
     return {
         "def_prefix": def_prefix,
-        "attach_bone": weapon_bone,
-        "attach_parent": weapon_parent,
+        "weapon_socket": weapon_bone,
+        "weapon_parent": weapon_parent,
         "require_pure_lbs_4weights": max_weights <= 4,
         "allow_animations": allow_anims,
         "expected_joints": int(expected_joints) if expected_joints is not None else None,
@@ -426,7 +429,7 @@ def resolve_contract_from_rig_profile(profile_path: str | Path) -> dict:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="BYORig — Gate-3B Binary glTF 2.0 Contract Validator")
-    ap.add_argument("--rig-profile", default="", help="Optional RigProfile JSON deriving def_prefix, weapon socket, Pure-LBS & importer defaults")
+    ap.add_argument("--rig-profile", default="", help="Optional RigProfile JSON deriving def_prefix, WeaponSocket, Pure-LBS & importer defaults")
     ap.add_argument("--model", default="", help="Path to rigged character/creature model .glb")
     ap.add_argument("--anims", default="", help="Path to decoupled animation-only .glb")
     ap.add_argument("--prop", default="", help="Path to standalone non-humanoid / static prop or weapon .glb")
@@ -436,10 +439,15 @@ def main() -> None:
     ap.add_argument("--expected-prop-meshes", type=int, default=None)
     ap.add_argument("--min-max-extent", type=float, default=None, help="Optional min bound (m) on prop max bbox extent")
     ap.add_argument("--max-max-extent", type=float, default=None, help="Optional max bound (m) on prop max bbox extent")
-    ap.add_argument("--allow-animations", action="store_true", help="Allow bundled animations inside --model (e.g. creature GLBs)")
+    ap.add_argument(
+        "--allow-animations",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Allow/forbid bundled animations inside --model (overrides RigProfile importer default)",
+    )
     ap.add_argument("--require-tangents", action="store_true", help="Require TANGENT attributes on all exported mesh primitives")
-    ap.add_argument("--attach-bone", default=None, help="Optional weapon socket bone to verify (e.g. DEF-weapon_root)")
-    ap.add_argument("--attach-parent", default=None, help="Optional expected parent of --attach-bone (e.g. DEF-spine.001)")
+    ap.add_argument("--attach-bone", default=None, help="Optional WeaponSocket bone to verify (e.g. DEF-weapon_root)")
+    ap.add_argument("--attach-parent", default=None, help="Optional expected parent of WeaponSocket (e.g. DEF-spine.001)")
     ap.add_argument("--require-attach-track", action="store_true")
     ap.add_argument("--attach-track-exempt", default="ROM_Test", help="Comma-separated animation names exempt from attach track check")
     ap.add_argument("--expected-anims", default="", help="Optional comma-separated animation names required in --anims")
@@ -451,10 +459,14 @@ def main() -> None:
 
     prof_defaults = resolve_contract_from_rig_profile(args.rig_profile) if args.rig_profile else {}
     def_prefix = args.def_prefix if args.def_prefix is not None else prof_defaults.get("def_prefix", "DEF-")
-    attach_bone = args.attach_bone if args.attach_bone is not None else prof_defaults.get("attach_bone", "")
-    attach_parent = args.attach_parent if args.attach_parent is not None else prof_defaults.get("attach_parent", "")
+    attach_bone = args.attach_bone if args.attach_bone is not None else prof_defaults.get("weapon_socket", "")
+    attach_parent = args.attach_parent if args.attach_parent is not None else prof_defaults.get("weapon_parent", "")
     expected_joints = args.expected_joints if args.expected_joints is not None else prof_defaults.get("expected_joints")
-    allow_animations = bool(args.allow_animations or prof_defaults.get("allow_animations", False))
+    allow_animations = (
+        bool(args.allow_animations)
+        if args.allow_animations is not None
+        else bool(prof_defaults.get("allow_animations", False))
+    )
     require_pure_lbs_4weights = bool(prof_defaults.get("require_pure_lbs_4weights", True))
     require_tangents = bool(args.require_tangents)
 

@@ -408,8 +408,15 @@ class RigRegistry:
             raise ValueError(f"gate3a_contract {key!r} must be a dict.")
         if key in self._gate3a_contracts and not overwrite:
             raise ValueError(f"gate3a_contract {key!r} is already registered (pass overwrite=True to replace).")
-        base_key = str(contract.get("preset") or ("quadruped" if "quadruped" in key else "biped")).strip()
-        base_dict = DEFAULT_GATE3A_CONTRACTS.get(base_key, DEFAULT_GATE3A_CONTRACTS["biped"])
+        if "preset" in contract and contract["preset"] is not None:
+            base_key = str(contract["preset"]).strip()
+            if base_key not in self._gate3a_contracts:
+                avail = ", ".join(sorted(self._gate3a_contracts))
+                raise ValueError(f"Unknown base gate3a_contract preset={base_key!r}; available: [{avail}]")
+            base_dict = self._gate3a_contracts[base_key]
+        else:
+            base_key = "quadruped" if "quadruped" in key else "biped"
+            base_dict = self._gate3a_contracts.get(base_key, DEFAULT_GATE3A_CONTRACTS[base_key])
         merged = dict(base_dict)
         for k, v in contract.items():
             if k != "preset":
@@ -590,7 +597,42 @@ def audit_pure_lbs_meshes(
     }
 
 
-def _save_blender_selection_state():
+def resolve_skinning_arg(raw: str) -> str | dict[str, Any]:
+    """Parse a CLI `--skinning` argument (strategy name, inline JSON object, or `.json` file path)."""
+    s = raw.strip()
+    if s.lower().endswith(".json"):
+        p = Path(s)
+        if not p.is_file():
+            raise FileNotFoundError(f"Skinning plan JSON not found: {p}")
+        data = json.loads(p.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError(f"Skinning plan JSON must be an object, got {type(data).__name__}")
+        return data
+    if s.startswith("{"):
+        data = json.loads(s)
+        if not isinstance(data, dict):
+            raise ValueError(f"Inline skinning JSON must be an object, got {type(data).__name__}")
+        return data
+    return s
+
+
+def validate_manifest_asset_role(job: dict[str, Any], *, default: str = "prop") -> str:
+    """Validate an AssetManifest job's `asset_role` (failing closed on legacy `asset_type` or unknown values)."""
+    if "asset_type" in job:
+        raise ValueError(
+            f"Legacy manifest key 'asset_type' in job {job.get('name', '<unnamed>')!r} is unsupported; "
+            f"use 'asset_role' ({', '.join(VALID_ASSET_ROLES)})."
+        )
+    role = job.get("asset_role", default)
+    if not isinstance(role, str) or role not in VALID_ASSET_ROLES:
+        raise ValueError(
+            f"Invalid asset_role={role!r} in job {job.get('name', '<unnamed>')!r}; "
+            f"expected one of {VALID_ASSET_ROLES}."
+        )
+    return role
+
+
+def save_blender_selection_state():
     import bpy
 
     active = bpy.context.view_layer.objects.active
@@ -599,7 +641,7 @@ def _save_blender_selection_state():
     return active, mode, selected
 
 
-def _restore_blender_selection_state(active, mode: str, selected: list) -> None:
+def restore_blender_selection_state(active, mode: str, selected: list) -> None:
     import bpy
 
     if bpy.context.mode != "OBJECT":
@@ -615,6 +657,10 @@ def _restore_blender_selection_state(active, mode: str, selected: list) -> None:
         if mode != "OBJECT":
             with contextlib.suppress(RuntimeError):
                 bpy.ops.object.mode_set(mode=mode)
+
+
+_save_blender_selection_state = save_blender_selection_state
+_restore_blender_selection_state = restore_blender_selection_state
 
 
 def enforce_pure_lbs_modifiers(
@@ -674,9 +720,16 @@ def skin_auto_heat(arm_obj, meshes: list[Any], spec: dict[str, Any], ctx: dict[s
     from mathutils import Vector
 
     max_weights = int(ctx.get("max_weights", DEFAULT_PURE_LBS_MAX_WEIGHTS))
+    ws = spec.get("weapon_spec") if isinstance(spec, dict) else None
+    excluded_socket_bones = {"DEF-weapon_root"}
+    if isinstance(ws, dict) and ws.get("weapon_bone"):
+        excluded_socket_bones.add(str(ws["weapon_bone"]).strip())
     helper_names = [b.name for b in arm_obj.data.bones if b.use_deform and "helper" in b.name]
+    socket_names = [b.name for b in arm_obj.data.bones if b.use_deform and b.name in excluded_socket_bones]
+    temp_disabled_bones = list(dict.fromkeys([*helper_names, *socket_names]))
+    excluded_from_primary = {"DEF-root", *temp_disabled_bones}
     primary_bones = [
-        b.name for b in arm_obj.data.bones if b.use_deform and b.name != "DEF-root" and "helper" not in b.name
+        b.name for b in arm_obj.data.bones if b.use_deform and b.name not in excluded_from_primary
     ]
     arm_mw = arm_obj.matrix_world
     primary_mids = {
@@ -692,13 +745,13 @@ def skin_auto_heat(arm_obj, meshes: list[Any], spec: dict[str, Any], ctx: dict[s
         h_dir = (h_tail - h_head).normalized() if (h_tail - h_head).length > 1e-6 else Vector((0.0, 0.0, 1.0))
         helper_info.append((hn, h_head, h_dir, h_len))
 
-    prev_active, prev_mode, prev_selected = _save_blender_selection_state()
+    prev_active, prev_mode, prev_selected = save_blender_selection_state()
     bound_names: list[str] = []
     try:
         if bpy.context.mode != "OBJECT":
             bpy.ops.object.mode_set(mode="OBJECT")
-        for hn in helper_names:
-            arm_obj.data.bones[hn].use_deform = False
+        for bn in temp_disabled_bones:
+            arm_obj.data.bones[bn].use_deform = False
 
         for obj in meshes:
             if obj.type != "MESH":
@@ -749,10 +802,10 @@ def skin_auto_heat(arm_obj, meshes: list[Any], spec: dict[str, Any], ctx: dict[s
                     mod.use_deform_preserve_volume = False
             bound_names.append(obj.name)
     finally:
-        for hn in helper_names:
-            if hn in arm_obj.data.bones:
-                arm_obj.data.bones[hn].use_deform = True
-        _restore_blender_selection_state(prev_active, prev_mode, prev_selected)
+        for bn in temp_disabled_bones:
+            if bn in arm_obj.data.bones:
+                arm_obj.data.bones[bn].use_deform = True
+        restore_blender_selection_state(prev_active, prev_mode, prev_selected)
 
     enforce_pure_lbs_modifiers(meshes, arm_obj=arm_obj, max_weights=max_weights)
     return {"strategy": "auto_heat", "meshes": bound_names}
@@ -781,13 +834,17 @@ def skin_surface_transfer(arm_obj, meshes: list[Any], spec: dict[str, Any], ctx:
         kd.insert(src_mw @ v.co, i)
     kd.balance()
 
+    arm_mw_inv = arm_obj.matrix_world.inverted()
     bound_names: list[str] = []
     for obj in meshes:
         if obj.type != "MESH" or obj is source_obj:
             continue
         obj.vertex_groups.clear()
         _ensure_armature_modifier(obj, arm_obj)
+        mw_orig = obj.matrix_world.copy()
         obj.parent = arm_obj
+        obj.matrix_parent_inverse = arm_mw_inv
+        obj.matrix_world = mw_orig
         dst_mw = obj.matrix_world
         vg_cache: dict[str, Any] = {}
         for v in obj.data.vertices:
@@ -815,6 +872,7 @@ def skin_rigid_bone(arm_obj, meshes: list[Any], spec: dict[str, Any], ctx: dict[
     target_bone = str(ctx.get("bone") or "").strip()
     deform_bones = {b.name for b in arm_obj.data.bones if b.use_deform}
     arm_mw = arm_obj.matrix_world
+    arm_mw_inv = arm_mw.inverted()
     bound_map: dict[str, str] = {}
 
     for obj in meshes:
@@ -822,6 +880,9 @@ def skin_rigid_bone(arm_obj, meshes: list[Any], spec: dict[str, Any], ctx: dict[
             continue
         bn = target_bone
         if not bn:
+            if not deform_bones:
+                raise ValueError(f"Armature {arm_obj.name!r} has no deform bones for rigid_bone skinning.")
+            candidates = [b for b in deform_bones if b != "DEF-root" and "helper" not in b] or sorted(deform_bones)
             # Infer nearest deform bone to mesh centroid when bone is not explicitly specified
             mw_m = obj.matrix_world
             if obj.data.vertices:
@@ -833,16 +894,21 @@ def skin_rigid_bone(arm_obj, meshes: list[Any], spec: dict[str, Any], ctx: dict[
 
                 ctr = Vector((cx, cy, cz))
                 bn = min(
-                    [b for b in deform_bones if b != "DEF-root" and "helper" not in b],
+                    candidates,
                     key=lambda n: (
                         ctr - arm_mw @ (0.5 * (arm_obj.data.bones[n].head_local + arm_obj.data.bones[n].tail_local))
                     ).length,
                 )
+            else:
+                bn = candidates[0]
         if bn not in deform_bones:
             raise ValueError(f"rigid_bone target {bn!r} is not a deform bone in armature {arm_obj.name!r}.")
         obj.vertex_groups.clear()
         _ensure_armature_modifier(obj, arm_obj)
+        mw_orig = obj.matrix_world.copy()
         obj.parent = arm_obj
+        obj.matrix_parent_inverse = arm_mw_inv
+        obj.matrix_world = mw_orig
         vg = obj.vertex_groups.new(name=bn)
         vg.add([v.index for v in obj.data.vertices], 1.0, "REPLACE")
         bound_map[obj.name] = bn
@@ -864,17 +930,19 @@ def apply_skinning_plan(
     reg = registry if registry is not None else create_default_rig_registry()
     if isinstance(skinning_spec, str):
         fn = reg.get_skinning_strategy(skinning_spec)
-        return [fn(arm_obj, meshes, spec, {"max_weights": max_weights})]
+        res = [fn(arm_obj, meshes, spec, {"max_weights": max_weights})]
+        enforce_pure_lbs_modifiers(meshes, arm_obj=arm_obj, max_weights=max_weights)
+        return res
 
     if not isinstance(skinning_spec, dict):
         raise ValueError(f"skinning_spec must be a strategy name or dict, got {type(skinning_spec).__name__}")
 
     default_strat = str(skinning_spec.get("default", "auto_heat")).strip()
     rules = list(skinning_spec.get("rules") or [])
+    base_ctx = {k: v for k, v in skinning_spec.items() if k not in ("default", "rules", "match", "strategy")}
     results: list[dict[str, Any]] = []
 
-    # First pass: bind default / non-transfer meshes so transfer targets exist
-    assigned: set[str] = set()
+    # First pass: bind non-transfer meshes so transfer targets exist; defer all `surface_transfer` meshes to pass 2
     deferred: list[tuple[Any, dict[str, Any]]] = []
     for obj in meshes:
         if obj.type != "MESH":
@@ -885,27 +953,22 @@ def apply_skinning_plan(
             if pat and pat in obj.name:
                 matched_rule = r
                 break
-        if matched_rule is None:
-            fn = reg.get_skinning_strategy(default_strat)
-            results.append(fn(arm_obj, [obj], spec, {"max_weights": max_weights}))
-            assigned.add(obj.name)
-        elif str(matched_rule.get("strategy", default_strat)).strip() == "surface_transfer":
-            deferred.append((obj, matched_rule))
-        else:
-            sname = str(matched_rule.get("strategy", default_strat)).strip()
-            fn = reg.get_skinning_strategy(sname)
-            ctx = dict(matched_rule)
-            ctx["max_weights"] = max_weights
-            results.append(fn(arm_obj, [obj], spec, ctx))
-            assigned.add(obj.name)
-
-    for obj, rule in deferred:
-        fn = reg.get_skinning_strategy("surface_transfer")
-        ctx = dict(rule)
+        sname = str(matched_rule.get("strategy", default_strat)).strip() if matched_rule is not None else default_strat
+        ctx = dict(base_ctx)
+        if matched_rule is not None:
+            ctx.update(matched_rule)
         ctx["max_weights"] = max_weights
-        results.append(fn(arm_obj, [obj], spec, ctx))
-        assigned.add(obj.name)
+        if sname == "surface_transfer":
+            deferred.append((obj, ctx))
+        else:
+            fn = reg.get_skinning_strategy(sname)
+            results.append(fn(arm_obj, [obj], spec, ctx))
 
+    for obj, ctx in deferred:
+        fn = reg.get_skinning_strategy("surface_transfer")
+        results.append(fn(arm_obj, [obj], spec, ctx))
+
+    enforce_pure_lbs_modifiers(meshes, arm_obj=arm_obj, max_weights=max_weights)
     return results
 
 

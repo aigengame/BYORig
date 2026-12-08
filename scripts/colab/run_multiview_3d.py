@@ -230,8 +230,11 @@ def stage_inputs(comfy_dir: Path, input_dir: Path, jobs: list[dict]) -> list[str
 
 
 def find_fresh_job_glb(search_root: Path, job_name: str, min_mtime: float) -> Path | None:
-    """Locate the newest GLB produced for `job_name` without prefix-colliding with sibling jobs (e.g. hero vs hero_tunic)."""
-    pat = re.compile(rf"^{re.escape(job_name)}(?:_\d+)?$")
+    """Locate the newest GLB produced for `job_name` without prefix-colliding with sibling jobs (e.g. hero vs hero_tunic).
+
+    Matches exact `<job_name>.glb`, `<job_name>_00001.glb`, and ComfyUI Save3DAdvanced's `<job_name>_00001_.glb`.
+    """
+    pat = re.compile(rf"^{re.escape(job_name)}(?:_\d+_?)?$")
     matches = sorted(
         (p for p in search_root.rglob("*.glb") if pat.fullmatch(p.stem) and p.stat().st_mtime >= min_mtime),
         key=lambda x: x.stat().st_mtime,
@@ -450,7 +453,7 @@ def audit_glb(glb_path: Path, asset_role: str = "prop", target_height_m: float =
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="BYORig — Stage 3 Multi-View 3D Generation (Pixal3D + TRELLIS.2)")
-    ap.add_argument("--manifest", required=True, help="JSON manifest listing 3D generation jobs (humanoid/creature/prop)")
+    ap.add_argument("--manifest", required=True, help="JSON AssetManifest listing 3D generation jobs (asset_role: body/garment/prop/creature)")
     ap.add_argument("--input-dir", required=True, help="Directory containing prepared orthographic view images")
     ap.add_argument("--out-dir", required=True, help="Output directory for raw .glb files and gate2_metrics.json")
     ap.add_argument("--comfy-dir", default="/content/ComfyUI", help="Path to ComfyUI installation")
@@ -502,7 +505,16 @@ def main() -> None:
             views = job["views"]
             faces = int(job.get("target_faces", 100000))
             tex_size = int(job.get("tex_size", 2048))
+            if "asset_type" in job:
+                raise ValueError(
+                    f"Legacy manifest key 'asset_type' in job {name!r} is unsupported; "
+                    "use 'asset_role' (body, garment, prop, creature)."
+                )
             asset_role = job.get("asset_role", "prop")
+            if asset_role not in ("body", "garment", "prop", "creature"):
+                raise ValueError(
+                    f"Invalid asset_role={asset_role!r} in job {name!r}; expected one of ('body', 'garment', 'prop', 'creature')."
+                )
             target_h = float(job.get("target_height_m", 1.80))
             seed = int(job.get("seed", 42))
 

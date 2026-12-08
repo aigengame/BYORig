@@ -164,12 +164,132 @@ def register(registry: rc.RigRegistry) -> None:
     boss_c = reg2.resolve_gate3a_contract("game:boss_biped")
     assert boss_c["max_clavicle_asym_deg"] == 1.0
 
+    # Inheriting from a previously registered custom contract must preserve its overrides; unknown preset must fail closed
+    reg2.register_gate3a_contract("game:boss_biped_v2", {"preset": "game:boss_biped", "max_elbow_twist_deg": 1.2})
+    boss_v2 = reg2.resolve_gate3a_contract("game:boss_biped_v2")
+    assert boss_v2["max_clavicle_asym_deg"] == 1.0
+    assert boss_v2["max_elbow_twist_deg"] == 1.2
+    with pytest.raises(ValueError, match="Unknown base gate3a_contract preset"):
+        reg2.register_gate3a_contract("game:broken", {"preset": "nonexistent_preset"})
+
+    # resolve_skinning_arg must fail closed with FileNotFoundError for missing .json files
+    with pytest.raises(FileNotFoundError):
+        rc.resolve_skinning_arg(str(tmp_path / "missing_skin.json"))
+    skin_json = tmp_path / "skin_plan.json"
+    skin_json.write_text(json.dumps({"default": "auto_heat", "rules": []}), encoding="utf-8")
+    assert rc.resolve_skinning_arg(str(skin_json)) == {"default": "auto_heat", "rules": []}
+    assert rc.resolve_skinning_arg('{"default": "rigid_bone"}') == {"default": "rigid_bone"}
+    assert rc.resolve_skinning_arg("auto_heat") == "auto_heat"
+
+    # validate_manifest_asset_role must reject legacy asset_type and unknown values
+    assert rc.validate_manifest_asset_role({"name": "hero", "asset_role": "body"}) == "body"
+    assert rc.validate_manifest_asset_role({"name": "crate"}) == "prop"
+    with pytest.raises(ValueError, match="asset_type"):
+        rc.validate_manifest_asset_role({"name": "old", "asset_type": "humanoid_body"})
+    with pytest.raises(ValueError, match="Invalid asset_role"):
+        rc.validate_manifest_asset_role({"name": "typo", "asset_role": "humanoid"})
+
     with pytest.raises(FileNotFoundError):
         reg2.load_plugin(tmp_path / "missing_plugin.py")
     bad_p = tmp_path / "no_register.py"
     bad_p.write_text("VALUE = 1\n", encoding="utf-8")
     with pytest.raises(ValueError, match="register"):
         reg2.load_plugin(bad_p)
+
+
+def test_extract_armature_rig_profile_quadruped_dynamic_and_bake_profile_validation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import ModuleType, SimpleNamespace
+
+    # 1. Dynamic quadruped RigProfile extraction (split .001 limbs, tail.001..006, jaw, ears, helpers, ctrl_bones)
+    bones = [
+        SimpleNamespace(name="DEF-root", use_deform=True),
+        SimpleNamespace(name="DEF-spine", use_deform=True),
+        SimpleNamespace(name="DEF-spine.003", use_deform=True),
+        SimpleNamespace(name="DEF-upper_arm.L", use_deform=True),
+        SimpleNamespace(name="DEF-upper_arm.L.001", use_deform=True),
+        SimpleNamespace(name="DEF-tail.001", use_deform=True),
+        SimpleNamespace(name="DEF-tail.006", use_deform=True),
+        SimpleNamespace(name="DEF-jaw", use_deform=True),
+        SimpleNamespace(name="DEF-ear.L", use_deform=True),
+        SimpleNamespace(name="DEF-elbow_helper.L", use_deform=True),
+        SimpleNamespace(name="root", use_deform=False),
+        SimpleNamespace(name="torso", use_deform=False),
+        SimpleNamespace(name="tail.001", use_deform=False),
+        SimpleNamespace(name="jaw", use_deform=False),
+    ]
+    mock_arm = SimpleNamespace(name="Quadruped_Rig", data=SimpleNamespace(bones=bones))
+    q_prof = rc.extract_armature_rig_profile(
+        mock_arm,
+        name="tiger_dyn",
+        archetype="quadruped",
+        character_mesh_prefix="Tiger_",
+        stance="digitigrade",
+        tail_segments=6,
+    )
+    assert q_prof["deform_bone_count"] == 10
+    assert q_prof["root_ctrl"] == "root"
+    assert q_prof["def_bones"]["upper_arm.L.001"] == "DEF-upper_arm.L.001"
+    assert q_prof["def_bones"]["tail.006"] == "DEF-tail.006"
+    assert q_prof["def_bones"]["jaw"] == "DEF-jaw"
+    assert q_prof["def_bones"]["ear.L"] == "DEF-ear.L"
+    assert q_prof["def_bones"]["elbow_helper.L"] == "DEF-elbow_helper.L"
+    assert q_prof["ctrl_bones"]["tail.001"] == "tail.001"
+    assert q_prof["ctrl_bones"]["jaw"] == "jaw"
+    assert "smpl_to_ctrl" not in q_prof
+    assert "footwear_meshes" not in q_prof
+    assert "ctrl_prefixes" not in q_prof
+
+    # 2. load_bake_profile rejects nulls, string 3-tuples, and out-of-bounds values
+    for mod_name in ("bpy", "bmesh", "mathutils"):
+        stub = ModuleType(mod_name)
+        if mod_name == "mathutils":
+            stub.Vector = object  # type: ignore[attr-defined]
+        monkeypatch.setitem(sys.modules, mod_name, stub)
+    sys.modules.pop("retopo_bake_core", None)
+    import retopo_bake_core as rbc
+
+    valid_bp = tmp_path / "valid_bp.json"
+    valid_bp.write_text(
+        json.dumps(
+            {
+                "res": 1024,
+                "samples": 4,
+                "bake_margin": 8,
+                "color_gain": [1.0, 0.95, 0.9],
+                "color_gamma": 1.05,
+                "roughness_range": [0.4, 0.85],
+                "specular_ior": 0.3,
+                "keep_materials": True,
+            }
+        ),
+        encoding="utf-8",
+    )
+    parsed = rbc.load_bake_profile(valid_bp)
+    assert parsed["color_gain"] == (1.0, 0.95, 0.9)
+    assert parsed["roughness_range"] == (0.4, 0.85)
+
+    for idx, bad_payload in enumerate(
+        [
+            {"unknown_key": 1},
+            {"res": None},
+            {"samples": None},
+            {"color_gain": None},
+            {"color_gain": "123"},
+            {"color_gamma": 0.0},
+            {"samples": 0},
+            {"bake_margin": -1},
+            {"roughness_range": [0.9, 0.2]},
+            {"roughness_range": [-0.1, 0.5]},
+            {"specular_ior": 1.5},
+        ]
+    ):
+        bp_p = tmp_path / f"bad_bp_{idx}.json"
+        bp_p.write_text(json.dumps(bad_payload), encoding="utf-8")
+        with pytest.raises(ValueError):
+            rbc.load_bake_profile(bp_p)
+    sys.modules.pop("retopo_bake_core", None)
 
 
 def test_prepare_views_splits_prop_and_humanoid_sheets(tmp_path: Path) -> None:
@@ -218,7 +338,18 @@ def test_prepare_views_splits_prop_and_humanoid_sheets(tmp_path: Path) -> None:
 def test_stage3_isolation_non_colliding_glb_match_and_context_ssot(tmp_path: Path) -> None:
     # Verify CONTEXT.md SSOT glossary exists and defines canonical terms
     ctx_text = (REPO_ROOT / "CONTEXT.md").read_text(encoding="utf-8")
-    for term in ("**AssetRole**:", "**Archetype**:", "**RigSpec**:", "**RigProfile**:", "**BakeProfile**:", "**SkinningStrategy**:", "**RigPlugin**:"):
+    for term in (
+        "**AssetRole**:",
+        "**Archetype**:",
+        "**RigSpec**:",
+        "**RigProfile**:",
+        "**BakeProfile**:",
+        "**Gate3AContract**:",
+        "**Pure-DEF**:",
+        "**Pure-LBS**:",
+        "**SkinningStrategy**:",
+        "**RigPlugin**:",
+    ):
         assert term in ctx_text, f"Missing canonical term {term} in CONTEXT.md"
 
     # Verify example manifests use canonical asset_role (zero asset_type drift)
@@ -248,14 +379,14 @@ def test_stage3_isolation_non_colliding_glb_match_and_context_ssot(tmp_path: Pat
     assert set(staged) == {"a_front.png", "a_left.png", "a_back.png", "a_right.png"}
     assert not (comfy_dir / "input" / "unrelated_junk.png").exists()
 
-    # Verify find_fresh_job_glb never collides `hero` with `hero_tunic`
+    # Verify find_fresh_job_glb never collides `hero` with `hero_tunic`, and matches ComfyUI `*_00001_.glb`
     out_3d = comfy_dir / "output" / "byorig_3d"
     out_3d.mkdir(parents=True)
-    (out_3d / "hero_tunic_00001.glb").write_bytes(b"TUNIC")
+    (out_3d / "hero_tunic_00001_.glb").write_bytes(b"TUNIC")
     assert rm3d.find_fresh_job_glb(out_3d, "hero", 0.0) is None
-    (out_3d / "hero_00001.glb").write_bytes(b"HERO")
+    (out_3d / "hero_00001_.glb").write_bytes(b"HERO")
     found = rm3d.find_fresh_job_glb(out_3d, "hero", 0.0)
-    assert found is not None and found.name == "hero_00001.glb"
+    assert found is not None and found.name == "hero_00001_.glb"
 
 
 def test_stage3_unet_selection_and_manifest_prompt() -> None:

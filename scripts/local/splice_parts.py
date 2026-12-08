@@ -123,6 +123,12 @@ def weld_boundary_parts(
     When `weld_vgroup` is provided, restricts boundary welding to vertices belonging to that vertex group
     (weight > 0.1) so unrelated open boundaries (e.g. cuffs, eyelids, mouth) are never accidentally welded.
     """
+    if weld_vgroup:
+        if weld_vgroup not in base_obj.vertex_groups:
+            raise ValueError(f"weld_vgroup={weld_vgroup!r} not found on base mesh {base_obj.name!r}")
+        if weld_vgroup not in detail_obj.vertex_groups:
+            raise ValueError(f"weld_vgroup={weld_vgroup!r} not found on detail mesh {detail_obj.name!r}")
+
     if not keep_separate_materials:
         detail_obj.data.materials.clear()
         for m in base_obj.data.materials:
@@ -134,9 +140,7 @@ def weld_boundary_parts(
     bpy.context.view_layer.objects.active = base_obj
     bpy.ops.object.join()
 
-    vg_idx = base_obj.vertex_groups[weld_vgroup].index if (weld_vgroup and weld_vgroup in base_obj.vertex_groups) else -1
-    if weld_vgroup and vg_idx < 0:
-        raise ValueError(f"weld_vgroup={weld_vgroup!r} not found on joined mesh {base_obj.name!r}")
+    vg_idx = base_obj.vertex_groups[weld_vgroup].index if weld_vgroup else -1
 
     bm = bmesh.new()
     bm.from_mesh(base_obj.data)

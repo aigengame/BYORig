@@ -22,7 +22,7 @@
 
 > **告别无法绑骨、乱面糊贴图的 AI 直出模型——用 *BYORig*（Build Your Own Rig）把 2D 多视图设定图转化为拓扑规整的四边面低模、无阴影 PBR 贴图、Pure-LBS 双层骨架，以及可直接导入引擎的解耦 `glTF 2.0` 资产。**
 
-**BYORig**（**B**uild **Y**our **O**wn **Rig**）是 **[BYOMocap](https://github.com/aigengame/BYOMocap)**（**B**uild **Y**our **O**wn **Mocap**）的配套建模与绑定管线。不同于把一键生成、未经重拓扑的乱面高模直接塞进游戏引擎，**BYORig** 通过三级量化门禁（**Gate 1 → Gate 2 → Gate 3**），同时支持**人形角色与非人形资产**（四足生物、分件服装、武器与道具），并自动生成可供 **BYOMocap** 及游戏引擎（Godot 4 / Unity / Unreal）直接读取的 **`rig_profile.json`** 契约。
+**BYORig**（**B**uild **Y**our **O**wn **Rig**）是 **[BYOMocap](https://github.com/aigengame/BYOMocap)**（**B**uild **Y**our **O**wn **Mocap**）的配套建模与绑定管线。不同于把一键生成、未经重拓扑的乱面高模直接塞进游戏引擎，**BYORig** 通过全链路量化门禁（**Gate-1 → Gate-2 → Gate-2B → Gate-3A → Gate-3B**，下游衔接 BYOMocap **Gate-4**），同时支持**人形角色与非人形资产**（四足生物、分件服装、武器与道具），并自动生成可供 **BYOMocap** 及游戏引擎（Godot 4 / Unity / Unreal）直接读取的 **`rig_profile.json`** 契约。
 
 ---
 
@@ -42,15 +42,15 @@
 | ![独立长棍武器全视图](showcase/humanoid/weapon_prop_full.png) | ![独立长棍武器局部特写](showcase/humanoid/weapon_prop_detail.png) |
 
 ### 2. 非人形四足猛兽（`四足猛虎 / Tiger`）
-***BYORig* 并非仅限人形。** Stage 1–4、统一的 Pure-LBS 导出契约（`rig_contract.py`）与 Gate-3 二进制 `.glb` 校验工具（`verify_glbs.py`）均为通用设计（asset-agnostic），同样适用于四足生物、独立下颌/尾部骨骼及各类非人形武器和道具：
+***BYORig* 并非仅限人形。** Stage 1–4、统一的 Pure-LBS 导出契约（`rig_contract.py`）与 Gate-3B 二进制 `.glb` 校验工具（`verify_glbs.py`）均为通用设计（asset-agnostic），同样适用于四足生物、独立下颌/尾部骨骼及各类非人形武器和道具：
 
 | Stage 1–2 · 2D 四视图猛兽设定图 | Stage 3–4 · 模块化 3D PBR 装配 | Stage 5 · 52 骨四足骨架（`一扑 / Pounce` 动图） |
 | :---: | :---: | :---: |
 | ![老虎四视图设定图](showcase/tiger/tiger_4view_input.png) | ![老虎 3D PBR 装配](showcase/tiger/tiger_3d_pbr.png) | ![老虎 52 骨一扑动画](showcase/tiger/tiger_pounce.gif) |
 
 > **当前版本支持范围**：
-> - **全资产通用**：Stage 1–3（`docs/IMAGEGEN_GUIDE.md`、`prepare_views.py`、`run_multiview_3d.py`、`audit_raw_glbs.py`）、Stage 4 通用工具（`retopo_bake_core.py`、`unwrap_uv.py`、`fit_garment.py`、`audit_topology.py`、`pack_pbr_orm.py`、`splice_parts.py`）、`rig_contract.py` 与 `verify_glbs.py` 均直接支持人形、四足生物、服装与静态道具（`humanoid` / `quadruped` / `creature` / `garment` / `prop`）。
-> - **内置体型模板（Archetypes）**：参数化纯四边面基础低模（Base Cage）、按关节点位（Landmarks）运行的关节拓扑检查（`docs/TOPOLOGY_CONTRACT.md`、`audit_topology.py --landmarks`）以及 Stage 5 程序化绑骨 + 120 帧 Gate-3A `ROM_Test` 套件，现已同时覆盖**人形**（`build_biped_cage.py`、`build_hand_cage.py`、`rig_biped_core.py`）与**四足生物**（`build_quadruped_cage.py`、`rig_quadruped_core.py`，数据驱动支持趾行 `digitigrade` 与跖行 `plantigrade` 两种站姿、可配 `tail_segments` 尾节数及可选下颌/耳骨链）。
+> - **全资产通用**：Stage 1–3（`docs/IMAGEGEN_GUIDE.md`、`prepare_views.py`、`run_multiview_3d.py`、`audit_raw_glbs.py`）、Stage 4 通用工具（`retopo_bake_core.py`、`unwrap_uv.py`、`fit_garment.py`、`audit_topology.py`、`pack_pbr_orm.py`、`splice_parts.py`）、`rig_contract.py` 与 `verify_glbs.py` 均直接支持全部 `AssetRole` 角色分类（`body` / `garment` / `prop` / `creature`）。
+> - **内置体型模板（Archetypes）**：参数化纯四边面基础低模（`BaseCage`）、按 `RigSpec` 关节点位运行的关节拓扑检查（`docs/TOPOLOGY_CONTRACT.md`、`audit_topology.py --landmarks`）以及 Stage 5 程序化绑骨 + 120 帧 Gate-3A `ROM_Test` 套件，现已同时覆盖**人形**（`biped_weapon` / `biped_unarmed`：`build_biped_cage.py`、`build_hand_cage.py`、`rig_biped_core.py`）与**四足生物**（`quadruped`：`build_quadruped_cage.py`、`rig_quadruped_core.py`，数据驱动支持趾行 `digitigrade` 与跖行 `plantigrade` 两种站姿、可配 `tail_segments` 尾节数及可选下颌/耳骨链）。
 > - **暂未涵盖**：有蹄类（`unguligrade`）四肢与独立多趾爪骨模板暂未纳入 `v0.2`。
 
 ---
@@ -58,10 +58,10 @@
 ## BYORig 管线架构
 
 <p>
-  <img src="assets/byorig-pipeline.svg" alt="BYORig 模块化五阶段管线架构：ImageGen 多视图、视图切分、多视角 3D、重拓扑烘焙、双层绑定与 Gate-3 契约" width="100%" />
+  <img src="assets/byorig-pipeline.svg" alt="BYORig 模块化五阶段管线架构：ImageGen 多视图、视图切分与 Gate-1、多视角 3D 与 Gate-2、重拓扑与 Gate-2B、双层绑定与 Gate-3A/3B 契约" width="100%" />
 </p>
 
-五个阶段之间仅通过显式文件契约（`.png` / `.json` / `.glb` / `.blend`）解耦，由**独立 CLI**（`uv run --no-sync python ...` 或 headless **Blender 5.2 LTS+**）与可复用的 Blender Python 核心库（`retopo_bake_core.py`、`rig_contract.py`）组成。其中 Gate-1 / Gate-2 输出量化质检指标与多视角预览图，Gate-3A / Gate-3B、`build_biped_cage.py`、`build_hand_cage.py`、`build_quadruped_cage.py`、`unwrap_uv.py` 与 `audit_topology.py` 执行 fail-closed 硬性门禁（不通过即报错终止）：
+五个阶段之间仅通过显式文件契约（`.png` / `.json` / `.glb` / `.blend`）解耦，由**独立 CLI**（`uv run --no-sync python ...` 或 headless **Blender 5.2 LTS+**）与可复用的 Blender Python 核心库（`retopo_bake_core.py`、`rig_contract.py`）组成。其中 Gate-1 / Gate-2 输出量化质检指标与多视角预览图，Gate-2B（`unwrap_uv.py`、`audit_topology.py`）、Gate-3A / Gate-3B 与参数化基础低模生成器（`build_biped_cage.py`、`build_hand_cage.py`、`build_quadruped_cage.py`）执行 fail-closed 硬性门禁（不通过即报错终止）：
 
 1. **Stage 1 — 多视图转面图 / 拆解图生成（[`docs/IMAGEGEN_GUIDE.md`](docs/IMAGEGEN_GUIDE.md)）**：
    - 使用任意生图工具生成**去光照（de-lit）正交四视图转面图**（人形与四足生物）或**分件正交拆解图**（服装、武器与道具）：采用无阴影平坦漫反射棚拍光、纯中性灰背景、左右对称且跨视角等比；人形使用 35°–45° A-Pose（保证腋下留白），素体与宽松服装分图生成。
@@ -71,7 +71,7 @@
    - **默认模型栈**：基于声明式 JSON `AssetManifest`（见 [`configs/manifests/`](configs/manifests/)）调用 ComfyUI 原生 **Pixal3D Multi-View + TRELLIS.2 + BiRefNet**；`run_multiview_3d.py` 仅隔离拷贝当前任务引用的视图并防前缀碰撞地提取产物（交互式 ComfyUI 界面工作流见 [`workflows/3d_pixal3d_multi_views_official.json`](workflows/3d_pixal3d_multi_views_official.json)），单次同时生成高模 3D 几何与内嵌 `2048×2048` 全套 PBR 贴图（`Base Color`、`Metallic`、`Roughness`、`Normal`、`AO`）。脚本按显存自动选择 **BF16**（`>= 36 GB`，G4）或 **INT8 ConvRot**（`24 GB`，L4），检测到节点缺失时 fail-closed 立即终止。
    - **模型可自由替换**：Stage 3 仅通过 `raw/<part>.glb` 文件契约与下游解耦，可按需替换为 **Hunyuan3D-2/2.1**、**TripoSG / Tripo3D**、**Meshy / Rodin** 或手工雕刻高模，无缝接入 Stage 4–5（详见 [`docs/MODEL_DOWNLOADS.md`](docs/MODEL_DOWNLOADS.md)）。本地 Blender 5.2 的 Gate-2 质检脚本按 Z 轴高度（`body`/`garment`）或最大尺寸（`prop`/`creature`）归一化，并渲染多视角检查图。
 4. **Stage 4 — 重拓扑、关节拓扑契约、UV 展平、PBR 烘焙/ORM 打包、着装贴合、部位拼接与拓扑门禁**：
-   - **参数化纯四边面基础低模（[`build_biped_cage.py`](scripts/local/build_biped_cage.py)、[`build_hand_cage.py`](scripts/local/build_hand_cage.py)、[`build_quadruped_cage.py`](scripts/local/build_quadruped_cage.py)、[`docs/TOPOLOGY_CONTRACT.md`](docs/TOPOLOGY_CONTRACT.md)）**：不依赖二进制 `.blend` 模板，直接读取关节点位 JSON（`landmarks.json`）的纯 Python 四边面生成器，按参数稳定生成 100% 纯四边面、左右对称的基础低模，并支持 `--high-poly` 一键 Shrinkwrap 贴合 Stage 3 高模：
+   - **参数化纯四边面基础低模（[`build_biped_cage.py`](scripts/local/build_biped_cage.py)、[`build_hand_cage.py`](scripts/local/build_hand_cage.py)、[`build_quadruped_cage.py`](scripts/local/build_quadruped_cage.py)、[`docs/TOPOLOGY_CONTRACT.md`](docs/TOPOLOGY_CONTRACT.md)）**：不依赖二进制 `.blend` 模板，直接读取声明式 `RigSpec` JSON（`configs/landmarks/*.json`）的纯 Python 四边面生成器，按参数稳定生成 100% 纯四边面、左右对称的基础低模，并支持 `--high-poly` 一键 Shrinkwrap 贴合 Stage 3 高模：
      - **人形（8 大形变区契约）**：跨肩带状肩顶布线 + 3 圈同心腋下缓冲环、肘/膝外三内一菱形四边面布线、前臂 6 圈均匀扭转环、小腿与颈部各 4 圈均匀轴向环、斜向骨盆/胯部环线及腕/踝环线（传入 `--open-wrist` 可输出精确 16 顶点开放腕口，用于手部无缝焊接）。
      - **模块化精细关节手部（`build_hand_cage.py`，Section 7）与面部同心环线规范（Section 8）**：5 指纯四边面手部基础网格，精确对齐 Stage 5 的 30 根程序化手指骨（15 骨/手），内置掌桡侧拇指 CMC 放射缓冲环、每根手指 MCP/PIP/DIP（及拇指 MCP/IP）外三内一菱形铰链；支持精确 16 顶点开放腕口（`--wrist-mode open`，配合 `splice_parts.py --mode weld` 水密焊接）或水密收窄前臂套筒端（`--wrist-mode closed-stub`，配合 `--mode tuck-stub` 收入护腕）。Section 8 另提供面部同心环线（眼眶/口轮匝肌/鼻唇沟/眉弓）的纯文档制作参考。
      - **四足（9 大形变区契约，支持趾行 `digitigrade` 与跖行 `plantigrade`）**：水平腰胸筒体配对齐关节点位的四肢窝口、前肘/后膝与（趾行）飞节外三内一菱形四边面、前臂/小腿各 4 圈 + 跖部 3 圈（趾行）、4 圈颈部与颅吻封盖，以及可配置的 `tail_segments` 尾节（`0` 为无尾封盖，或 `2..10` 每骨节 2 圈均匀环）。
@@ -82,9 +82,9 @@
    - **独立 PBR ORM 通道打包工具（[`pack_pbr_orm.py`](scripts/local/pack_pbr_orm.py)）**：纯 Python（`Pillow + NumPy`）CLI，将分散的 AO / Roughness / Metallic 贴图合并为标准 `*_orm.png`。
    - **可选精细部位拼接工具（[`splice_parts.py`](scripts/local/splice_parts.py)）**：支持自然遮挡接缝（`tuck-stub`、`tuck-core`）、物理边界焊接（`weld`，支持 `--weld-vgroup` 顶点组限定边界防误焊）与 KDTree Pure-LBS 接缝权重同步（`sync-weights`）。
 5. **Stage 5 — 双层骨架绑定、可插拔蒙皮策略与 Gate-3A/3B 门禁（[`scripts/local/rig_contract.py`](scripts/local/rig_contract.py)、[`scripts/local/rig_biped_core.py`](scripts/local/rig_biped_core.py)、[`scripts/local/rig_quadruped_core.py`](scripts/local/rig_quadruped_core.py)、[`scripts/local/verify_glbs.py`](scripts/local/verify_glbs.py)）**：
-   - 统一强制 **PureDEF** 纯 `DEF-*` 变形骨树与 **PureLBS** 蒙皮契约（`Preserve Volume = False`、`<= 4` 权重），内置 `SkinningStrategy`（`auto_heat`、`surface_transfer`、`rigid_bone`）并支持 `--plugin` 注入自定义蒙皮策略与 `Gate3AContract`，自动动态提取完整 **`RigProfile` SSOT 契约**（覆盖人形与四足）并支持 `--glb-out` 导出：
+   - 统一强制 **Pure-DEF** 纯 `DEF-*` 变形骨树与 **Pure-LBS** 蒙皮契约（`Preserve Volume = False`、`<= 4` 权重），内置 `SkinningStrategy`（`auto_heat`、`surface_transfer`、`rigid_bone`）并支持 `--plugin` 注入自定义蒙皮策略与 `Gate3AContract`，自动动态提取完整 **`RigProfile` SSOT 契约**（覆盖人形与四足）并支持 `--glb-out` 导出：
      - **人形（`rig_biped_core.py`）与四足（`rig_quadruped_core.py`）Gate-3A `ROM_Test`**：共享 Pure-LBS 审计器、`RigRegistry`（`--plugin`）、按骨架尺度自适应的门禁阈值、统一 Gate-3A JSON 报告格式与 RAII 场景复原。
-     - **Gate-3B（`verify_glbs.py` 二进制 glTF 2.0 门禁）**：无外部依赖，支持直接传入 `--rig-profile` 自动派生纯 `DEF-*`、`WeaponSocket`、Pure-LBS `<= 4` 权重（严禁 `JOINTS_1`）、`TANGENT`、`ORG-*`/`root` 动画节点防泄漏与带节点变换的道具包围盒校验。
+     - **Gate-3B（`verify_glbs.py` 二进制 glTF 2.0 门禁）**：无外部依赖，支持直接传入 `--rig-profile` 自动派生纯 `DEF-*`、`WeaponSocket`、`Pure-LBS` `<= 4` 权重（严禁 `JOINTS_1`）、`TANGENT`、`ORG-*`/`root` 动画节点防泄漏与带节点变换的道具包围盒校验。
 
 ---
 
@@ -95,7 +95,7 @@
 | **资产覆盖面** | 人形、猛兽、道具均需大量手工重复建模 | 往往输出黏连成一整块的融合模型（腋下粘连、武器与手融为一体） | **多资产分件模块化**：通过声明式 Manifest 独立生成身体、服装、猛兽部件与武器道具，同时覆盖人形与非人形资产 |
 | **拓扑与 PBR 质量** | 手工重拓扑与烘焙耗时数天 | 无序高密度三角网（乱面）+ Albedo 混入强烈假阴影 | **四边面基础低模 + 无阴影 Cycles `EMIT` 烘焙**：干净的关节循环线、标准切线法线、受控粗糙度区间 |
 | **变形与引擎一致性** | 容易把控制骨误导出到引擎，或因双四元数导致 Blender/Godot 变形不一致 | 无骨架或权重粗糙，抬臂 `>90°` 即肩部塌陷 | **契约级 Pure-LBS + 双层骨架**：0 `CTRL/MCH` 泄漏、`<= 4` 权重、`Preserve Volume = False` + 4 项防塌陷设计 |
-| **上下游协作契约** | 不同美术命名各异，动作重定向反复返工 | 骨骼杂乱，无法对接自动化动捕管线 | **直连 `BYOMocap` 契约**：自动生成 `rig_profile.json` + 解耦 `model.glb` / `weapon.glb`，配无外部依赖的 Gate-3 二进制门禁校验 |
+| **上下游协作契约** | 不同美术命名各异，动作重定向反复返工 | 骨骼杂乱，无法对接自动化动捕管线 | **直连 `BYOMocap` 契约**：自动生成 `rig_profile.json` + 解耦 `model.glb` / `weapon.glb`，配无外部依赖的 Gate-3B 二进制门禁校验 |
 | **环境与资产复用** | 每个项目各自囤积数 GB 模型与杂乱虚拟环境 | 云端 SaaS 锁定或单体 Notebook | **`uv` + Blender 5.2 LTS + 运行时 HF Xet 高速直下**：公开模型默认运行时直接拉取至本地 NVMe（Colab 约 15–45 秒），可选配 `gdrive:byorig/` 备用镜像；各项目资产独立隔离在 `gdrive:projects/<project>/` |
 
 ### 4 项 Pure-LBS 防塌陷变形设计
@@ -106,7 +106,7 @@
 |---|---|---|---|
 | **1** | **轴对齐锁骨自动联动**（`MCH-clavicle_auto` → `DEF-clavicle.L/R`） | 手臂高举过头（`>90°`）时锁骨静止不动，导致肩峰/斜方肌严重挤压凹陷 | 在世界空间无环读取 `MCH-arm_dir`，按人体肩肱节律自动跟随抬升 `36%`，并在局部空间施加解剖学限位（`0°` 轴向滚转、`-6°..+42°` 上抬、抱胸前伸），同时保留 `CTRL-clavicle` 供动画师随时微调 |
 | **2** | **上臂反向扭转隔离**（`DEF-upper_arm_twist.01.L/R`） | 肱骨轴向旋转时，肩部三角肌与袖口随手臂一起拧成麻花 | 直接挂在 `DEF-clavicle` 下（彻底绕开 `DEF-upper_arm` 自身滚转），通过 `COPY_LOCATION`（跟随上臂根部）+ `DAMPED_TRACK (+Y)` 指向 `DEF-forearm`，实现 **100% 跟随摆动、0% 肩部扭转** |
-| **3** | **前臂双段 `Swing & Y Twist` 驱动**（`DEF-forearm_twist.01 / .02`） | 手腕旋前/旋后（`±90°`）时在 Pure-LBS 下手腕塌瘪，或出现欧拉角万向节锁（Gimbal Lock）跳变 | 将 `DEF-forearm` 锁定为 **1-DOF 纯铰链肘关节（`0.0°` 轴向扭转）**；通过免万向节锁的四元数 `SWING_TWIST_Y` 驱动器读取 `DEF-hand` 局部 Y 轴旋转，将扭转平滑分摊给 `.01`（`45%`）与 `.02`（`85%`）（`±90°` 翻腕时精确分摊 `±40.5° / ±76.5°`） |
+| **3** | **前臂双段 `Swing & Y Twist` 驱动**（`DEF-forearm_twist.01 / .02`） | 手腕旋前/旋后（`±90°`）时在 Pure-LBS 下手腕塌瘪，或出现欧拉角万向节锁（Gimbal Lock）跳变 | 将 `DEF-forearm` 锁定为 **1-DOF 纯铰链肘关节（`0.0°` 轴向扭转）**；通过免万向节锁的四元数 `SWING_TWIST_Y` 驱动器读取 `DEF-hand` 局部 Y 轴旋转，将扭转平滑分摊给 `.01`（`45%`）与 `.02`（`85%`），在 `±90°` 翻腕时精确分摊 `±40.5° / ±76.5°` |
 | **4** | **局部体积维持辅助骨**（`DEF-shoulder_helper` & `DEF-elbow_helper`） | `150°` 举臂时三角肌中段塌陷；`135°` 极限屈肘时鹰嘴（肘尖）在 LBS 下变扁平 | **4A（肩部中点平分骨）**：以 `50%` 权重平分 `DEF-clavicle` 与 `DEF-upper_arm_twist.01` 的夹角（将相邻骨骼最大 LBS 折角从 `~70°` 减半至 `~34°`），并在高于 T-Pose 举臂时按需触发 `+1.2 cm` 径向体积补偿。<br>**4B（肘尖辅助推骨）**：随屈肘进入 `60°..135°` 沿肘尖后外侧法线平滑外推最高 `+1.5 cm`，维持关节轮廓不塌陷 |
 
 ---
@@ -207,7 +207,7 @@ blender -b --python scripts/local/audit_raw_glbs.py -- \
   --out-dir outputs/stage3/qc
 ```
 
-### 4. Stage 4 & 5 — 基础低模、重拓扑/UV/烘焙/ORM、着装贴合、部位拼接、拓扑门禁、双层绑骨与 Gate-3 门禁
+### 4. Stage 4 & 5 — 基础低模、重拓扑/UV/烘焙/ORM、着装贴合、部位拼接、Gate-2B 拓扑门禁、双层绑骨与 Gate-3A/3B 门禁
 > 说明：重拓扑与 Cycles 烘焙（`scripts/local/retopo_bake_core.py`）以及蒙皮归一化/glTF 导出（`scripts/local/rig_contract.py`）作为可复用的 Blender Python 核心库，由具体项目的资产组装脚本调用，将 `outputs/stage3/raw/*.glb` 组装为 `outputs/assembled.blend` 并导出 `outputs/character_model.glb` / `outputs/weapon_staff.glb`。以下为可直接运行的 Stage 4–5 CLI 示例：
 
 ```bash
@@ -235,10 +235,12 @@ blender -b --python-exit-code 1 --python scripts/local/unwrap_uv.py -- \
 blender -b --python-exit-code 1 --python scripts/local/unwrap_uv.py -- \
   --in outputs/unwrapped.blend --audit-only --min-coverage-pct 30 --max-coverage-pct 100.5
 
-# 单件高模→低模 Cycles EMIT PBR + ORM 重烘焙（通过 --no-reunwrap 保留已有手工/独立展平 UV）
+# 单件高模→低模 Cycles EMIT PBR + ORM 重烘焙（通过 --no-reunwrap 保留已有手工/独立展平 UV；
+# 可选传 --bake-profile bake_profile.json 配置 color_gain / roughness_range / samples / keep_materials）
 blender -b --python-exit-code 1 --python scripts/local/retopo_bake_core.py -- \
   --blend-in outputs/unwrapped.blend --high Raw_High --low Retopo_Low \
   --tex-prefix asset_part --tex-dir outputs/textures --res 2048 --no-reunwrap \
+  --bake-profile path/to/bake_profile.json \
   --blend-out outputs/baked.blend
 
 # Stage 4C（独立 PBR ORM 通道打包 — 纯 Python，glTF 2.0 标准 R=AO / G=Roughness / B=Metallic）
@@ -295,7 +297,7 @@ blender -b --python-exit-code 1 --python scripts/local/rig_quadruped_core.py -- 
   --rom-test \
   --rom-metrics-out outputs/gate3a_quadruped_rom.json
 
-# Gate-3B 无外部依赖二进制 glTF 2.0 门禁校验（直接读取 RigProfile 派生 PureDEF/WeaponSocket/PureLBS 契约）
+# Gate-3B 无外部依赖二进制 glTF 2.0 门禁校验（直接读取 RigProfile 派生 Pure-DEF/WeaponSocket/Pure-LBS 契约）
 uv run --no-sync python scripts/local/verify_glbs.py \
   --rig-profile outputs/hero_rig_profile.json \
   --model outputs/character_model.glb \
@@ -306,9 +308,9 @@ uv run --no-sync python scripts/local/verify_glbs.py \
 
 ### 5. 下游复用契约、通用语言词表（`CONTEXT.md`）与对接 `BYOMocap` / Godot 4
 
-**BYORig** 是无状态、项目无关的上游资产管线，全部领域术语以根目录 **[`CONTEXT.md`](CONTEXT.md)** 为唯一事实来源（SSOT，涵盖 `AssetRole`、`Archetype`、`AssetManifest`、`RigSpec`、`RigProfile`、`BakeProfile`、`SkinningStrategy`、`RigPlugin` 及 `Gate-1 / Gate-2 / Gate-2B / Gate-3A / Gate-3B / Gate-4`）。下游游戏仓库通过与 **[BYOMocap](https://github.com/aigengame/BYOMocap)** 对称的**三层复用模型**接入：
+**BYORig** 是无状态、项目无关的上游资产管线，全部领域术语与门禁定义均以根目录 **[`CONTEXT.md`](CONTEXT.md)** 为唯一事实来源（SSOT）。下游游戏仓库通过与 **[BYOMocap](https://github.com/aigengame/BYOMocap)** 对称的**三层复用模型**接入：
 
-1. **Tier 1 — 声明式 CLI 与契约文件（默认推荐）**：下游项目仅维护纯数据配置（`AssetManifest`、`RigSpec`、`BakeProfile`），将 BYORig CLI 作为无状态构建步骤调用；Stage 5 自动发射完整 `RigProfile`（含 `root_ctrl`、`def_bones`、`ctrl_bones`/`ctrl_prefixes`、`weapon_spec`、`export_names`、`engine_contract`），由 `verify_glbs.py --rig-profile` 与 BYOMocap 直接消费，无需手工维护副本。
+1. **Tier 1 — 声明式 CLI 与契约文件（默认推荐）**：下游项目仅维护纯数据配置（`AssetManifest`、`RigSpec`、`BakeProfile`），将 BYORig CLI 作为无状态构建步骤调用；Stage 5 自动发射完整 `RigProfile`（含 `root_ctrl`、`def_bones`、`ctrl_bones`/`ctrl_prefixes`、`weapon_spec`、`engine_contract`，以及 `RigSpec` 声明时的可选 `export_names`），由 `verify_glbs.py --rig-profile` 与 BYOMocap 直接消费，无需手工维护副本。
 2. **Tier 2 — Stage 5 策略插件（`--plugin <module.py>`）**：无需修改 BYORig 源码，导出 `register(registry)` 即可注入自定义 `SkinningStrategy` 或 `Gate3AContract`：
    ```python
    import rig_contract as rc
@@ -320,7 +322,8 @@ uv run --no-sync python scripts/local/verify_glbs.py \
        registry.register_skinning_strategy("mygame:plate_armor", my_plate_armor_skinning)
        registry.register_gate3a_contract("mygame:giant_biped", {"preset": "biped", "max_clavicle_asym_deg": 0.5})
    ```
-3. **Tier 3 — Blender 原语 SDK**：遇到复杂多层服装装配或非标异形拓扑时，下游脚本直接 `import` BYORig 的无副作用原语库（`retopo_bake_core.py`、`splice_parts.py`、`unwrap_uv.py`、`rig_contract.py`），将项目装配编排留在下游仓库内。
+   通过 CLI 参数 `--plugin path/to/my_rig_plugin.py --skinning mygame:plate_armor --gate3a-contract mygame:giant_biped` 直接启用。
+3. **Tier 3 — Blender 原语 SDK**：遇到复杂多层服装装配或非标异形拓扑时，下游脚本直接 `import` BYORig 具 RAII 场景复原能力的 Blender 原语库（`retopo_bake_core.py`、`splice_parts.py`、`unwrap_uv.py`、`rig_contract.py`），将项目装配编排留在下游仓库内。
 
 随后将 `outputs/hero_rigged.blend` 与自动发射的 `outputs/hero_rig_profile.json` 直接送入 **[BYOMocap](https://github.com/aigengame/BYOMocap)**：
 

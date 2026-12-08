@@ -62,21 +62,62 @@ def load_bake_profile(path: str | Path) -> dict:
     if unknown:
         raise ValueError(f"Unknown BakeProfile key(s): {unknown}")
     out = dict(raw)
-    if "color_gain" in out and out["color_gain"] is not None:
+    non_null_keys = (
+        "res", "cage_extrusion", "samples", "bake_margin", "color_gain", "color_gamma",
+        "uv_method", "uv_margin", "uv_v_max", "reunwrap", "bake_ao", "bake_metallic",
+        "pack_orm", "keep_materials", "fix_missed_normals",
+    )
+    for k in non_null_keys:
+        if k in out and out[k] is None:
+            raise ValueError(f"BakeProfile key {k!r} cannot be null")
+    if "res" in out and (isinstance(out["res"], bool) or int(out["res"]) < 16):
+        raise ValueError(f"BakeProfile res must be an integer >= 16, got {out['res']!r}")
+    if "samples" in out and (isinstance(out["samples"], bool) or int(out["samples"]) < 1):
+        raise ValueError(f"BakeProfile samples must be an integer >= 1, got {out['samples']!r}")
+    if "bake_margin" in out and (isinstance(out["bake_margin"], bool) or int(out["bake_margin"]) < 0):
+        raise ValueError(f"BakeProfile bake_margin must be an integer >= 0, got {out['bake_margin']!r}")
+    if "cage_extrusion" in out:
+        ce = float(out["cage_extrusion"])
+        if not math.isfinite(ce) or ce < 0.0:
+            raise ValueError(f"BakeProfile cage_extrusion must be finite and >= 0.0, got {out['cage_extrusion']!r}")
+    if "color_gamma" in out:
+        cgam = float(out["color_gamma"])
+        if not math.isfinite(cgam) or cgam <= 0.0:
+            raise ValueError(f"BakeProfile color_gamma must be finite and > 0.0, got {out['color_gamma']!r}")
+    if "color_gain" in out:
         cg = out["color_gain"]
-        if len(cg) != 3:
-            raise ValueError(f"BakeProfile color_gain must have 3 floats, got {cg!r}")
-        out["color_gain"] = (float(cg[0]), float(cg[1]), float(cg[2]))
+        if not isinstance(cg, (list, tuple)) or len(cg) != 3:
+            raise ValueError(f"BakeProfile color_gain must be a list of 3 finite numbers, got {cg!r}")
+        vals = tuple(float(x) for x in cg)
+        if not all(math.isfinite(x) for x in vals):
+            raise ValueError(f"BakeProfile color_gain values must be finite, got {cg!r}")
+        out["color_gain"] = vals
     if "dark_fill_rgb" in out and out["dark_fill_rgb"] is not None:
         df = out["dark_fill_rgb"]
-        if len(df) != 3:
-            raise ValueError(f"BakeProfile dark_fill_rgb must have 3 floats, got {df!r}")
-        out["dark_fill_rgb"] = (float(df[0]), float(df[1]), float(df[2]))
+        if not isinstance(df, (list, tuple)) or len(df) != 3:
+            raise ValueError(f"BakeProfile dark_fill_rgb must be a list of 3 finite numbers, got {df!r}")
+        vals = tuple(float(x) for x in df)
+        if not all(math.isfinite(x) for x in vals):
+            raise ValueError(f"BakeProfile dark_fill_rgb values must be finite, got {df!r}")
+        out["dark_fill_rgb"] = vals
     if "roughness_range" in out and out["roughness_range"] is not None:
         rr = out["roughness_range"]
-        if len(rr) != 2 or float(rr[0]) > float(rr[1]):
-            raise ValueError(f"BakeProfile roughness_range must be [min, max] with min <= max, got {rr!r}")
-        out["roughness_range"] = (float(rr[0]), float(rr[1]))
+        if not isinstance(rr, (list, tuple)) or len(rr) != 2:
+            raise ValueError(f"BakeProfile roughness_range must be [min, max], got {rr!r}")
+        r0, r1 = float(rr[0]), float(rr[1])
+        if not (math.isfinite(r0) and math.isfinite(r1)) or r0 < 0.0 or r1 > 1.0 or r0 > r1:
+            raise ValueError(f"BakeProfile roughness_range must satisfy 0.0 <= min <= max <= 1.0, got {rr!r}")
+        out["roughness_range"] = (r0, r1)
+    if "bright_clamp_luma" in out and out["bright_clamp_luma"] is not None:
+        bcl = float(out["bright_clamp_luma"])
+        if not math.isfinite(bcl) or bcl <= 0.0:
+            raise ValueError(f"BakeProfile bright_clamp_luma must be finite and > 0.0, got {out['bright_clamp_luma']!r}")
+        out["bright_clamp_luma"] = bcl
+    if "specular_ior" in out and out["specular_ior"] is not None:
+        sior = float(out["specular_ior"])
+        if not math.isfinite(sior) or sior < 0.0 or sior > 1.0:
+            raise ValueError(f"BakeProfile specular_ior must be finite in [0.0, 1.0], got {out['specular_ior']!r}")
+        out["specular_ior"] = sior
     return out
 
 
@@ -106,10 +147,14 @@ def load_raw_glb_normalized(
     obj.parent = None
     obj.matrix_world = mw
     bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
-    # Remove ONLY newly imported childless EMPTY wrappers (never touch pre-existing scene empties)
-    for o in list(bpy.data.objects):
-        if o not in before_objs and o.type == "EMPTY" and len(o.children) == 0:
-            bpy.data.objects.remove(o, do_unlink=True)
+    # Remove ONLY newly imported childless EMPTY wrappers (iterate to prune nested wrappers cleanly)
+    removed = True
+    while removed:
+        removed = False
+        for o in list(bpy.data.objects):
+            if o not in before_objs and o.type == "EMPTY" and len(o.children) == 0:
+                bpy.data.objects.remove(o, do_unlink=True)
+                removed = True
 
     pts = np.array([v.co for v in obj.data.vertices], dtype=np.float32)
     bmin, bmax = pts.min(axis=0), pts.max(axis=0)
@@ -389,34 +434,6 @@ def unwrap_and_cycles_bake_pbr(
     tex_dir_p = Path(tex_dir)
     tex_dir_p.mkdir(parents=True, exist_ok=True)
 
-    if bpy.context.mode != "OBJECT":
-        bpy.ops.object.mode_set(mode="OBJECT")
-
-    if reunwrap:
-        uv_mod.unwrap_mesh_uv(
-            low_obj,
-            method=uv_method,
-            margin=uv_margin,
-            uv_v_max=uv_v_max,
-        )
-    elif not low_obj.data.uv_layers:
-        raise ValueError(
-            f"Mesh {low_obj.name!r} has no UV layer and reunwrap=False; unwrap via unwrap_uv.py first."
-        )
-
-    mat = bpy.data.materials.new(f"Mat_{tex_prefix}")
-    mat.use_nodes = True
-    nt = mat.node_tree
-    nt.nodes.clear()
-    out_n = nt.nodes.new("ShaderNodeOutputMaterial")
-    bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
-    nt.links.new(bsdf.outputs["BSDF"], out_n.inputs["Surface"])
-    if keep_materials and len(low_obj.data.materials) > 0:
-        low_obj.data.materials[low_obj.active_material_index] = mat
-    else:
-        low_obj.data.materials.clear()
-        low_obj.data.materials.append(mat)
-
     scene = bpy.context.scene
     prev_render_state = (
         scene.render.engine,
@@ -427,11 +444,14 @@ def unwrap_and_cycles_bake_pbr(
         scene.render.bake.max_ray_distance,
         scene.render.bake.margin,
     )
-    prev_active, prev_mode, prev_selected = rc._save_blender_selection_state()
+    prev_active, prev_mode, prev_selected = rc.save_blender_selection_state()
     prev_vis = {
         high_obj.name: (high_obj.hide_viewport, high_obj.hide_render, high_obj.hide_get()),
         low_obj.name: (low_obj.hide_viewport, low_obj.hide_render, low_obj.hide_get()),
     }
+    prev_materials = list(low_obj.data.materials)
+    prev_poly_mats = [p.material_index for p in low_obj.data.polygons]
+    prev_active_mat_idx = low_obj.active_material_index
 
     channels = [
         ("albedo", "EMIT", "sRGB", "Base Color"),
@@ -445,7 +465,41 @@ def unwrap_and_cycles_bake_pbr(
 
     imgs = {}
     saved_paths: dict[str, Path] = {}
+    bake_succeeded = False
+    mat = None
+    nt = None
+    bsdf = None
     try:
+        if bpy.context.mode != "OBJECT":
+            bpy.ops.object.mode_set(mode="OBJECT")
+
+        if reunwrap:
+            uv_mod.unwrap_mesh_uv(
+                low_obj,
+                method=uv_method,
+                margin=uv_margin,
+                uv_v_max=uv_v_max,
+            )
+        elif not low_obj.data.uv_layers:
+            raise ValueError(
+                f"Mesh {low_obj.name!r} has no UV layer and reunwrap=False; unwrap via unwrap_uv.py first."
+            )
+
+        mat = bpy.data.materials.new(f"Mat_{tex_prefix}")
+        mat.use_nodes = True
+        nt = mat.node_tree
+        nt.nodes.clear()
+        out_n = nt.nodes.new("ShaderNodeOutputMaterial")
+        bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+        nt.links.new(bsdf.outputs["BSDF"], out_n.inputs["Surface"])
+
+        # Isolate [mat] during Cycles bake so multi-slot meshes never skip faces or overwrite sibling materials' images
+        low_obj.data.materials.clear()
+        low_obj.data.materials.append(mat)
+        for p in low_obj.data.polygons:
+            p.material_index = 0
+        low_obj.active_material_index = 0
+
         scene.render.engine = "CYCLES"
         scene.cycles.device = "CPU"
         scene.cycles.samples = int(samples)
@@ -549,7 +603,22 @@ def unwrap_and_cycles_bake_pbr(
             finally:
                 if restores:
                     restore_high_materials(restores)
+        bake_succeeded = True
     finally:
+        if not bake_succeeded:
+            low_obj.data.materials.clear()
+            for m_prev in prev_materials:
+                low_obj.data.materials.append(m_prev)
+            for p, midx in zip(low_obj.data.polygons, prev_poly_mats, strict=True):
+                p.material_index = midx
+            low_obj.active_material_index = prev_active_mat_idx
+        elif keep_materials and prev_materials:
+            low_obj.data.materials.clear()
+            for idx, m_prev in enumerate(prev_materials):
+                low_obj.data.materials.append(mat if idx == prev_active_mat_idx else m_prev)
+            for p, midx in zip(low_obj.data.polygons, prev_poly_mats, strict=True):
+                p.material_index = midx
+            low_obj.active_material_index = prev_active_mat_idx
         (
             scene.render.engine,
             scene.cycles.device,
@@ -565,7 +634,7 @@ def unwrap_and_cycles_bake_pbr(
                 o.hide_viewport = hv
                 o.hide_render = hr
                 o.hide_set(hg)
-        rc._restore_blender_selection_state(prev_active, prev_mode, prev_selected)
+        rc.restore_blender_selection_state(prev_active, prev_mode, prev_selected)
 
     nt.links.new(imgs["albedo"][1].outputs["Color"], bsdf.inputs["Base Color"])
     if pack_orm:
@@ -690,6 +759,10 @@ def main() -> None:
         raise ValueError(f"--tex-prefix must be a clean single filename segment, got {args.tex_prefix!r}")
     if res < 16:
         raise ValueError(f"--res must be >= 16, got {res}")
+    if samples < 1:
+        raise ValueError(f"--samples must be >= 1, got {samples}")
+    if bake_margin < 0:
+        raise ValueError(f"--bake-margin must be >= 0, got {bake_margin}")
     if not math.isfinite(cage_extrusion) or cage_extrusion < 0.0:
         raise ValueError(f"--cage-extrusion must be finite and >= 0.0, got {cage_extrusion}")
     if reunwrap:

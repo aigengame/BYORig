@@ -1,6 +1,6 @@
 # BYORig — Stage 4 Pure-LBS Joint Topology Contract
 
-This document defines the Single Source of Truth (SSOT) for Stage 4 game-ready deformation topology (**Gate-2B**) in **BYORig** (**B**uild **Y**our **O**wn **Rig**), aligning mesh edge flow directly with Stage 5's Pure-LBS rigs (`scripts/local/rig_biped_core.py` and `scripts/local/rig_quadruped_core.py`, `Preserve Volume = False`, `<= 4` deform bone weights per vertex). Canonical domain terminology (`AssetRole`, `Archetype`, `RigSpec`, `RigProfile`, `PureDEF`, `PureLBS`, and Gate numbering) is defined in [`CONTEXT.md`](../CONTEXT.md).
+This document defines the Single Source of Truth (SSOT) for Stage 4 game-ready deformation topology (**Gate-2B**) in **BYORig** (**B**uild **Y**our **O**wn **Rig**), aligning mesh edge flow directly with Stage 5's Pure-LBS rigs (`scripts/local/rig_biped_core.py` and `scripts/local/rig_quadruped_core.py`, `Preserve Volume = False`, `<= 4` deform bone weights per vertex). Canonical domain terminology (`AssetRole`, `Archetype`, `RigSpec`, `RigProfile`, `Pure-DEF`, `Pure-LBS`, and Gate numbering) is defined in [`CONTEXT.md`](../CONTEXT.md).
 
 ---
 
@@ -49,7 +49,7 @@ Every humanoid base mesh targeting `rig_biped_core.py` (64-bone `DEF-*` armed sk
 Rather than relying on brittle static graph heuristics to recognize arbitrary hand-drawn edge flow, **BYORig** separates **generator-guaranteed invariants** from **CLI-audited readiness checks**:
 
 1. **Parametric Base Cage Generator (`scripts/local/build_biped_cage.py`)**:
-   Consumes the exact Stage 5 `landmarks.json` (SSOT) to build a deterministic, `100%` pure-quad, bilaterally symmetric biped base cage (strictly watertight by default, or with exact `16`-vert `--open-wrist` boundary loops for Section 7 hand welding) with zero binary `.blend` templates in Git and optional `--high-poly` Shrinkwrap onto Stage 3 raw geometry.
+   Consumes the exact Stage 5 `RigSpec` (`configs/landmarks/*.json`, SSOT) to build a deterministic, `100%` pure-quad, bilaterally symmetric biped base cage (strictly watertight by default, or with exact `16`-vert `--open-wrist` boundary loops for Section 7 hand welding) with zero binary `.blend` templates in Git and optional `--high-poly` Shrinkwrap onto Stage 3 raw geometry.
    - **Generator-guaranteed invariants**: `100%` quads, strict watertightness by default (`0` boundary / non-manifold / loose / degenerate; or exact `2` open `16`-vert wrist loops / `32` boundary edges with `--open-wrist`), outward signed volume (closed mode), bilateral `X=0` symmetry, true 3-outside / 1-inside pure-quad diamond elbows & knees, 4 upper-arm / 6 forearm / 4 shin / 4 neck / 3 wrist / 3 ankle axial rings, quad-width perineal bridge + 3 oblique hip rings, and torso/waist loops.
    - **Zone 1 parametric approximation**: Uses a 4-quad shoulder-strap roof + 16-vert rectangular armhole (4-valent axillary floor center, 5-poles at the 4 armhole corners) + 3 concentric outward shoulder-cap/armpit buffer rings rather than sculpted diagonal pectoral-to-axilla strap loops.
    ```bash
@@ -103,7 +103,7 @@ Reference template: [`configs/landmarks/quadruped_feline.example.json`](../confi
 | `tail_segments` | Optional (default `6`) | `0` (tailless) or integer in `[2, 10]` |
 | `tail_points` | Required if `tail_segments > 0` | List of `>= 2` finite `[x, y, z]` 3D polyline points along the tail |
 | `armature_name`, `armature_data_name`, `character_mesh_prefix` | Optional | Defaults: `"Quadruped_Rig"`, `"Quadruped_Armature"`, `"Quadruped_"` |
-| `landmarks` (21 required keys) | Yes | Spine/head (strictly decreasing `Y` along `-Y` front): `hips`, `spine_001`, `spine_002`, `spine_003`, `chest_front`, `neck_001`, `neck_002`, `head_base`, `head_tip`. Left forelimb (`x > 0`): `scapula_l`, `shoulder_l`, `elbow_l`, `wrist_l`, `fore_paw_l`, `fore_toe_l`. Left hindlimb (`x > 0`): `hip_l`, `stifle_l`, `hock_l`, `hind_paw_l`, `hind_toe_l`. |
+| `landmarks` (20 required keys) | Yes | Spine/head (strictly decreasing `Y` along `-Y` front): `hips`, `spine_001`, `spine_002`, `spine_003`, `chest_front`, `neck_001`, `neck_002`, `head_base`, `head_tip`. Left forelimb (`x > 0`): `scapula_l`, `shoulder_l`, `elbow_l`, `wrist_l`, `fore_paw_l`, `fore_toe_l`. Left hindlimb (`x > 0`): `hip_l`, `stifle_l`, `hock_l`, `hind_paw_l`, `hind_toe_l`. |
 | `landmarks` (optional keys) | Optional | `root_head` (default `[0,0,0]`); `jaw_base` + `jaw_tip` (must appear as a pair → enables `DEF-jaw`); `ear_l_base` + `ear_l_tip` (`ear_l_base.x > 0`, pair → enables `DEF-ear.L/R`) |
 
 ### Quadruped Scope Boundaries & CLI Workflow
@@ -120,7 +120,7 @@ Reference template: [`configs/landmarks/quadruped_feline.example.json`](../confi
     --in outputs/retopo_quadruped.blend --expect-watertight \
     --landmarks configs/landmarks/quadruped_feline.example.json --strict-joints
 
-  # 3. Build hybrid Rigify + pure-DEF Pure-LBS quadruped rig, run 120f Gate-3A ROM,
+  # 3. Build hybrid Rigify + Pure-DEF Pure-LBS quadruped rig, run 120f Gate-3A ROM,
   #    emit rig_profile.json & export game-ready .glb (pass --bundle-animations for bundled creature clips)
   blender -b --python-exit-code 1 --python scripts/local/rig_quadruped_core.py -- \
     --blend-in outputs/retopo_quadruped.blend \
@@ -147,7 +147,7 @@ High-detail humanoid hands targeting Stage 5's **30 procedural finger deform bon
 | **5** | **MCP, PIP & DIP Finger Hinges (and Thumb MCP & IP)** | `DEF-{finger}.01 → .02 → .03.L/R` | **3-outside / 1-inside pure-quad diamond reduction (`_bridge_diamond_hinge_8`)**: `3` dense rings across the dorsal knuckle extension arc reducing via symmetric lateral diamond kites to `1` ring in the palmar flexion crease (`5`-poles strictly on lateral neutral axes, aligned `0.0°` with Stage 5 bone flexion roll on all 5 fingers including thumb) | Sustains crisp dorsal knuckle silhouette at `90°–110°` fist curl while preventing palmar crease self-intersection |
 
 ### Articulated Hand Generator vs. Auditor Boundary & CLI Workflow
-- **Parametric Hand Cage Generator (`scripts/local/build_hand_cage.py`)**: Consumes the full biped `landmarks.json` (all 16 `CAGE_REQUIRED_LANDMARKS` to match `build_biped_cage.py`'s 16-vert wrist ring via `get_biped_wrist_ring_points()`, plus `wrist_l`, `elbow_l`, and optional `hand_scale`, recommended `0.7–1.5`) and shared pure-Python finger bone layout (`audit_topology.compute_biped_finger_layout()`) used by `rig_biped_core.py`, guaranteeing zero drift between mesh knuckles and Stage 5 finger pivots. Supports `--side both|L|R`, `--wrist-mode open|closed-stub`, `--hand-scale`, and optional `--high-poly` Shrinkwrap (pins the 16 open-wrist vertices under `--wrist-mode open` and auto-mirrors single-hand `.glb` scans under `--side both`).
+- **Parametric Hand Cage Generator (`scripts/local/build_hand_cage.py`)**: Consumes the full biped `RigSpec` (`configs/landmarks/*.json`: all 16 `CAGE_REQUIRED_LANDMARKS` to match `build_biped_cage.py`'s 16-vert wrist ring via `get_biped_wrist_ring_points()`, plus `wrist_l`, `elbow_l`, and optional `hand_scale`, recommended `0.7–1.5`) and shared pure-Python finger bone layout (`audit_topology.compute_biped_finger_layout()`) used by `rig_biped_core.py`, guaranteeing zero drift between mesh knuckles and Stage 5 finger pivots. Supports `--side both|L|R`, `--wrist-mode open|closed-stub`, `--hand-scale`, and optional `--high-poly` Shrinkwrap (pins the 16 open-wrist vertices under `--wrist-mode open` and auto-mirrors single-hand `.glb` scans under `--side both`).
 - **Hand Joint & Wrist Boundary Auditor (`scripts/local/audit_topology.py --audit-hands`)**: Audits all 5 fingers × 3 phalanges (`15` segments/hand: axial bin coverage & circumferential quadrant spread), all `15` finger joint spheres (`CMC`/`MCP`/`IP` on thumb; `MCP`/`PIP`/`DIP` on fingers 2–5) + `1` `palm.L/R` sphere (`16` spheres/hand), and the wrist boundary contract via `--hand-side both|L|R`, `--hand-scale`, and `--wrist-mode any|open|closed-stub` (default `any`; `open` enforces exact per-loop `16`-vert boundary loops positioned at `wrist_l`/`wrist_r`; `closed-stub` enforces `0` boundary loops/edges — pair with `--expect-watertight` for full watertightness including non-manifold/loose/degenerate checks).
 ```bash
 # 1. Build biped base cage with open 16-vert wrist loops + matching pure-quad 5-finger hands

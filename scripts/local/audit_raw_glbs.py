@@ -223,7 +223,7 @@ def main() -> None:
             report[nm] = audit_single_asset(
                 glb_p,
                 name=nm,
-                asset_role=job.get("asset_role", "prop"),
+                asset_role=rc.validate_manifest_asset_role(job),
                 target_h=float(job.get("target_height_m", 1.0)),
                 out_dir=out_dir,
                 render=not args.no_render,
