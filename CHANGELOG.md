@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.3.0](https://github.com/aigengame/BYORig/compare/v0.2.2...v0.3.0) (2026-12-08)
+
+
+### ⚠ BREAKING CHANGES
+
+* **contracts:** switch WeaponSocket/RigSpec contracts, standalone RigProfile refresh & richer Gate-3B ([#27](https://github.com/aigengame/BYORig/issues/27))
+
+### Features
+
+* **contracts:** switch WeaponSocket/RigSpec contracts, standalone RigProfile refresh & richer Gate-3B ([#27](https://github.com/aigengame/BYORig/issues/27)) ([d08e975](https://github.com/aigengame/BYORig/commit/d08e9756ed3a7ee98edce9eb1552496be1662c65))
+
 ## [0.2.2](https://github.com/aigengame/BYORig/compare/v0.2.1...v0.2.2) (2026-12-08)
 
 
