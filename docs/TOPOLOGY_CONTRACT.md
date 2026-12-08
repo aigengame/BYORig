@@ -1,6 +1,6 @@
 # BYORig — Stage 4 Pure-LBS Joint Topology Contract
 
-This document defines the Single Source of Truth (SSOT) for Stage 4 game-ready deformation topology in **BYORig** (**B**uild **Y**our **O**wn **Rig**), aligning mesh edge flow directly with Stage 5's Pure-LBS rigs (`scripts/local/rig_biped_core.py` and `scripts/local/rig_quadruped_core.py`, `Preserve Volume = False`, `<= 4` deform bone weights per vertex).
+This document defines the Single Source of Truth (SSOT) for Stage 4 game-ready deformation topology (**Gate-2B**) in **BYORig** (**B**uild **Y**our **O**wn **Rig**), aligning mesh edge flow directly with Stage 5's Pure-LBS rigs (`scripts/local/rig_biped_core.py` and `scripts/local/rig_quadruped_core.py`, `Preserve Volume = False`, `<= 4` deform bone weights per vertex). Canonical domain terminology (`AssetRole`, `Archetype`, `RigSpec`, `RigProfile`, `PureDEF`, `PureLBS`, and Gate numbering) is defined in [`CONTEXT.md`](../CONTEXT.md).
 
 ---
 

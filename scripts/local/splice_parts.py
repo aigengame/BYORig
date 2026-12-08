@@ -28,12 +28,11 @@ import bpy
 from mathutils import Vector
 from mathutils.kdtree import KDTree
 
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
 
-def check_blender_version() -> None:
-    if bpy.app.version < (5, 2, 0):
-        raise RuntimeError(
-            f"BYORig requires Blender 5.2 LTS+ (verified on 5.2.1 LTS), got {bpy.app.version_string}."
-        )
+import rig_contract as rc  # noqa: E402
 
 
 def tuck_cylindrical_stub(
@@ -117,8 +116,13 @@ def weld_boundary_parts(
     weld_dist_m: float = 0.004,
     smooth_iters: int = 3,
     keep_separate_materials: bool = True,
+    weld_vgroup: str = "",
 ):
-    """Physically join `detail_obj` onto `base_obj`, weld matching open boundary vertices, and relax seam normals."""
+    """Physically join `detail_obj` onto `base_obj`, weld matching open boundary vertices, and relax seam normals.
+
+    When `weld_vgroup` is provided, restricts boundary welding to vertices belonging to that vertex group
+    (weight > 0.1) so unrelated open boundaries (e.g. cuffs, eyelids, mouth) are never accidentally welded.
+    """
     if not keep_separate_materials:
         detail_obj.data.materials.clear()
         for m in base_obj.data.materials:
@@ -130,10 +134,21 @@ def weld_boundary_parts(
     bpy.context.view_layer.objects.active = base_obj
     bpy.ops.object.join()
 
+    vg_idx = base_obj.vertex_groups[weld_vgroup].index if (weld_vgroup and weld_vgroup in base_obj.vertex_groups) else -1
+    if weld_vgroup and vg_idx < 0:
+        raise ValueError(f"weld_vgroup={weld_vgroup!r} not found on joined mesh {base_obj.name!r}")
+
     bm = bmesh.new()
     bm.from_mesh(base_obj.data)
     bm.verts.ensure_lookup_table()
-    bverts = [v for v in bm.verts if v.is_boundary]
+    if vg_idx >= 0:
+        deform_lay = bm.verts.layers.deform.active
+        bverts = [
+            v for v in bm.verts
+            if v.is_boundary and deform_lay is not None and v[deform_lay].get(vg_idx, 0.0) > 0.1
+        ]
+    else:
+        bverts = [v for v in bm.verts if v.is_boundary]
     bvert_coords = [v.co.copy() for v in bverts]
     pre_count = len(bm.verts)
     if bverts:
@@ -231,7 +246,7 @@ def sync_seam_weights_kdtree(
 
 
 def main() -> None:
-    check_blender_version()
+    rc.check_blender_version()
     argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
     ap = argparse.ArgumentParser(description="BYORig — Stage 4 Optional Modular Part Splicing Toolkit")
     ap.add_argument("--blend-in", required=True, help="Input .blend containing base mesh (and optionally detail mesh)")
@@ -240,9 +255,10 @@ def main() -> None:
     ap.add_argument("--mode", choices=("tuck-core", "tuck-stub", "weld", "sync-weights"), required=True)
     ap.add_argument("--base", required=True, help="Base mesh object name (e.g. Character_Body)")
     ap.add_argument("--detail", default="", help="High-detail part object name (required for tuck-core/weld/sync-weights)")
-    ap.add_argument("--cavity-center", default="0,0,1.65", help="World x,y,z center for --mode tuck-core")
+    ap.add_argument("--cavity-center", default="", help="World x,y,z center for --mode tuck-core (required for tuck-core)")
     ap.add_argument("--joint-origin", default="0,0,0", help="World x,y,z joint origin for --mode tuck-stub")
     ap.add_argument("--proximal-dir", default="0,0,1", help="World x,y,z proximal axis direction for --mode tuck-stub")
+    ap.add_argument("--start-dist-m", type=float, default=0.005, help="Axial start distance in meters for --mode tuck-stub")
     ap.add_argument("--max-radius-m", type=float, default=0.040, help="Max stub radius in meters for --mode tuck-stub")
     ap.add_argument(
         "--x-side-filter",
@@ -251,8 +267,14 @@ def main() -> None:
         help="Optional X-halfspace filter for --mode tuck-stub: 'L' (+X only), 'R' (-X only), or 'any' (default)",
     )
     ap.add_argument("--shrink-ratio", type=float, default=0.82)
+    ap.add_argument("--margin-m", type=float, default=0.008, help="Surface margin in meters for --mode tuck-core")
     ap.add_argument("--weld-dist-m", type=float, default=0.004)
+    ap.add_argument("--weld-vgroup", default="", help="Optional vertex group name scoping boundary vertices eligible for --mode weld")
+    ap.add_argument("--smooth-iters", type=int, default=3, help="Seam smoothing iterations for --mode weld")
+    ap.add_argument("--merge-materials", action="store_true", help="Replace detail materials with base materials on --mode weld")
     ap.add_argument("--sync-dist-m", type=float, default=0.045)
+    ap.add_argument("--blend-falloff-m", type=float, default=0.020, help="Falloff distance in meters for --mode sync-weights")
+    ap.add_argument("--max-weights", type=int, default=4, help="Max Pure-LBS bone influences per vertex for --mode sync-weights")
     args = ap.parse_args(argv)
 
     def _parse_vec3(raw: str, flag: str) -> Vector:
@@ -296,6 +318,7 @@ def main() -> None:
             target_obj,
             joint_origin=_parse_vec3(args.joint_origin, "--joint-origin"),
             proximal_dir=_parse_vec3(args.proximal_dir, "--proximal-dir"),
+            start_dist_m=args.start_dist_m,
             max_radius_m=args.max_radius_m,
             x_side_filter=side_filter,
         )
@@ -304,11 +327,32 @@ def main() -> None:
         if detail_obj is None:
             raise RuntimeError(f"Missing detail object {args.detail!r} in {args.blend_in}")
         if args.mode == "tuck-core":
-            tuck_interior_core(base_obj, detail_obj, _parse_vec3(args.cavity_center, "--cavity-center"), shrink_ratio=args.shrink_ratio)
+            if not args.cavity_center.strip():
+                ap.error("--cavity-center x,y,z is required for --mode tuck-core")
+            tuck_interior_core(
+                base_obj,
+                detail_obj,
+                _parse_vec3(args.cavity_center, "--cavity-center"),
+                shrink_ratio=args.shrink_ratio,
+                margin_m=args.margin_m,
+            )
         elif args.mode == "weld":
-            weld_boundary_parts(base_obj, detail_obj, weld_dist_m=args.weld_dist_m)
+            weld_boundary_parts(
+                base_obj,
+                detail_obj,
+                weld_dist_m=args.weld_dist_m,
+                smooth_iters=args.smooth_iters,
+                keep_separate_materials=not args.merge_materials,
+                weld_vgroup=args.weld_vgroup,
+            )
         elif args.mode == "sync-weights":
-            sync_seam_weights_kdtree(detail_obj, base_obj, max_dist_m=args.sync_dist_m)
+            sync_seam_weights_kdtree(
+                detail_obj,
+                base_obj,
+                max_dist_m=args.sync_dist_m,
+                blend_falloff_m=args.blend_falloff_m,
+                max_weights=args.max_weights,
+            )
 
     out_p = Path(args.blend_out)
     out_p.parent.mkdir(parents=True, exist_ok=True)

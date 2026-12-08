@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -56,7 +57,7 @@ def free_vram(port: int) -> None:
         print(f"[WARN] /free failed: {e}", flush=True)
 
 
-def submit_and_wait(port: int, prompt_dict: dict, label: str, timeout_s: int = 900) -> dict:
+def submit_and_wait(port: int, prompt_dict: dict, label: str, timeout_s: int = 600) -> dict:
     t0 = time.time()
     resp = api_post(port, "/prompt", {"prompt": prompt_dict})
     pid = resp["prompt_id"]
@@ -193,23 +194,50 @@ def stage_models(
             raise
 
 
-def stage_inputs(comfy_dir: Path, input_dir: Path, jobs: list[dict]) -> None:
+def stage_inputs(comfy_dir: Path, input_dir: Path, jobs: list[dict]) -> list[str]:
+    """Copy ONLY view images explicitly referenced by `jobs` (plus mirror sources) into `comfy_dir/input`."""
     from PIL import Image, ImageOps
 
     comfy_in = comfy_dir / "input"
     comfy_in.mkdir(parents=True, exist_ok=True)
-    for f in input_dir.glob("*.png"):
-        shutil.copy2(f, comfy_in / f.name)
-    for f in input_dir.glob("*.jpg"):
-        shutil.copy2(f, comfy_in / f.name)
+    needed: set[str] = set()
+    for job in jobs:
+        mirror_targets = set((job.get("mirror_from") or {}).keys())
+        for v in job.get("views", []):
+            if v not in mirror_targets:
+                needed.add(v)
+        for src_name in (job.get("mirror_from") or {}).values():
+            needed.add(src_name)
+
+    staged: list[str] = []
+    for fname in sorted(needed):
+        src = input_dir / fname
+        if not src.is_file():
+            raise FileNotFoundError(f"Missing required job view image: {src}")
+        shutil.copy2(src, comfy_in / fname)
+        staged.append(fname)
 
     for job in jobs:
         for dst_name, src_name in (job.get("mirror_from") or {}).items():
             src_p = comfy_in / src_name
             dst_p = comfy_in / dst_name
-            if src_p.exists():
-                ImageOps.mirror(Image.open(src_p)).save(dst_p)
-                print(f"[MIRROR] {src_name} -> {dst_name}", flush=True)
+            if not src_p.is_file():
+                raise FileNotFoundError(f"Missing mirror source image: {src_p}")
+            ImageOps.mirror(Image.open(src_p)).save(dst_p)
+            staged.append(dst_name)
+            print(f"[MIRROR] {src_name} -> {dst_name}", flush=True)
+    return staged
+
+
+def find_fresh_job_glb(search_root: Path, job_name: str, min_mtime: float) -> Path | None:
+    """Locate the newest GLB produced for `job_name` without prefix-colliding with sibling jobs (e.g. hero vs hero_tunic)."""
+    pat = re.compile(rf"^{re.escape(job_name)}(?:_\d+)?$")
+    matches = sorted(
+        (p for p in search_root.rglob("*.glb") if pat.fullmatch(p.stem) and p.stat().st_mtime >= min_mtime),
+        key=lambda x: x.stat().st_mtime,
+        reverse=True,
+    )
+    return matches[0] if matches else None
 
 
 def start_comfy_server(comfy_dir: Path, comfy_python: str, port: int, log_path: Path) -> tuple[subprocess.Popen, object]:
@@ -292,7 +320,7 @@ def build_pixal3d_multiview_prompt(
     unet_name: str,
     views: list[str],
     out_prefix: str,
-    target_faces: int = 120000,
+    target_faces: int = 100000,
     tex_size: int = 2048,
     fov: float = 20.0,
     seed: int = 42,
@@ -373,7 +401,7 @@ def build_pixal3d_multiview_prompt(
     }
 
 
-def audit_glb(glb_path: Path, asset_type: str = "prop", target_height_m: float = 1.80) -> dict:
+def audit_glb(glb_path: Path, asset_role: str = "prop", target_height_m: float = 1.80) -> dict:
     import numpy as np
     import trimesh
 
@@ -384,14 +412,14 @@ def audit_glb(glb_path: Path, asset_type: str = "prop", target_height_m: float =
     ext = bmax - bmin
     info: dict = {
         "file": glb_path.name,
-        "asset_type": asset_type,
+        "asset_role": asset_role,
         "size_mb": round(glb_path.stat().st_size / 1e6, 2),
         "verts": len(verts),
         "tris": len(mesh.faces),
         "extents": [round(float(x), 4) for x in ext],
         "watertight": bool(mesh.is_watertight),
     }
-    if asset_type in ("humanoid_body", "humanoid"):
+    if asset_role == "body":
         up_ax = int(np.argmax(ext))
         scale = target_height_m / max(float(ext[up_ax]), 1e-4)
         v = verts * scale
@@ -474,7 +502,7 @@ def main() -> None:
             views = job["views"]
             faces = int(job.get("target_faces", 100000))
             tex_size = int(job.get("tex_size", 2048))
-            asset_type = job.get("asset_type", "prop")
+            asset_role = job.get("asset_role", "prop")
             target_h = float(job.get("target_height_m", 1.80))
             seed = int(job.get("seed", 42))
 
@@ -495,16 +523,12 @@ def main() -> None:
 
             out_root_3d = comfy_dir / "output" / "byorig_3d"
             search_root = out_root_3d if out_root_3d.exists() else (comfy_dir / "output")
-            glbs = sorted(
-                (p for p in search_root.rglob(f"{name}*.glb") if p.stat().st_mtime >= job_t0),
-                key=lambda x: x.stat().st_mtime,
-                reverse=True,
-            )
-            if not glbs:
-                raise RuntimeError(f"No fresh GLB matching {name}*.glb produced for {name}! outputs={outs}")
+            fresh_glb = find_fresh_job_glb(search_root, name, job_t0)
+            if fresh_glb is None:
+                raise RuntimeError(f"No fresh GLB matching {name}(_NNNNN)?.glb produced for {name}! outputs={outs}")
             dst_glb = raw_dir / f"{name}.glb"
-            shutil.copy2(glbs[0], dst_glb)
-            audits["assets"].append(audit_glb(dst_glb, asset_type=asset_type, target_height_m=target_h))
+            shutil.copy2(fresh_glb, dst_glb)
+            audits["assets"].append(audit_glb(dst_glb, asset_role=asset_role, target_height_m=target_h))
 
         (out_dir / "gate2_metrics.json").write_text(json.dumps(audits, indent=2), encoding="utf-8")
         print("BYORIG_STAGE3_COMPLETE=OK", flush=True)

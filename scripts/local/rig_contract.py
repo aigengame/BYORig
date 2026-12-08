@@ -1,21 +1,32 @@
-"""BYORig — Asset-Agnostic Rig & Export Contract Layer (`rig_contract.py`).
+"""BYORig — Asset-Agnostic Rig, Skinning Registry & Export Contract Layer (`rig_contract.py`).
 
 Defines the universal handoff contract between BYORig (geometry/rigging upstream),
 BYOMocap (motion upstream), and downstream game engines (Godot 4 / Unity / Unreal):
-  - Pure `DEF-*` deformation hierarchy verification (works for humanoids, quadrupeds, articulated props)
-  - Pure-LBS skinning enforcement (`use_deform_preserve_volume = False`, `max_weights <= 4`)
-  - Automatic `rig_profile.json` emission (100% compatible with BYOMocap `configs/rig_profiles/*.json`)
-  - Decoupled glTF 2.0 exporters for BOTH rigged characters/creatures AND standalone static props/weapons.
+  - Pure `DEF-*` deformation hierarchy verification (humanoids, quadrupeds, articulated props)
+  - Pure-LBS skinning enforcement & audit (`use_deform_preserve_volume = False`, `max_weights <= 4`)
+  - Complete BYOMocap-compatible `RigProfile` emission (static & dynamic armature extraction)
+  - Pure-Python `RigRegistry` + `--plugin` loader (`register(registry)`) for Stage 5
+    `SkinningStrategy` and `Gate3AContract` injection
+  - Decoupled glTF 2.0 exporters for rigged models, bundled creatures, and static props.
 
-Pure-Python contract helpers (`build_byomocap_rig_profile`, `write_rig_profile`) work without `bpy`.
+Pure-Python contract helpers (`build_byomocap_rig_profile`, `write_rig_profile`,
+`RigRegistry`, `create_default_rig_registry`, `mirror_x`) work without `bpy`.
 """
 from __future__ import annotations
 
+import contextlib
+import importlib.util
 import json
 import os
+import sys
 from pathlib import Path
+from typing import Any, Callable, Sequence
 
 DEFAULT_PURE_LBS_MAX_WEIGHTS = 4
+
+VALID_ASSET_ROLES: tuple[str, ...] = ("body", "garment", "prop", "creature")
+VALID_ARCHETYPES: tuple[str, ...] = ("biped_weapon", "biped_unarmed", "quadruped")
+BUILTIN_SKINNING_STRATEGIES: tuple[str, ...] = ("auto_heat", "surface_transfer", "rigid_bone")
 
 DEFAULT_SMPL_TO_CTRL = {
     "0": "CTRL-hips",
@@ -41,6 +52,7 @@ DEFAULT_SMPL_TO_CTRL = {
 }
 
 DEFAULT_BIPED_DEF_BONES = {
+    "root": "DEF-root",
     "hips": "DEF-hips",
     "chest": "DEF-spine.002",
     "upper_arm.L": "DEF-upper_arm.L",
@@ -87,6 +99,87 @@ DEFAULT_QUADRUPED_DEF_BONES = {
     "r_toe.R": "DEF-r_toe.R",
 }
 
+DEFAULT_QUADRUPED_CTRL_BONES = {
+    "root": "root",
+    "torso": "torso",
+    "hips": "hips",
+    "chest": "chest",
+    "spine.001": "spine_fk.001",
+    "spine.002": "spine_fk.002",
+    "head": "head",
+    "hand_ik.L": "hand_ik.L",
+    "hand_ik.R": "hand_ik.R",
+    "foot_ik.L": "foot_ik.L",
+    "foot_ik.R": "foot_ik.R",
+    "jaw": "jaw",
+    "ear.L": "ear.L",
+    "ear.R": "ear.R",
+}
+
+DEFAULT_GATE3A_CONTRACTS: dict[str, dict[str, Any]] = {
+    "biped": {
+        "name": "biped",
+        "max_clavicle_asym_deg": 0.25,
+        "max_hand_dz_asym_ratio": 0.005,
+        "max_elbow_twist_deg": 0.5,
+        "min_overhead_clav_deg": 15.0,
+        "min_shoulder_push_ratio": 0.002,
+        "min_elbow_push_ratio": 0.008,
+        "twist_target_01_deg": 40.5,
+        "twist_target_02_deg": 76.5,
+        "twist_tol_deg": 1.0,
+        "max_upper_arm_twist_drift_deg": 15.0,
+        "max_weights_per_vert": DEFAULT_PURE_LBS_MAX_WEIGHTS,
+        "require_preserve_volume_false": True,
+    },
+    "quadruped": {
+        "name": "quadruped",
+        "max_rest_disp_ratio": 0.015,
+        "max_rest_rot_deg": 1.5,
+        "max_rest_helper_disp_cm": 0.02,
+        "min_pounce_spine_deg": 8.0,
+        "max_paw_dz_ratio": 0.016,
+        "max_lr_asym_deg": 1.5,
+        "min_elbow_flex_deg": 12.0,
+        "min_stifle_flex_deg": 12.0,
+        "min_hock_flex_deg": 8.0,
+        "min_tail_disp_ratio": 0.08,
+        "min_jaw_deg": 15.0,
+        "min_ear_deg": 10.0,
+        "max_weights_per_vert": DEFAULT_PURE_LBS_MAX_WEIGHTS,
+        "require_preserve_volume_false": True,
+    },
+}
+
+BUILTIN_GATE3A_CONTRACTS: tuple[str, ...] = tuple(DEFAULT_GATE3A_CONTRACTS.keys())
+
+SkinningStrategyFn = Callable[[Any, list[Any], dict[str, Any], dict[str, Any]], dict[str, Any]]
+
+
+def mirror_x(pt: Sequence[float]) -> tuple[float, float, float]:
+    """Mirror a 3D coordinate across the bilateral symmetry plane `X = 0`."""
+    return (-float(pt[0]), float(pt[1]), float(pt[2]))
+
+
+def check_blender_version(min_version: tuple[int, int, int] = (5, 2, 0)) -> None:
+    """Fail fast when executed under an unsupported Blender version."""
+    import bpy
+
+    if bpy.app.version < min_version:
+        min_s = ".".join(str(v) for v in min_version)
+        raise RuntimeError(
+            f"BYORig requires Blender {min_s}+ (verified on 5.2.1 LTS), got {bpy.app.version_string}."
+        )
+
+
+def _validate_single_segment_filename(val: str, field_name: str) -> str:
+    s = str(val).strip()
+    if not s:
+        raise ValueError(f"{field_name} must be a non-empty filename.")
+    if "/" in s or "\\" in s or ".." in s or Path(s).name != s:
+        raise ValueError(f"{field_name} must be a single-segment filename (no path separators), got {val!r}")
+    return s
+
 
 def build_byomocap_rig_profile(
     name: str,
@@ -97,38 +190,62 @@ def build_byomocap_rig_profile(
     weapon_spec: dict | None = None,
     archetype: str = "biped_weapon",
     description: str = "",
+    *,
+    export_names: dict[str, str] | None = None,
+    def_bones: dict[str, str] | None = None,
+    ctrl_bones: dict[str, str] | None = None,
+    root_ctrl: str | None = None,
+    stance: str | None = None,
+    tail_segments: int | None = None,
 ) -> dict:
-    """Build a BYOMocap-compatible `rig_profile.json` dictionary from a BYORig character spec.
+    """Build a BYOMocap- & Gate-3B-compatible `RigProfile` dictionary from a BYORig `RigSpec`.
 
-    Includes an advisory `engine_contract` metadata block recording Pure-LBS invariants,
-    weapon socket name, and Godot 4 import hints (additive metadata; non-breaking for BYOMocap
-    and not enforced by `verify_glbs.py`).
+    Emits the full cross-pipeline SSOT contract:
+      - Biped (`biped_*`): `root_ctrl`, `footwear_meshes`, `ctrl_prefixes` (incl. `body_ctrl`),
+        `smpl_to_ctrl`, 15-key `def_bones` (incl. `root`), `weapon_spec`, optional `export_names`,
+        and `engine_contract`.
+      - Quadruped (`quadruped`): `root_ctrl`, dynamic or default `def_bones` & `ctrl_bones`,
+        optional `stance` / `tail_segments`, optional `export_names`, and `engine_contract`
+        without leaking humanoid `footwear_meshes` or `finger_ctrl`.
     """
     ws = weapon_spec or {}
     weapon_enabled = ws.get("enabled")
     if weapon_enabled is None:
         weapon_enabled = archetype == "biped_weapon" or bool(weapon_mesh_name)
     weapon_bone = (ws.get("weapon_bone") or "DEF-weapon_root") if weapon_enabled else ""
-    profile: dict = {
+    is_biped = archetype.startswith("biped")
+
+    profile: dict[str, Any] = {
         "name": name,
         "archetype": archetype,
-        "description": description or f"Auto-emitted BYORig rig profile ({archetype}) for BYOMocap handoff.",
+        "description": description or f"Auto-emitted BYORig RigProfile ({archetype}) for BYOMocap & Gate-3B handoff.",
         "armature_name": armature_name,
         "weapon_mesh_name": weapon_mesh_name if weapon_enabled else "",
         "character_mesh_prefix": character_mesh_prefix,
-        "footwear_meshes": footwear_meshes or {"L": "", "R": ""},
-        "ctrl_prefixes": {
+        "root_ctrl": root_ctrl or ("CTRL-root" if is_biped else "root"),
+    }
+
+    if is_biped:
+        profile["footwear_meshes"] = footwear_meshes or {"L": "", "R": ""}
+        profile["ctrl_prefixes"] = {
+            "body_ctrl": "CTRL-",
             "finger_ctrl": "CTRL-",
             "finger_def": "DEF-",
-        },
-    }
+        }
+
     if weapon_enabled:
+        length_m = float(ws.get("length_m", 2.14))
+        grip_radius_m = float(ws.get("grip_radius_m", 0.019))
+        if length_m <= 0.0:
+            raise ValueError(f"weapon_spec.length_m must be positive, got {length_m}")
+        if grip_radius_m <= 0.0:
+            raise ValueError(f"weapon_spec.grip_radius_m must be positive, got {grip_radius_m}")
         profile["weapon_spec"] = {
             "enabled": True,
             "weapon_bone": weapon_bone,
             "parent_bone": ws.get("parent_bone") or "DEF-spine.001",
-            "length_m": float(ws.get("length_m", 2.14)),
-            "grip_radius_m": float(ws.get("grip_radius_m", 0.019)),
+            "length_m": length_m,
+            "grip_radius_m": grip_radius_m,
             "grip_l_rest_offset_y": float(ws.get("grip_l_rest_offset_y", 0.28)),
             "ctrl_weapon_bone": ws.get("ctrl_weapon_bone") or "CTRL-weapon",
             "mch_grip_r_bone": ws.get("mch_grip_r_bone") or "MCH-grip.R",
@@ -136,23 +253,111 @@ def build_byomocap_rig_profile(
         }
     else:
         profile["weapon_spec"] = {"enabled": False}
-    engine_contract: dict = {
+
+    if export_names:
+        clean_export: dict[str, str] = {}
+        for k in ("model", "anims", "prop"):
+            if export_names.get(k):
+                clean_export[k] = _validate_single_segment_filename(export_names[k], f"export_names.{k}")
+        if clean_export:
+            profile["export_names"] = clean_export
+
+    engine_contract: dict[str, Any] = {
         "pure_lbs_preserve_volume": False,
         "pure_lbs_max_weights": DEFAULT_PURE_LBS_MAX_WEIGHTS,
         "weapon_socket": weapon_bone,
     }
-    if archetype.startswith("biped"):
+
+    if is_biped:
         profile["smpl_to_ctrl"] = dict(DEFAULT_SMPL_TO_CTRL)
-        profile["def_bones"] = dict(DEFAULT_BIPED_DEF_BONES)
+        profile["def_bones"] = dict(def_bones) if def_bones else dict(DEFAULT_BIPED_DEF_BONES)
+        if ctrl_bones:
+            profile["ctrl_bones"] = dict(ctrl_bones)
         engine_contract["animations_importer"] = "animation_library"
         engine_contract["godot_humanoid_retarget"] = False
     elif archetype == "quadruped":
-        profile["def_bones"] = dict(DEFAULT_QUADRUPED_DEF_BONES)
+        profile["def_bones"] = dict(def_bones) if def_bones else dict(DEFAULT_QUADRUPED_DEF_BONES)
+        profile["ctrl_bones"] = dict(ctrl_bones) if ctrl_bones else dict(DEFAULT_QUADRUPED_CTRL_BONES)
+        if stance:
+            profile["stance"] = str(stance)
+        if tail_segments is not None:
+            profile["tail_segments"] = int(tail_segments)
         engine_contract["animations_importer"] = "scene"
     else:
+        if def_bones:
+            profile["def_bones"] = dict(def_bones)
+        if ctrl_bones:
+            profile["ctrl_bones"] = dict(ctrl_bones)
         engine_contract["animations_importer"] = "scene"
+
     profile["engine_contract"] = engine_contract
     return profile
+
+
+def extract_armature_rig_profile(
+    arm_obj,
+    *,
+    name: str,
+    archetype: str,
+    character_mesh_prefix: str = "",
+    weapon_mesh_name: str = "",
+    footwear_meshes: dict[str, str] | None = None,
+    weapon_spec: dict | None = None,
+    export_names: dict[str, str] | None = None,
+    stance: str | None = None,
+    tail_segments: int | None = None,
+    description: str = "",
+) -> dict:
+    """Extract a dynamic `RigProfile` directly from a live Blender armature's actual `DEF-*` & control bones."""
+    all_bones = {b.name: b for b in arm_obj.data.bones}
+    deform_names = sorted(b.name for b in arm_obj.data.bones if b.use_deform)
+    is_biped = archetype.startswith("biped")
+
+    if is_biped:
+        def_map = {k: v for k, v in DEFAULT_BIPED_DEF_BONES.items() if v in all_bones}
+        if not def_map:
+            def_map = dict(DEFAULT_BIPED_DEF_BONES)
+        root_ctrl = "CTRL-root" if "CTRL-root" in all_bones else "root"
+        ctrl_map = None
+    elif archetype == "quadruped":
+        def_map = {k: v for k, v in DEFAULT_QUADRUPED_DEF_BONES.items() if v in all_bones}
+        # Include all actual dynamic DEF-* bones (split .001 limbs, spine.005/006, tail.001..N, jaw, ear, helpers)
+        for bn in deform_names:
+            if bn not in def_map.values():
+                sem_key = bn[4:] if bn.startswith("DEF-") else bn
+                def_map[sem_key] = bn
+        ctrl_map = {k: v for k, v in DEFAULT_QUADRUPED_CTRL_BONES.items() if v in all_bones}
+        for bn in sorted(all_bones):
+            if bn.startswith("tail.") and not all_bones[bn].use_deform:
+                ctrl_map[bn] = bn
+        root_ctrl = "root" if "root" in all_bones else ("CTRL-root" if "CTRL-root" in all_bones else "")
+    else:
+        def_map = {(bn[4:] if bn.startswith("DEF-") else bn): bn for bn in deform_names}
+        ctrl_map = {
+            b.name: b.name
+            for b in arm_obj.data.bones
+            if not b.use_deform and not b.name.startswith(("MCH-", "ORG-", "WGT-"))
+        }
+        root_ctrl = "CTRL-root" if "CTRL-root" in all_bones else ("root" if "root" in all_bones else "")
+
+    prof = build_byomocap_rig_profile(
+        name=name,
+        armature_name=arm_obj.name,
+        character_mesh_prefix=character_mesh_prefix,
+        weapon_mesh_name=weapon_mesh_name,
+        footwear_meshes=footwear_meshes,
+        weapon_spec=weapon_spec,
+        archetype=archetype,
+        description=description,
+        export_names=export_names,
+        def_bones=def_map,
+        ctrl_bones=ctrl_map,
+        root_ctrl=root_ctrl or None,
+        stance=stance,
+        tail_segments=tail_segments,
+    )
+    prof["deform_bone_count"] = len(deform_names)
+    return prof
 
 
 def write_rig_profile(profile: dict, out_path: str | Path) -> Path:
@@ -160,6 +365,142 @@ def write_rig_profile(profile: dict, out_path: str | Path) -> Path:
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(profile, indent=2) + "\n", encoding="utf-8")
     return p
+
+
+# ---------------------------------------------------------------------------
+# Pure-Python Stage 5 Registry & `--plugin` Loader (Symmetric with BYOMocap)
+# ---------------------------------------------------------------------------
+
+
+class RigRegistry:
+    """Stateless-per-run registry for Stage 5 `SkinningStrategy` and `Gate3AContract` entries."""
+
+    def __init__(self) -> None:
+        self._skinning_strategies: dict[str, SkinningStrategyFn] = {}
+        self._gate3a_contracts: dict[str, dict[str, Any]] = {}
+        self._loaded_plugins: set[Path] = set()
+
+    def register_skinning_strategy(self, name: str, fn: SkinningStrategyFn, *, overwrite: bool = False) -> None:
+        key = str(name).strip()
+        if not key:
+            raise ValueError("skinning_strategy name must be a non-empty string.")
+        if not callable(fn):
+            raise ValueError(f"skinning_strategy {key!r} must be callable.")
+        if key in self._skinning_strategies and not overwrite:
+            raise ValueError(f"skinning_strategy {key!r} is already registered (pass overwrite=True to replace).")
+        self._skinning_strategies[key] = fn
+
+    def get_skinning_strategy(self, name: str) -> SkinningStrategyFn:
+        key = str(name).strip()
+        if key not in self._skinning_strategies:
+            avail = ", ".join(sorted(self._skinning_strategies))
+            raise ValueError(f"Unknown skinning_strategy={key!r}; available: [{avail}]")
+        return self._skinning_strategies[key]
+
+    def list_skinning_strategies(self) -> tuple[str, ...]:
+        return tuple(self._skinning_strategies.keys())
+
+    def register_gate3a_contract(self, name: str, contract: dict[str, Any], *, overwrite: bool = False) -> None:
+        key = str(name).strip()
+        if not key:
+            raise ValueError("gate3a_contract name must be a non-empty string.")
+        if not isinstance(contract, dict):
+            raise ValueError(f"gate3a_contract {key!r} must be a dict.")
+        if key in self._gate3a_contracts and not overwrite:
+            raise ValueError(f"gate3a_contract {key!r} is already registered (pass overwrite=True to replace).")
+        base_key = str(contract.get("preset") or ("quadruped" if "quadruped" in key else "biped")).strip()
+        base_dict = DEFAULT_GATE3A_CONTRACTS.get(base_key, DEFAULT_GATE3A_CONTRACTS["biped"])
+        merged = dict(base_dict)
+        for k, v in contract.items():
+            if k != "preset":
+                merged[k] = v
+        merged["name"] = key
+        self._gate3a_contracts[key] = merged
+
+    def list_gate3a_contracts(self) -> tuple[str, ...]:
+        return tuple(self._gate3a_contracts.keys())
+
+    def resolve_gate3a_contract(
+        self,
+        spec: str | dict[str, Any] | None,
+        *,
+        default_name: str = "biped",
+    ) -> dict[str, Any]:
+        if spec is None or (isinstance(spec, str) and not spec.strip()):
+            if default_name not in self._gate3a_contracts:
+                avail = ", ".join(sorted(self._gate3a_contracts))
+                raise ValueError(f"Unknown default gate3a_contract={default_name!r}; available: [{avail}]")
+            return dict(self._gate3a_contracts[default_name])
+        if isinstance(spec, str):
+            key = spec.strip()
+            if key not in self._gate3a_contracts:
+                avail = ", ".join(sorted(self._gate3a_contracts))
+                raise ValueError(f"Unknown gate3a_contract={key!r}; available: [{avail}]")
+            return dict(self._gate3a_contracts[key])
+        if isinstance(spec, dict):
+            if spec.get("preset"):
+                base_name = str(spec["preset"]).strip()
+            elif spec.get("name") and str(spec["name"]).strip() in self._gate3a_contracts:
+                base_name = str(spec["name"]).strip()
+            else:
+                base_name = default_name
+            if base_name not in self._gate3a_contracts:
+                avail = ", ".join(sorted(self._gate3a_contracts))
+                raise ValueError(f"Unknown base gate3a_contract={base_name!r}; available: [{avail}]")
+            merged = dict(self._gate3a_contracts[base_name])
+            for k, v in spec.items():
+                if k != "preset":
+                    merged[k] = v
+            return merged
+        raise ValueError(f"gate3a_contract must be a preset name or dict, got {type(spec).__name__}")
+
+    def load_plugin(self, plugin_path: str | Path) -> Path:
+        """Load a downstream `RigPlugin` `.py` module and invoke its `register(registry)` entry point."""
+        p = Path(plugin_path).expanduser().resolve()
+        if not p.is_file():
+            raise FileNotFoundError(f"RigPlugin file not found: {p}")
+        if p in self._loaded_plugins:
+            return p
+        local_dir = str(Path(__file__).resolve().parent)
+        if local_dir not in sys.path:
+            sys.path.insert(0, local_dir)
+        mod_name = f"byorig_plugin_{p.stem}_{abs(hash(str(p)))}"
+        spec = importlib.util.spec_from_file_location(mod_name, p)
+        if spec is None or spec.loader is None:
+            raise ValueError(f"Could not create module spec for RigPlugin: {p}")
+        mod = importlib.util.module_from_spec(spec)
+        # Register before exec_module so @dataclass + `from __future__ import annotations` works cleanly
+        sys.modules[mod_name] = mod
+        try:
+            spec.loader.exec_module(mod)
+            register_fn = getattr(mod, "register", None)
+            if not callable(register_fn):
+                raise ValueError(f"RigPlugin {p} must define a callable `register(registry)` function.")
+            register_fn(self)
+        except Exception:
+            sys.modules.pop(mod_name, None)
+            raise
+        self._loaded_plugins.add(p)
+        return p
+
+
+def create_default_rig_registry(plugins: Sequence[str | Path] = ()) -> RigRegistry:
+    """Create a fresh `RigRegistry` populated with built-in skinning strategies, Gate-3A contracts, and `--plugin`s."""
+    reg = RigRegistry()
+    reg.register_skinning_strategy("auto_heat", skin_auto_heat)
+    reg.register_skinning_strategy("surface_transfer", skin_surface_transfer)
+    reg.register_skinning_strategy("rigid_bone", skin_rigid_bone)
+    for cname, cdict in DEFAULT_GATE3A_CONTRACTS.items():
+        reg.register_gate3a_contract(cname, cdict)
+    for plugin_path in plugins:
+        if str(plugin_path).strip():
+            reg.load_plugin(plugin_path)
+    return reg
+
+
+# ---------------------------------------------------------------------------
+# Blender 5.2 LTS+ Pure-DEF, Pure-LBS, Skinning Strategies & Export Primitives
+# ---------------------------------------------------------------------------
 
 
 def verify_pure_def_tree(arm_obj, def_prefix: str = "DEF-", ctrl_prefixes: tuple[str, ...] = ("CTRL-", "MCH-")) -> dict:
@@ -185,35 +526,387 @@ def verify_pure_def_tree(arm_obj, def_prefix: str = "DEF-", ctrl_prefixes: tuple
     }
 
 
+def audit_pure_lbs_meshes(
+    meshes: Sequence[Any],
+    arm_obj=None,
+    *,
+    max_weights: int = DEFAULT_PURE_LBS_MAX_WEIGHTS,
+    weight_eps: float = 1e-4,
+) -> dict[str, Any]:
+    """Audit Pure-LBS invariants (`Preserve Volume = False`, `<= max_weights` deform bones/vert) across skinned meshes."""
+    deform_names: set[str] | None = None
+    if arm_obj is not None:
+        deform_names = {b.name for b in arm_obj.data.bones if b.use_deform}
+
+    checked = 0
+    pv_all_false = True
+    max_w_seen = 0
+    over_limit_verts = 0
+    per_mesh: list[dict[str, Any]] = []
+
+    for obj in meshes:
+        if obj.type != "MESH":
+            continue
+        arm_mods = [m for m in obj.modifiers if m.type == "ARMATURE"]
+        if not arm_mods:
+            continue
+        checked += 1
+        pv_ok = all(not m.use_deform_preserve_volume for m in arm_mods)
+        if not pv_ok:
+            pv_all_false = False
+
+        if deform_names is not None:
+            def_vgs = {vg.index for vg in obj.vertex_groups if vg.name in deform_names}
+        else:
+            def_vgs = {vg.index for vg in obj.vertex_groups if vg.name.startswith("DEF-")}
+
+        mesh_max_w = 0
+        mesh_over = 0
+        for v in obj.data.vertices:
+            cnt = sum(1 for g in v.groups if g.group in def_vgs and g.weight > weight_eps)
+            if cnt > mesh_max_w:
+                mesh_max_w = cnt
+            if cnt > max_weights:
+                mesh_over += 1
+        max_w_seen = max(max_w_seen, mesh_max_w)
+        over_limit_verts += mesh_over
+        per_mesh.append(
+            {
+                "name": obj.name,
+                "preserve_volume_false": pv_ok,
+                "max_weights_per_vert": mesh_max_w,
+                "over_limit_verts": mesh_over,
+            }
+        )
+
+    return {
+        "meshes_checked": checked,
+        "preserve_volume_all_false": pv_all_false,
+        "max_weights_per_vert": max_w_seen,
+        "max_allowed_weights": max_weights,
+        "over_limit_verts": over_limit_verts,
+        "per_mesh": per_mesh,
+        "pass": bool(pv_all_false and max_w_seen <= max_weights),
+    }
+
+
+def _save_blender_selection_state():
+    import bpy
+
+    active = bpy.context.view_layer.objects.active
+    mode = active.mode if active is not None else "OBJECT"
+    selected = [o for o in bpy.context.view_layer.objects if o.select_get()]
+    return active, mode, selected
+
+
+def _restore_blender_selection_state(active, mode: str, selected: list) -> None:
+    import bpy
+
+    if bpy.context.mode != "OBJECT":
+        with contextlib.suppress(RuntimeError):
+            bpy.ops.object.mode_set(mode="OBJECT")
+    bpy.ops.object.select_all(action="DESELECT")
+    for o in selected:
+        if o and o.name in bpy.data.objects:
+            with contextlib.suppress(RuntimeError):
+                o.select_set(True)
+    if active and active.name in bpy.data.objects:
+        bpy.context.view_layer.objects.active = active
+        if mode != "OBJECT":
+            with contextlib.suppress(RuntimeError):
+                bpy.ops.object.mode_set(mode=mode)
+
+
 def enforce_pure_lbs_modifiers(
     meshes: list,
     arm_obj=None,
     max_weights: int = DEFAULT_PURE_LBS_MAX_WEIGHTS,
     clean_threshold: float = 0.01,
 ) -> None:
-    """Enforce Pure-LBS (`use_deform_preserve_volume = False`) and <=4 weights/vert for game-engine parity."""
+    """Enforce Pure-LBS (`use_deform_preserve_volume = False`) and <=4 weights/vert for game-engine parity (RAII)."""
     import bpy
+
+    prev_active, prev_mode, prev_selected = _save_blender_selection_state()
+    prev_hidden: dict[str, bool] = {}
+    try:
+        if bpy.context.mode != "OBJECT":
+            bpy.ops.object.mode_set(mode="OBJECT")
+        for obj in meshes:
+            if obj.type != "MESH":
+                continue
+            for mod in obj.modifiers:
+                if mod.type == "ARMATURE":
+                    mod.use_deform_preserve_volume = False
+                    if arm_obj is not None:
+                        mod.object = arm_obj
+            has_arm = any(mod.type == "ARMATURE" and mod.object is not None for mod in obj.modifiers)
+            if obj.vertex_groups:
+                prev_hidden[obj.name] = obj.hide_viewport
+                obj.hide_viewport = False
+                bpy.ops.object.select_all(action="DESELECT")
+                obj.select_set(True)
+                bpy.context.view_layer.objects.active = obj
+                sel_mode = "BONE_DEFORM" if has_arm else "ALL"
+                bpy.ops.object.mode_set(mode="WEIGHT_PAINT")
+                bpy.ops.object.vertex_group_clean(group_select_mode=sel_mode, limit=clean_threshold, keep_single=True)
+                bpy.ops.object.vertex_group_limit_total(group_select_mode=sel_mode, limit=max_weights)
+                bpy.ops.object.vertex_group_normalize_all(group_select_mode=sel_mode, lock_active=False)
+                bpy.ops.object.mode_set(mode="OBJECT")
+    finally:
+        for nm, was_hidden in prev_hidden.items():
+            if nm in bpy.data.objects:
+                bpy.data.objects[nm].hide_viewport = was_hidden
+        _restore_blender_selection_state(prev_active, prev_mode, prev_selected)
+
+
+def _ensure_armature_modifier(mesh_obj, arm_obj) -> None:
+    for mod in list(mesh_obj.modifiers):
+        if mod.type == "ARMATURE":
+            mesh_obj.modifiers.remove(mod)
+    mod = mesh_obj.modifiers.new(name="Armature", type="ARMATURE")
+    mod.object = arm_obj
+    mod.use_deform_preserve_volume = False
+
+
+def skin_auto_heat(arm_obj, meshes: list[Any], spec: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+    """Built-in `auto_heat` SkinningStrategy: heat bind -> envelope fallback -> nearest primary bone -> helper apex blend."""
+    import bpy
+    from mathutils import Vector
+
+    max_weights = int(ctx.get("max_weights", DEFAULT_PURE_LBS_MAX_WEIGHTS))
+    helper_names = [b.name for b in arm_obj.data.bones if b.use_deform and "helper" in b.name]
+    primary_bones = [
+        b.name for b in arm_obj.data.bones if b.use_deform and b.name != "DEF-root" and "helper" not in b.name
+    ]
+    arm_mw = arm_obj.matrix_world
+    primary_mids = {
+        bn: arm_mw @ (0.5 * (arm_obj.data.bones[bn].head_local + arm_obj.data.bones[bn].tail_local))
+        for bn in primary_bones
+    }
+    helper_info = []
+    for hn in helper_names:
+        hb = arm_obj.data.bones[hn]
+        h_head = arm_mw @ hb.head_local
+        h_tail = arm_mw @ hb.tail_local
+        h_len = max((h_tail - h_head).length, 0.03)
+        h_dir = (h_tail - h_head).normalized() if (h_tail - h_head).length > 1e-6 else Vector((0.0, 0.0, 1.0))
+        helper_info.append((hn, h_head, h_dir, h_len))
+
+    prev_active, prev_mode, prev_selected = _save_blender_selection_state()
+    bound_names: list[str] = []
+    try:
+        if bpy.context.mode != "OBJECT":
+            bpy.ops.object.mode_set(mode="OBJECT")
+        for hn in helper_names:
+            arm_obj.data.bones[hn].use_deform = False
+
+        for obj in meshes:
+            if obj.type != "MESH":
+                continue
+            for mod in list(obj.modifiers):
+                if mod.type == "ARMATURE":
+                    obj.modifiers.remove(mod)
+            obj.vertex_groups.clear()
+
+            bpy.ops.object.select_all(action="DESELECT")
+            obj.select_set(True)
+            arm_obj.select_set(True)
+            bpy.context.view_layer.objects.active = arm_obj
+            try:
+                bpy.ops.object.parent_set(type="ARMATURE_AUTO")
+            except RuntimeError:
+                bpy.ops.object.parent_set(type="ARMATURE_ENVELOPE")
+
+            # Fallback for unweighted vertices (e.g. tight pockets or non-manifold raw shells)
+            mw_m = obj.matrix_world
+            for v in obj.data.vertices:
+                tot = sum(g.weight for g in v.groups)
+                if tot < 1e-4 and primary_mids:
+                    wp = mw_m @ v.co
+                    best_bn = min(primary_mids, key=lambda bn: (wp - primary_mids[bn]).length)
+                    vg = obj.vertex_groups.get(best_bn) or obj.vertex_groups.new(name=best_bn)
+                    vg.add([v.index], 1.0, "REPLACE")
+
+            # Radial hemisphere apex weights for Pure-LBS anti-collapse push helpers
+            for hn, h_head, h_dir, h_len in helper_info:
+                vg = obj.vertex_groups.get(hn) or obj.vertex_groups.new(name=hn)
+                rad = h_len * 2.2
+                for v in obj.data.vertices:
+                    wp = mw_m @ v.co
+                    d = wp - h_head
+                    dist = d.length
+                    if dist >= rad:
+                        continue
+                    proj = d.dot(h_dir)
+                    if proj < -h_len * 0.35:
+                        continue
+                    w = 0.30 * ((1.0 - dist / rad) ** 1.5)
+                    if w > 0.02:
+                        vg.add([v.index], w, "REPLACE")
+
+            for mod in obj.modifiers:
+                if mod.type == "ARMATURE":
+                    mod.use_deform_preserve_volume = False
+            bound_names.append(obj.name)
+    finally:
+        for hn in helper_names:
+            if hn in arm_obj.data.bones:
+                arm_obj.data.bones[hn].use_deform = True
+        _restore_blender_selection_state(prev_active, prev_mode, prev_selected)
+
+    enforce_pure_lbs_modifiers(meshes, arm_obj=arm_obj, max_weights=max_weights)
+    return {"strategy": "auto_heat", "meshes": bound_names}
+
+
+def skin_surface_transfer(arm_obj, meshes: list[Any], spec: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+    """Built-in `surface_transfer` SkinningStrategy: transfer Pure-LBS weights from a skinned source mesh via KDTree."""
+    import bpy
+    from mathutils.kdtree import KDTree
+
+    max_weights = int(ctx.get("max_weights", DEFAULT_PURE_LBS_MAX_WEIGHTS))
+    source_obj = ctx.get("source_mesh")
+    if source_obj is None and ctx.get("source_mesh_name"):
+        source_obj = bpy.data.objects.get(str(ctx["source_mesh_name"]))
+    if source_obj is None or source_obj.type != "MESH" or not source_obj.vertex_groups:
+        raise ValueError(
+            "surface_transfer requires an already-skinned `source_mesh` (or `source_mesh_name`) with vertex groups."
+        )
+
+    def_names = {b.name for b in arm_obj.data.bones if b.use_deform}
+    src_vgs = {vg.index: vg.name for vg in source_obj.vertex_groups if vg.name in def_names}
+    src_mw = source_obj.matrix_world
+    n_src = len(source_obj.data.vertices)
+    kd = KDTree(n_src)
+    for i, v in enumerate(source_obj.data.vertices):
+        kd.insert(src_mw @ v.co, i)
+    kd.balance()
+
+    bound_names: list[str] = []
+    for obj in meshes:
+        if obj.type != "MESH" or obj is source_obj:
+            continue
+        obj.vertex_groups.clear()
+        _ensure_armature_modifier(obj, arm_obj)
+        obj.parent = arm_obj
+        dst_mw = obj.matrix_world
+        vg_cache: dict[str, Any] = {}
+        for v in obj.data.vertices:
+            _co, idx, _dist = kd.find(dst_mw @ v.co)
+            src_v = source_obj.data.vertices[idx]
+            weights = [(src_vgs[g.group], g.weight) for g in src_v.groups if g.group in src_vgs and g.weight > 1e-4]
+            weights.sort(key=lambda kv: kv[1], reverse=True)
+            weights = weights[:max_weights]
+            tot = sum(w for _, w in weights)
+            if tot > 1e-6:
+                for bname, w in weights:
+                    vg = vg_cache.get(bname)
+                    if vg is None:
+                        vg = obj.vertex_groups.new(name=bname)
+                        vg_cache[bname] = vg
+                    vg.add([v.index], w / tot, "REPLACE")
+        bound_names.append(obj.name)
+
+    enforce_pure_lbs_modifiers(meshes, arm_obj=arm_obj, max_weights=max_weights)
+    return {"strategy": "surface_transfer", "source_mesh": source_obj.name, "meshes": bound_names}
+
+
+def skin_rigid_bone(arm_obj, meshes: list[Any], spec: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+    """Built-in `rigid_bone` SkinningStrategy: lock rigid armor/footwear/helmets 100% to one target `DEF-*` bone."""
+    target_bone = str(ctx.get("bone") or "").strip()
+    deform_bones = {b.name for b in arm_obj.data.bones if b.use_deform}
+    arm_mw = arm_obj.matrix_world
+    bound_map: dict[str, str] = {}
 
     for obj in meshes:
         if obj.type != "MESH":
             continue
-        for mod in obj.modifiers:
-            if mod.type == "ARMATURE":
-                mod.use_deform_preserve_volume = False
-                if arm_obj is not None:
-                    mod.object = arm_obj
-        has_arm = any(mod.type == "ARMATURE" and mod.object is not None for mod in obj.modifiers)
-        if obj.vertex_groups:
-            obj.hide_viewport = False
-            bpy.ops.object.select_all(action="DESELECT")
-            obj.select_set(True)
-            bpy.context.view_layer.objects.active = obj
-            sel_mode = "BONE_DEFORM" if has_arm else "ALL"
-            bpy.ops.object.mode_set(mode="WEIGHT_PAINT")
-            bpy.ops.object.vertex_group_clean(group_select_mode=sel_mode, limit=clean_threshold, keep_single=True)
-            bpy.ops.object.vertex_group_limit_total(group_select_mode=sel_mode, limit=max_weights)
-            bpy.ops.object.vertex_group_normalize_all(group_select_mode=sel_mode, lock_active=False)
-            bpy.ops.object.mode_set(mode="OBJECT")
+        bn = target_bone
+        if not bn:
+            # Infer nearest deform bone to mesh centroid when bone is not explicitly specified
+            mw_m = obj.matrix_world
+            if obj.data.vertices:
+                verts = obj.data.vertices
+                cx = sum((mw_m @ v.co).x for v in verts) / len(verts)
+                cy = sum((mw_m @ v.co).y for v in verts) / len(verts)
+                cz = sum((mw_m @ v.co).z for v in verts) / len(verts)
+                from mathutils import Vector
+
+                ctr = Vector((cx, cy, cz))
+                bn = min(
+                    [b for b in deform_bones if b != "DEF-root" and "helper" not in b],
+                    key=lambda n: (
+                        ctr - arm_mw @ (0.5 * (arm_obj.data.bones[n].head_local + arm_obj.data.bones[n].tail_local))
+                    ).length,
+                )
+        if bn not in deform_bones:
+            raise ValueError(f"rigid_bone target {bn!r} is not a deform bone in armature {arm_obj.name!r}.")
+        obj.vertex_groups.clear()
+        _ensure_armature_modifier(obj, arm_obj)
+        obj.parent = arm_obj
+        vg = obj.vertex_groups.new(name=bn)
+        vg.add([v.index for v in obj.data.vertices], 1.0, "REPLACE")
+        bound_map[obj.name] = bn
+
+    enforce_pure_lbs_modifiers(meshes, arm_obj=arm_obj, max_weights=int(ctx.get("max_weights", DEFAULT_PURE_LBS_MAX_WEIGHTS)))
+    return {"strategy": "rigid_bone", "bindings": bound_map}
+
+
+def apply_skinning_plan(
+    arm_obj,
+    meshes: list[Any],
+    skinning_spec: str | dict[str, Any],
+    spec: dict[str, Any],
+    *,
+    registry: RigRegistry | None = None,
+    max_weights: int = DEFAULT_PURE_LBS_MAX_WEIGHTS,
+) -> list[dict[str, Any]]:
+    """Apply either a single named `SkinningStrategy` or a per-mesh rule plan across `meshes`."""
+    reg = registry if registry is not None else create_default_rig_registry()
+    if isinstance(skinning_spec, str):
+        fn = reg.get_skinning_strategy(skinning_spec)
+        return [fn(arm_obj, meshes, spec, {"max_weights": max_weights})]
+
+    if not isinstance(skinning_spec, dict):
+        raise ValueError(f"skinning_spec must be a strategy name or dict, got {type(skinning_spec).__name__}")
+
+    default_strat = str(skinning_spec.get("default", "auto_heat")).strip()
+    rules = list(skinning_spec.get("rules") or [])
+    results: list[dict[str, Any]] = []
+
+    # First pass: bind default / non-transfer meshes so transfer targets exist
+    assigned: set[str] = set()
+    deferred: list[tuple[Any, dict[str, Any]]] = []
+    for obj in meshes:
+        if obj.type != "MESH":
+            continue
+        matched_rule = None
+        for r in rules:
+            pat = str(r.get("match", "")).strip()
+            if pat and pat in obj.name:
+                matched_rule = r
+                break
+        if matched_rule is None:
+            fn = reg.get_skinning_strategy(default_strat)
+            results.append(fn(arm_obj, [obj], spec, {"max_weights": max_weights}))
+            assigned.add(obj.name)
+        elif str(matched_rule.get("strategy", default_strat)).strip() == "surface_transfer":
+            deferred.append((obj, matched_rule))
+        else:
+            sname = str(matched_rule.get("strategy", default_strat)).strip()
+            fn = reg.get_skinning_strategy(sname)
+            ctx = dict(matched_rule)
+            ctx["max_weights"] = max_weights
+            results.append(fn(arm_obj, [obj], spec, ctx))
+            assigned.add(obj.name)
+
+    for obj, rule in deferred:
+        fn = reg.get_skinning_strategy("surface_transfer")
+        ctx = dict(rule)
+        ctx["max_weights"] = max_weights
+        results.append(fn(arm_obj, [obj], spec, ctx))
+        assigned.add(obj.name)
+
+    return results
 
 
 def export_rigged_model_glb(
@@ -223,70 +916,90 @@ def export_rigged_model_glb(
     *,
     export_animations: bool = False,
 ) -> Path:
-    """Export rigged model `.glb` (meshes + pure `DEF-*` skeleton, tangents enabled).
-
-    Defaults to `export_animations=False` (decoupled model + separate `BYOMocap` animation library).
-    Pass `export_animations=True` for bundled-animation creature exports verified with
-    `verify_glbs.py --allow-animations`.
-    """
+    """Export rigged model `.glb` (meshes + pure `DEF-*` skeleton, tangents enabled, RAII selection restore)."""
     import bpy
 
     out_p = Path(out_path)
     out_p.parent.mkdir(parents=True, exist_ok=True)
-    arm_obj.hide_viewport = False
-    arm_obj.hide_render = False
-    bpy.ops.object.select_all(action="DESELECT")
-    arm_obj.select_set(True)
-    for m in meshes:
-        m.hide_viewport = False
-        m.hide_render = False
-        m.select_set(True)
-    bpy.context.view_layer.objects.active = arm_obj
-    bpy.ops.export_scene.gltf(
-        filepath=str(out_p),
-        export_format="GLB",
-        use_selection=True,
-        export_yup=True,
-        export_apply=False,
-        export_texcoords=True,
-        export_normals=True,
-        export_tangents=True,
-        export_materials="EXPORT",
-        export_skins=True,
-        export_all_influences=False,
-        export_def_bones=True,
-        export_animations=bool(export_animations),
-    )
+    prev_active, prev_mode, prev_selected = _save_blender_selection_state()
+    prev_vis: dict[str, tuple[bool, bool]] = {}
+    try:
+        if bpy.context.mode != "OBJECT":
+            bpy.ops.object.mode_set(mode="OBJECT")
+        prev_vis[arm_obj.name] = (arm_obj.hide_viewport, arm_obj.hide_render)
+        arm_obj.hide_viewport = False
+        arm_obj.hide_render = False
+        bpy.ops.object.select_all(action="DESELECT")
+        arm_obj.select_set(True)
+        for m in meshes:
+            prev_vis[m.name] = (m.hide_viewport, m.hide_render)
+            m.hide_viewport = False
+            m.hide_render = False
+            m.select_set(True)
+        bpy.context.view_layer.objects.active = arm_obj
+        bpy.ops.export_scene.gltf(
+            filepath=str(out_p),
+            export_format="GLB",
+            use_selection=True,
+            export_yup=True,
+            export_apply=False,
+            export_texcoords=True,
+            export_normals=True,
+            export_tangents=True,
+            export_materials="EXPORT",
+            export_skins=True,
+            export_all_influences=False,
+            export_def_bones=True,
+            export_animations=bool(export_animations),
+        )
+    finally:
+        for nm, (hv, hr) in prev_vis.items():
+            if nm in bpy.data.objects:
+                bpy.data.objects[nm].hide_viewport = hv
+                bpy.data.objects[nm].hide_render = hr
+        _restore_blender_selection_state(prev_active, prev_mode, prev_selected)
     print(f"[EXPORT-RIGGED] {out_p} ({os.path.getsize(out_p) / 1e6:.2f} MB)", flush=True)
     return out_p
 
 
 def export_static_prop_glb(objs: list, out_path: str | Path, apply_modifiers: bool = True) -> Path:
-    """Export a standalone non-humanoid / static prop or weapon `.glb` (Y-up, PBR materials + tangents)."""
+    """Export a standalone non-humanoid / static prop or weapon `.glb` (Y-up, PBR materials + tangents, RAII)."""
     import bpy
 
     if not objs:
         raise ValueError("export_static_prop_glb requires at least one object")
     out_p = Path(out_path)
     out_p.parent.mkdir(parents=True, exist_ok=True)
-    bpy.ops.object.select_all(action="DESELECT")
-    for o in objs:
-        o.hide_viewport = False
-        o.hide_render = False
-        o.select_set(True)
-    bpy.context.view_layer.objects.active = objs[0]
-    bpy.ops.export_scene.gltf(
-        filepath=str(out_p),
-        export_format="GLB",
-        use_selection=True,
-        export_yup=True,
-        export_apply=apply_modifiers,
-        export_texcoords=True,
-        export_normals=True,
-        export_tangents=True,
-        export_materials="EXPORT",
-        export_skins=False,
-        export_animations=False,
-    )
+    prev_active, prev_mode, prev_selected = _save_blender_selection_state()
+    prev_vis: dict[str, tuple[bool, bool]] = {}
+    try:
+        if bpy.context.mode != "OBJECT":
+            bpy.ops.object.mode_set(mode="OBJECT")
+        bpy.ops.object.select_all(action="DESELECT")
+        for o in objs:
+            prev_vis[o.name] = (o.hide_viewport, o.hide_render)
+            o.hide_viewport = False
+            o.hide_render = False
+            o.select_set(True)
+        bpy.context.view_layer.objects.active = objs[0]
+        bpy.ops.export_scene.gltf(
+            filepath=str(out_p),
+            export_format="GLB",
+            use_selection=True,
+            export_yup=True,
+            export_apply=apply_modifiers,
+            export_texcoords=True,
+            export_normals=True,
+            export_tangents=True,
+            export_materials="EXPORT",
+            export_skins=False,
+            export_animations=False,
+        )
+    finally:
+        for nm, (hv, hr) in prev_vis.items():
+            if nm in bpy.data.objects:
+                bpy.data.objects[nm].hide_viewport = hv
+                bpy.data.objects[nm].hide_render = hr
+        _restore_blender_selection_state(prev_active, prev_mode, prev_selected)
     print(f"[EXPORT-PROP] {out_p} ({os.path.getsize(out_p) / 1e6:.2f} MB)", flush=True)
     return out_p

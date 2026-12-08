@@ -158,3 +158,89 @@ def test_verify_anims_glb_and_bundled_creature_model(tmp_path: Path) -> None:
     rep_t = vg.verify_rigged_model(tiger, allow_animations=True)
     assert rep_t["status"] == "PASS"
     assert rep_t["animations"] == 1
+
+
+def test_verify_glbs_pure_lbs_joints1_tangents_org_leaks_and_prop_transforms(tmp_path: Path) -> None:
+    # 1. Pure-LBS violation (>4 weights/vert via JOINTS_1) must fail closed
+    over_weighted = write_synthetic_glb(
+        tmp_path / "over_w.glb",
+        {
+            "asset": {"version": "2.0"},
+            "nodes": [{"name": "DEF-root"}],
+            "skins": [{"joints": [0]}],
+            "meshes": [
+                {
+                    "name": "Hero_Body",
+                    "primitives": [
+                        {"attributes": {"POSITION": 0, "JOINTS_0": 1, "WEIGHTS_0": 2, "JOINTS_1": 3, "TANGENT": 4}}
+                    ],
+                }
+            ],
+            "animations": [],
+        },
+    )
+    with pytest.raises(AssertionError, match="JOINTS_1"):
+        vg.verify_rigged_model(over_weighted)
+
+    # 2. Missing TANGENT fails when require_tangents=True
+    no_tan = write_synthetic_glb(
+        tmp_path / "no_tan.glb",
+        {
+            "asset": {"version": "2.0"},
+            "nodes": [{"name": "DEF-root"}],
+            "skins": [{"joints": [0]}],
+            "meshes": [{"name": "Hero_Body", "primitives": [{"attributes": {"POSITION": 0, "NORMAL": 1}}]}],
+            "animations": [],
+        },
+    )
+    with pytest.raises(AssertionError, match="TANGENT"):
+        vg.verify_rigged_model(no_tan, require_tangents=True)
+
+    # 3. Un-animated ORG-* / Rigify `root` leak in anims GLB must fail closed
+    org_leak = write_synthetic_glb(
+        tmp_path / "org_leak.glb",
+        {
+            "asset": {"version": "2.0"},
+            "nodes": [{"name": "DEF-root", "children": [1]}, {"name": "ORG-spine"}],
+            "meshes": [],
+            "animations": [],
+        },
+    )
+    with pytest.raises(AssertionError, match="ORG-spine"):
+        vg.verify_anims_glb(org_leak)
+
+    # 4. Node scale/transform applied when measuring static prop extent
+    scaled_prop = write_synthetic_glb(
+        tmp_path / "scaled_prop.glb",
+        {
+            "asset": {"version": "2.0"},
+            "nodes": [{"name": "PropNode", "mesh": 0, "scale": [1.0, 2.0, 1.0]}],
+            "meshes": [{"name": "Staff", "primitives": [{"attributes": {"POSITION": 0, "TANGENT": 1}}]}],
+            "accessors": [{"min": [-0.02, -0.5, -0.02], "max": [0.02, 0.5, 0.02]}],
+        },
+    )
+    rep_p = vg.verify_static_prop(scaled_prop, min_max_extent_m=1.9, max_max_extent_m=2.1, require_tangents=True)
+    assert rep_p["max_extent_m"] == 2.0
+    assert rep_p["tangents_all_present"] is True
+
+    # 5. --rig-profile contract derivation
+    prof_path = tmp_path / "hero_rig_profile.json"
+    prof_path.write_text(
+        json.dumps(
+            {
+                "name": "hero",
+                "archetype": "biped_weapon",
+                "deform_bone_count": 64,
+                "ctrl_prefixes": {"body_ctrl": "CTRL-", "finger_ctrl": "CTRL-", "finger_def": "DEF-"},
+                "weapon_spec": {"enabled": True, "weapon_bone": "DEF-weapon_root", "parent_bone": "DEF-spine.001"},
+                "engine_contract": {"pure_lbs_max_weights": 4, "animations_importer": "animation_library"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    derived = vg.resolve_contract_from_rig_profile(prof_path)
+    assert derived["attach_bone"] == "DEF-weapon_root"
+    assert derived["attach_parent"] == "DEF-spine.001"
+    assert derived["expected_joints"] == 64
+    assert derived["allow_animations"] is False
+    assert derived["require_pure_lbs_4weights"] is True

@@ -41,13 +41,6 @@ import rig_contract as rc  # noqa: E402
 from build_quadruped_cage import _sample_polyline  # noqa: E402
 
 
-def check_blender_version() -> None:
-    if bpy.app.version < (5, 2, 0):
-        raise RuntimeError(
-            f"BYORig requires Blender 5.2 LTS+ (verified on 5.2.1 LTS), got {bpy.app.version_string}."
-        )
-
-
 def ensure_rigify_enabled() -> None:
     """Enable Blender 5.2 LTS built-in `rigify` add-on safely under `--factory-startup -b`."""
     if "rigify" not in bpy.context.preferences.addons:
@@ -55,7 +48,7 @@ def ensure_rigify_enabled() -> None:
 
 
 def _mir_x(v: Vector, sgn: float) -> Vector:
-    return Vector((v.x * sgn, v.y, v.z))
+    return Vector(rc.mirror_x(v)) if sgn < 0.0 else v.copy()
 
 
 def build_quadruped_metarig(spec: dict):
@@ -437,82 +430,20 @@ def build_hybrid_quadruped_rig(spec: dict):
     return rig, info
 
 
-def bind_meshes_to_quadruped_rig(rig, meshes: list) -> int:
-    """Bind scene meshes to `rig` with Automatic Weights + KDTree fallback, bounded outer-apex helper weights,
-    and Pure-LBS enforcement (`Preserve Volume = False`, `<= 4` bone weights/vert)."""
-    if not meshes:
+def bind_meshes_to_quadruped_rig(
+    rig,
+    meshes: list,
+    *,
+    skinning_spec: str | dict = "auto_heat",
+    spec: dict | None = None,
+    registry: rc.RigRegistry | None = None,
+) -> int:
+    """Bind scene meshes to `rig` via `RigRegistry` `SkinningStrategy` (default: `auto_heat`) + Pure-LBS enforcement."""
+    target_meshes = [o for o in meshes if o.type == "MESH" and not o.hide_render]
+    if not target_meshes:
         return 0
-
-    # Temporarily exclude DEF-*_helper.* from ARMATURE_AUTO so primary limb bones receive smooth heat weights
-    helper_bones = [b for b in rig.data.bones if b.use_deform and "_helper." in b.name]
-    for hb in helper_bones:
-        hb.use_deform = False
-
-    bound = 0
-    try:
-        for obj in meshes:
-            if obj.type != "MESH" or obj.hide_render:
-                continue
-            obj.hide_viewport = False
-            for m in list(obj.modifiers):
-                if m.type == "ARMATURE":
-                    obj.modifiers.remove(m)
-            obj.vertex_groups.clear()
-
-            bpy.ops.object.select_all(action="DESELECT")
-            obj.select_set(True)
-            rig.select_set(True)
-            bpy.context.view_layer.objects.active = rig
-            try:
-                bpy.ops.object.parent_set(type="ARMATURE_AUTO")
-            except RuntimeError:
-                bpy.ops.object.parent_set(type="ARMATURE_ENVELOPE")
-
-            # Fallback: assign any unweighted vertices to nearest primary DEF-* bone midpoint
-            primary_defs = [b for b in rig.data.bones if b.use_deform and b.name != "DEF-root"]
-            mids = [(b.name, rig.matrix_world @ ((b.head_local + b.tail_local) * 0.5)) for b in primary_defs]
-            mw_obj = obj.matrix_world
-            unweighted = 0
-            for v in obj.data.vertices:
-                if not v.groups or sum(g.weight for g in v.groups) < 1e-4:
-                    co = mw_obj @ v.co
-                    nearest_name = min(mids, key=lambda item: (item[1] - co).length_squared)[0]
-                    vg = obj.vertex_groups.get(nearest_name) or obj.vertex_groups.new(name=nearest_name)
-                    vg.add([v.index], 1.0, "REPLACE")
-                    unweighted += 1
-            if unweighted:
-                print(f"[QUAD-SKIN] Assigned {unweighted} fallback vertices on {obj.name}", flush=True)
-            bound += 1
-    finally:
-        for hb in helper_bones:
-            hb.use_deform = True
-
-    # Paint clean, bounded radial weights (<= 0.30 max) on the outer hinge apex hemisphere for each helper bone
-    mw_rig = rig.matrix_world
-    for obj in meshes:
-        if obj.type != "MESH" or obj.hide_render:
-            continue
-        mw_obj = obj.matrix_world
-        for hb in helper_bones:
-            h_head = mw_rig @ hb.head_local
-            h_tail = mw_rig @ hb.tail_local
-            h_dir = (h_tail - h_head).normalized()
-            h_len = max(1e-4, (h_tail - h_head).length)
-            # Joint center lies slightly inside from helper head along -h_dir
-            joint_ctr = h_head - h_dir * (h_len * 0.78)
-            rad = h_len * 2.2
-            vg = obj.vertex_groups.get(hb.name) or obj.vertex_groups.new(name=hb.name)
-            for v in obj.data.vertices:
-                co = mw_obj @ v.co
-                rel = co - joint_ctr
-                dist = rel.length
-                if dist < rad and rel.dot(h_dir) > 0.0:
-                    w = 0.30 * ((1.0 - dist / rad) ** 1.5) * min(1.0, rel.normalized().dot(h_dir))
-                    if w > 0.02:
-                        vg.add([v.index], w, "REPLACE")
-
-    rc.enforce_pure_lbs_modifiers(meshes, arm_obj=rig, max_weights=rc.DEFAULT_PURE_LBS_MAX_WEIGHTS)
-    return bound
+    rc.apply_skinning_plan(rig, target_meshes, skinning_spec, spec or {}, registry=registry)
+    return len(target_meshes)
 
 
 def build_quadruped_rom_action(rig, spec: dict):
@@ -649,6 +580,7 @@ def build_quadruped_rom_action(rig, spec: dict):
     _reset_pose()
     _kf_all(120)
 
+    bpy.context.scene.render.fps = 60
     bpy.context.scene.frame_start = 1
     bpy.context.scene.frame_end = 120
     bpy.context.scene.frame_set(1)
@@ -663,10 +595,15 @@ def audit_quadruped_rom_gate3a(
     require_meshes: bool = False,
     metrics_out: str | Path | None = None,
     strict: bool = True,
+    contract: str | dict | None = None,
+    registry: rc.RigRegistry | None = None,
 ) -> dict:
     """Audit Gate-3A Quadruped ROM invariants: Pure-DEF tree, IK_Stretch=0, bbone_segments=1,
     Pure-LBS modifiers & <=4 weights/vert, L/R symmetry, joint helper push activation, tail whip & jaw/ears."""
+    reg = registry if registry is not None else rc.create_default_rig_registry()
+    c = reg.resolve_gate3a_contract(contract, default_name="quadruped")
     scene = bpy.context.scene
+    prev_frame = scene.frame_current
     pb = rig.pose.bones
     mw = rig.matrix_world
     stance = str(rig.get("byorig_stance", "digitigrade"))
@@ -696,35 +633,24 @@ def audit_quadruped_rom_gate3a(
     if not bbone_all_one:
         failures.append("At least one DEF-* bone has bbone_segments != 1 (breaks Pure-LBS WYSIWYG parity)")
 
-    # 3. Skinned mesh Pure-LBS modifier + <=4 deform weight influences audit
+    # 3. Skinned mesh Pure-LBS modifier + <=4 deform weight influences audit (shared primitive)
     def_names = {b.name for b in rig.data.bones if b.use_deform}
-    audited_meshes = 0
-    preserve_volume_all_off = True
-    max_influences_all_le_4 = True
-    for o in bpy.data.objects:
-        if o.type != "MESH" or o.hide_render:
-            continue
-        if mesh_prefix and not o.name.startswith(mesh_prefix):
-            continue
-        if not any(m.type == "ARMATURE" and m.object == rig for m in o.modifiers):
-            continue
-        audited_meshes += 1
-        for m in o.modifiers:
-            if m.type == "ARMATURE" and m.use_deform_preserve_volume:
-                preserve_volume_all_off = False
-        deform_vg_idxs = {vg.index for vg in o.vertex_groups if vg.name in def_names}
-        mx = max(
-            (sum(1 for g in v.groups if g.group in deform_vg_idxs and g.weight > 1e-4) for v in o.data.vertices),
-            default=0,
-        )
-        if mx > 4:
-            max_influences_all_le_4 = False
+    candidate_meshes = [
+        o for o in bpy.data.objects
+        if o.type == "MESH" and not o.hide_render and (not mesh_prefix or o.name.startswith(mesh_prefix))
+        and any(m.type == "ARMATURE" and m.object == rig for m in o.modifiers)
+    ]
+    max_w = int(c.get("max_weights_per_vert", rc.DEFAULT_PURE_LBS_MAX_WEIGHTS))
+    lbs_res = rc.audit_pure_lbs_meshes(candidate_meshes, arm_obj=rig, max_weights=max_w)
+    audited_meshes = lbs_res["meshes_checked"]
+    preserve_volume_all_off = lbs_res["preserve_volume_all_false"]
+    max_influences_all_le_4 = lbs_res["max_weights_per_vert"] <= max_w
     if require_meshes and mesh_prefix and audited_meshes == 0:
         failures.append(f"No rigged meshes matched mesh_prefix={mesh_prefix!r}")
-    if not preserve_volume_all_off:
+    if bool(c.get("require_preserve_volume_false", True)) and not preserve_volume_all_off:
         failures.append("Preserve Volume must be OFF on all armature modifiers (Pure-LBS required)")
     if not max_influences_all_le_4:
-        failures.append("Vertex weight influences exceeded 4 on at least one skinned mesh")
+        failures.append(f"Vertex weight influences exceeded {max_w} on at least one skinned mesh")
 
     def _joint_bend_deg(b_prox: str, b_dist: str) -> float:
         p1 = ((mw @ pb[b_prox].tail) - (mw @ pb[b_prox].head)).normalized()
@@ -793,17 +719,20 @@ def audit_quadruped_rom_gate3a(
         if a_err_deg > max_rest_ang_deg:
             max_rest_ang_deg = a_err_deg
             worst_rest_bone = db.name
-    rest_head_tol_cm = max(0.25, limb_scale * 1.5)
-    if max_rest_head_cm > rest_head_tol_cm or max_rest_ang_deg > 1.5:
+    rest_head_tol_cm = max(0.25, limb_scale * 100.0 * float(c.get("max_rest_disp_ratio", 0.015)))
+    rest_rot_tol_deg = float(c.get("max_rest_rot_deg", 1.5))
+    if max_rest_head_cm > rest_head_tol_cm or max_rest_ang_deg > rest_rot_tol_deg:
         failures.append(
             f"f001 rest-vs-eval drift on {worst_rest_bone}: "
             f"max_head_err={max_rest_head_cm:.2f}cm (tol {rest_head_tol_cm:.2f}cm), "
-            f"max_ang_err={max_rest_ang_deg:.2f}deg (tol 1.50deg)"
+            f"max_ang_err={max_rest_ang_deg:.2f}deg (tol {rest_rot_tol_deg:.2f}deg)"
         )
 
     metrics: dict = {
-        "armature": rig.name,
+        "gate": "Gate-3A_ROM",
         "archetype": "quadruped",
+        "contract": c["name"],
+        "armature": rig.name,
         "stance": stance,
         "tail_segments": tail_segs,
         "def_count": tree_info["def_count"],
@@ -813,6 +742,7 @@ def audit_quadruped_rom_gate3a(
         "audited_meshes": audited_meshes,
         "preserve_volume_all_off": preserve_volume_all_off,
         "max_influences_all_le_4": max_influences_all_le_4,
+        "max_weights_per_vert": lbs_res["max_weights_per_vert"],
         "f001_max_rest_head_err_cm": round(max_rest_head_cm, 3),
         "f001_max_rest_ang_err_deg": round(max_rest_ang_deg, 3),
         "frames": {},
@@ -903,28 +833,36 @@ def audit_quadruped_rom_gate3a(
     f78 = metrics["frames"]["f078_LATERAL_TAIL"]
     f110 = metrics["frames"]["f110_ROAR_EARS"]
 
-    paw_dz_max_cm = max(0.05, limb_scale * 1.6)
+    paw_dz_max_cm = max(0.05, limb_scale * 100.0 * float(c.get("max_paw_dz_ratio", 0.016)))
     el_helper_min_cm = max(0.01, fore_seg_len * 0.5)
     st_helper_min_cm = max(0.01, hind_seg_len * 0.5)
     hk_helper_min_cm = max(0.01, hock_seg_len * 0.35)
-    tail_min_cm = max(0.2, tail_arc_len * 8.0)
+    tail_min_cm = max(0.2, tail_arc_len * 100.0 * float(c.get("min_tail_disp_ratio", 0.08)))
+    rest_helper_max = float(c.get("max_rest_helper_disp_cm", 0.02))
+    pounce_min = float(c.get("min_pounce_spine_deg", 8.0))
+    lr_asym_max = float(c.get("max_lr_asym_deg", 1.5))
+    el_flex_min = float(c.get("min_elbow_flex_deg", 12.0))
+    st_flex_min = float(c.get("min_stifle_flex_deg", 12.0))
+    hk_flex_min = float(c.get("min_hock_flex_deg", 8.0))
+    jaw_min = float(c.get("min_jaw_deg", 15.0))
+    ear_min = float(c.get("min_ear_deg", 10.0))
 
     # Rest-pose helper push must be ~0.00 cm
     if (
-        abs(f01["elbow_helper_L_cm"]) > 0.02
-        or abs(f01["elbow_helper_R_cm"]) > 0.02
-        or abs(f01["stifle_helper_L_cm"]) > 0.02
-        or abs(f01["stifle_helper_R_cm"]) > 0.02
-        or abs(f01["hock_helper_L_cm"]) > 0.02
-        or abs(f01["hock_helper_R_cm"]) > 0.02
+        abs(f01["elbow_helper_L_cm"]) > rest_helper_max
+        or abs(f01["elbow_helper_R_cm"]) > rest_helper_max
+        or abs(f01["stifle_helper_L_cm"]) > rest_helper_max
+        or abs(f01["stifle_helper_R_cm"]) > rest_helper_max
+        or abs(f01["hock_helper_L_cm"]) > rest_helper_max
+        or abs(f01["hock_helper_R_cm"]) > rest_helper_max
     ):
         failures.append(
             f"f001 rest helper push non-zero: elbow={f01['elbow_helper_L_cm']}/{f01['elbow_helper_R_cm']}cm "
             f"stifle={f01['stifle_helper_L_cm']}/{f01['stifle_helper_R_cm']}cm "
             f"hock={f01['hock_helper_L_cm']}/{f01['hock_helper_R_cm']}cm"
         )
-    if f25["spine_chest_delta_deg"] < 8.0:
-        failures.append(f"f025 pounce spine arch too small: {f25['spine_chest_delta_deg']} deg < 8.0")
+    if f25["spine_chest_delta_deg"] < pounce_min:
+        failures.append(f"f025 pounce spine arch too small: {f25['spine_chest_delta_deg']} deg < {pounce_min}")
     if (
         f25["fore_paw_L_R_dZ_cm"] >= paw_dz_max_cm
         or f50["fore_paw_L_R_dZ_cm"] >= paw_dz_max_cm
@@ -934,13 +872,13 @@ def audit_quadruped_rom_gate3a(
             f"Symmetric pose paw height asymmetry (>= {paw_dz_max_cm:.2f}cm): f25_fore={f25['fore_paw_L_R_dZ_cm']}cm "
             f"f50_fore={f50['fore_paw_L_R_dZ_cm']}cm f50_hind={f50['hind_paw_L_R_dZ_cm']}cm"
         )
-    if abs(f50["elbow_L_deg"] - f50["elbow_R_deg"]) >= 1.5 or abs(f50["stifle_L_deg"] - f50["stifle_R_deg"]) >= 1.5:
+    if abs(f50["elbow_L_deg"] - f50["elbow_R_deg"]) >= lr_asym_max or abs(f50["stifle_L_deg"] - f50["stifle_R_deg"]) >= lr_asym_max:
         failures.append(
             f"f050 gallop crouch L/R joint asymmetry: elbow={f50['elbow_L_deg']}/{f50['elbow_R_deg']} "
             f"stifle={f50['stifle_L_deg']}/{f50['stifle_R_deg']}"
         )
     if (
-        f50["elbow_L_deg"] - f01["elbow_L_deg"] < 12.0
+        f50["elbow_L_deg"] - f01["elbow_L_deg"] < el_flex_min
         or f50["elbow_helper_L_cm"] <= el_helper_min_cm
         or f50["elbow_helper_R_cm"] <= el_helper_min_cm
     ):
@@ -949,7 +887,7 @@ def audit_quadruped_rom_gate3a(
             f"helper L/R={f50['elbow_helper_L_cm']}/{f50['elbow_helper_R_cm']}cm (min {el_helper_min_cm:.2f}cm)"
         )
     if (
-        f50["stifle_L_deg"] - f01["stifle_L_deg"] < 12.0
+        f50["stifle_L_deg"] - f01["stifle_L_deg"] < st_flex_min
         or f50["stifle_helper_L_cm"] <= st_helper_min_cm
         or f50["stifle_helper_R_cm"] <= st_helper_min_cm
     ):
@@ -958,7 +896,7 @@ def audit_quadruped_rom_gate3a(
             f"helper L/R={f50['stifle_helper_L_cm']}/{f50['stifle_helper_R_cm']}cm (min {st_helper_min_cm:.2f}cm)"
         )
     if stance == "digitigrade" and (
-        f50["hock_L_deg"] - f01["hock_L_deg"] < 8.0
+        f50["hock_L_deg"] - f01["hock_L_deg"] < hk_flex_min
         or f50["hock_helper_L_cm"] <= hk_helper_min_cm
         or f50["hock_helper_R_cm"] <= hk_helper_min_cm
     ):
@@ -968,9 +906,9 @@ def audit_quadruped_rom_gate3a(
         )
     if tail_segs > 0 and f78["tail_tip_disp_cm"] < tail_min_cm:
         failures.append(f"f078 tail whip tip displacement too small: {f78['tail_tip_disp_cm']}cm < {tail_min_cm:.2f}cm")
-    if has_jaw and f110["jaw_delta_deg"] < 15.0:
-        failures.append(f"f110 jaw opening delta too small: {f110['jaw_delta_deg']}deg < 15.0deg")
-    if has_ears and (f110["ear_L_delta_deg"] < 10.0 or f110["ear_R_delta_deg"] < 10.0):
+    if has_jaw and f110["jaw_delta_deg"] < jaw_min:
+        failures.append(f"f110 jaw opening delta too small: {f110['jaw_delta_deg']}deg < {jaw_min}deg")
+    if has_ears and (f110["ear_L_delta_deg"] < ear_min or f110["ear_R_delta_deg"] < ear_min):
         failures.append(f"f110 ear rotation too small: L={f110['ear_L_delta_deg']} R={f110['ear_R_delta_deg']}deg")
 
     metrics["checks"] = {"failures": failures, "status": "PASS" if not failures else "FAIL"}
@@ -980,7 +918,7 @@ def audit_quadruped_rom_gate3a(
         out_p.write_text(json.dumps(metrics, indent=2, allow_nan=False) + "\n", encoding="utf-8")
         print(f"GATE3A_ROM_METRICS={out_p}", flush=True)
 
-    scene.frame_set(1)
+    scene.frame_set(prev_frame)
     print(f"GATE3A_ROM_AUDIT={metrics['checks']['status']}", flush=True)
     if strict and failures:
         print("Gate-3A Quadruped ROM audit FAILED:\n  - " + "\n  - ".join(failures), file=sys.stderr, flush=True)
@@ -988,13 +926,22 @@ def audit_quadruped_rom_gate3a(
     return metrics
 
 
+def _resolve_skinning_arg(raw: str) -> str | dict:
+    s = raw.strip()
+    if s.endswith(".json") and Path(s).is_file():
+        return json.loads(Path(s).read_text(encoding="utf-8"))
+    if s.startswith("{"):
+        return json.loads(s)
+    return s
+
+
 def main() -> None:
-    check_blender_version()
+    rc.check_blender_version()
     argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
     ap = argparse.ArgumentParser(
         description="BYORig — Stage 5 Hybrid Rigify Quadruped Rig Builder & Gate-3A ROM Auditor"
     )
-    ap.add_argument("--landmarks", default="", help="Quadruped landmarks JSON (configs/landmarks/quadruped_*.json)")
+    ap.add_argument("--landmarks", default="", help="Quadruped RigSpec JSON (configs/landmarks/quadruped_*.json)")
     ap.add_argument("--blend-in", default="", help="Optional input .blend (quadruped cage/mesh to skin, or rigged .blend for --audit-rom-only)")
     ap.add_argument("--blend-out", default="", help="Output rigged .blend path")
     ap.add_argument("--glb-out", default="", help="Optional output game-ready .glb path (pure DEF-* skeleton)")
@@ -1003,7 +950,10 @@ def main() -> None:
         action="store_true",
         help="Bundle rig animations (e.g. ROM_Test / creature clips) into --glb-out (for verify_glbs.py --allow-animations)",
     )
-    ap.add_argument("--profile-out", default="", help="Optional output path for auto-emitted rig_profile.json")
+    ap.add_argument("--profile-out", default="", help="Optional output path for dynamically extracted RigProfile JSON")
+    ap.add_argument("--plugin", action="append", default=[], help="Optional RigPlugin .py path registering custom SkinningStrategy / Gate3AContract")
+    ap.add_argument("--skinning", default="auto_heat", help="SkinningStrategy name (`auto_heat`, `surface_transfer`, `rigid_bone`, plugin key), `none`, or per-mesh rules JSON")
+    ap.add_argument("--gate3a-contract", default="quadruped", help="Gate3AContract preset name (default: quadruped) or registered --plugin contract")
     ap.add_argument("--rom-test", action="store_true", help="Build 120f ROM_Test action and run Gate-3A quadruped audit")
     ap.add_argument("--audit-rom-only", action="store_true", help="Open existing rigged --blend-in and run Gate-3A audit only")
     ap.add_argument("--armature-name", default="", help="Armature object name (used with --audit-rom-only)")
@@ -1011,6 +961,8 @@ def main() -> None:
     ap.add_argument("--no-auto-bind", action="store_true", help="Skip automatic mesh skinning when --blend-in has meshes")
     ap.add_argument("--rom-metrics-out", default="", help="Optional output path for Gate-3A ROM metrics JSON")
     args = ap.parse_args(argv)
+
+    registry = rc.create_default_rig_registry(plugins=args.plugin)
 
     if args.audit_rom_only:
         if not args.blend_in:
@@ -1029,6 +981,8 @@ def main() -> None:
             require_meshes=bool(args.mesh_prefix),
             metrics_out=args.rom_metrics_out or None,
             strict=True,
+            contract=args.gate3a_contract,
+            registry=registry,
         )
         print("BYORIG_QUADRUPED_BUILD=OK", flush=True)
         return
@@ -1054,9 +1008,11 @@ def main() -> None:
 
     rig, _ = build_hybrid_quadruped_rig(spec)
     bound_n = 0
-    if scene_meshes and not args.no_auto_bind:
-        bound_n = bind_meshes_to_quadruped_rig(rig, scene_meshes)
-        print(f"[QUAD-SKIN] Bound {bound_n} mesh(es) with Pure-LBS enforcement", flush=True)
+    skin_mode = args.skinning.strip()
+    if scene_meshes and not args.no_auto_bind and skin_mode.lower() != "none":
+        skin_spec = spec.get("skinning") if skin_mode == "auto_heat" and spec.get("skinning") else _resolve_skinning_arg(skin_mode)
+        bound_n = bind_meshes_to_quadruped_rig(rig, scene_meshes, skinning_spec=skin_spec, spec=spec, registry=registry)
+        print(f"[QUAD-SKIN] Bound {bound_n} mesh(es) via {skin_spec!r} with Pure-LBS enforcement", flush=True)
 
     if args.rom_test or args.rom_metrics_out:
         build_quadruped_rom_action(rig, spec)
@@ -1066,17 +1022,22 @@ def main() -> None:
             require_meshes=bool(args.mesh_prefix or bound_n > 0),
             metrics_out=args.rom_metrics_out or None,
             strict=True,
+            contract=args.gate3a_contract,
+            registry=registry,
         )
         bpy.context.scene.frame_set(1)
 
     if args.profile_out:
-        prof = rc.build_byomocap_rig_profile(
+        prof = rc.extract_armature_rig_profile(
+            rig,
             name=Path(args.profile_out).stem,
-            armature_name=rig.name,
-            character_mesh_prefix=mesh_prefix,
             archetype="quadruped",
+            character_mesh_prefix=mesh_prefix,
+            export_names=spec.get("export_names"),
+            stance=spec["stance"],
+            tail_segments=spec["tail_segments"],
             description=(
-                f"Auto-emitted BYORig Hybrid Rigify quadruped rig profile "
+                f"Auto-emitted BYORig Hybrid Rigify quadruped RigProfile "
                 f"(stance={spec['stance']}, tail_segments={spec['tail_segments']})."
             ),
         )

@@ -25,27 +25,37 @@ import unwrap_uv as uv_mod  # noqa: E402
 
 def test_rig_profile_contract_matches_byomocap_schema() -> None:
     prof = rc.build_byomocap_rig_profile(
-        name="warrior_arp_staff",
-        armature_name="Warrior_Rig",
-        character_mesh_prefix="Warrior_",
+        name="hero_biped_weapon",
+        armature_name="Hero_Rig",
+        character_mesh_prefix="Hero_",
         weapon_mesh_name="Weapon_Staff",
-        footwear_meshes={"L": "Warrior_Footwear_L", "R": "Warrior_Footwear_R"},
+        footwear_meshes={"L": "Hero_Footwear_L", "R": "Hero_Footwear_R"},
         weapon_spec={"length_m": 2.14, "grip_radius_m": 0.019, "grip_l_rest_offset_y": 0.28},
         archetype="biped_weapon",
+        export_names={"model": "chr_hero_base.glb", "anims": "anim_hero_combat.glb"},
     )
     required_top_keys = {
         "name",
+        "archetype",
         "armature_name",
         "weapon_mesh_name",
         "character_mesh_prefix",
+        "root_ctrl",
         "footwear_meshes",
         "weapon_spec",
         "smpl_to_ctrl",
         "def_bones",
         "ctrl_prefixes",
+        "export_names",
+        "engine_contract",
     }
     assert required_top_keys.issubset(prof.keys())
+    assert prof["root_ctrl"] == "CTRL-root"
     assert len(prof["smpl_to_ctrl"]) == 20
+    assert len(prof["def_bones"]) == 15
+    assert prof["def_bones"]["root"] == "DEF-root"
+    assert prof["ctrl_prefixes"] == {"body_ctrl": "CTRL-", "finger_ctrl": "CTRL-", "finger_def": "DEF-"}
+    assert prof["export_names"] == {"model": "chr_hero_base.glb", "anims": "anim_hero_combat.glb"}
     assert prof["weapon_spec"]["ctrl_weapon_bone"] == "CTRL-weapon"
     assert prof["engine_contract"] == {
         "pure_lbs_preserve_volume": False,
@@ -55,11 +65,19 @@ def test_rig_profile_contract_matches_byomocap_schema() -> None:
         "godot_humanoid_retarget": False,
     }
 
+    # Path traversal in export_names must fail fast
+    with pytest.raises(ValueError, match="single-segment"):
+        rc.build_byomocap_rig_profile(
+            name="bad_export",
+            armature_name="Hero_Rig",
+            export_names={"model": "../escape.glb"},
+        )
+
     # Unarmed biped & custom/None weapon_bone normalization
     unarmed = rc.build_byomocap_rig_profile(
         name="citizen_unarmed",
         armature_name="Citizen_Rig",
-        archetype="biped_weapon",
+        archetype="biped_unarmed",
         weapon_spec={"enabled": False},
     )
     assert unarmed["weapon_spec"] == {"enabled": False}
@@ -82,13 +100,21 @@ def test_rig_profile_contract_matches_byomocap_schema() -> None:
     )
     assert custom_bone["engine_contract"]["weapon_socket"] == "DEF-weapon_r"
 
-    # Non-humanoid archetype omits SMPL mapping, humanoid retarget flag, and uses scene importer
+    # Quadruped omits humanoid fields (smpl_to_ctrl, footwear_meshes, ctrl_prefixes), emits ctrl_bones + stance
     q_prof = rc.build_byomocap_rig_profile(
-        name="tiger_quadruped",
-        armature_name="Tiger_Rig",
+        name="feline_quadruped",
+        armature_name="Quadruped_Rig",
         archetype="quadruped",
+        stance="digitigrade",
+        tail_segments=6,
     )
     assert "smpl_to_ctrl" not in q_prof
+    assert "footwear_meshes" not in q_prof
+    assert "ctrl_prefixes" not in q_prof
+    assert q_prof["root_ctrl"] == "root"
+    assert q_prof["ctrl_bones"]["torso"] == "torso"
+    assert q_prof["stance"] == "digitigrade"
+    assert q_prof["tail_segments"] == 6
     assert q_prof["archetype"] == "quadruped"
     assert q_prof["weapon_spec"] == {"enabled": False}
     assert q_prof["engine_contract"] == {
@@ -97,6 +123,53 @@ def test_rig_profile_contract_matches_byomocap_schema() -> None:
         "weapon_socket": "",
         "animations_importer": "scene",
     }
+
+
+def test_rig_registry_and_plugin_loader_dataclass_and_dedupe(tmp_path: Path) -> None:
+    reg = rc.create_default_rig_registry()
+    assert set(reg.list_skinning_strategies()) == set(rc.BUILTIN_SKINNING_STRATEGIES)
+    assert set(reg.list_gate3a_contracts()) == set(rc.BUILTIN_GATE3A_CONTRACTS)
+
+    custom_c = reg.resolve_gate3a_contract({"preset": "biped", "max_clavicle_asym_deg": 0.5})
+    assert custom_c["max_clavicle_asym_deg"] == 0.5
+    assert custom_c["max_elbow_twist_deg"] == 0.5
+
+    inline_c = reg.resolve_gate3a_contract({"name": "inline_rom", "min_overhead_clav_deg": 10.0})
+    assert inline_c["name"] == "inline_rom"
+    assert inline_c["min_overhead_clav_deg"] == 10.0
+
+    plugin_py = tmp_path / "custom_rig_plugin.py"
+    plugin_py.write_text(
+        """from __future__ import annotations
+from dataclasses import dataclass
+import rig_contract as rc
+
+@dataclass
+class ArmorSkinCfg:
+    tag: str = "plate"
+
+def _armor_skin(arm, meshes, spec, ctx):
+    return {"strategy": "game:armor_skin", "tag": ArmorSkinCfg().tag}
+
+def register(registry: rc.RigRegistry) -> None:
+    registry.register_skinning_strategy("game:armor_skin", _armor_skin)
+    registry.register_gate3a_contract("game:boss_biped", {"preset": "biped", "max_clavicle_asym_deg": 1.0})
+""",
+        encoding="utf-8",
+    )
+    # Duplicate plugin path must deduplicate cleanly
+    reg2 = rc.create_default_rig_registry(plugins=[plugin_py, plugin_py])
+    res = reg2.get_skinning_strategy("game:armor_skin")(None, [], {}, {})
+    assert res == {"strategy": "game:armor_skin", "tag": "plate"}
+    boss_c = reg2.resolve_gate3a_contract("game:boss_biped")
+    assert boss_c["max_clavicle_asym_deg"] == 1.0
+
+    with pytest.raises(FileNotFoundError):
+        reg2.load_plugin(tmp_path / "missing_plugin.py")
+    bad_p = tmp_path / "no_register.py"
+    bad_p.write_text("VALUE = 1\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="register"):
+        reg2.load_plugin(bad_p)
 
 
 def test_prepare_views_splits_prop_and_humanoid_sheets(tmp_path: Path) -> None:
@@ -113,11 +186,12 @@ def test_prepare_views_splits_prop_and_humanoid_sheets(tmp_path: Path) -> None:
         sheet_path=sheet_p,
         out_dir=out_dir,
         view_names=["prop_front.png", "prop_back.png", "prop_side.png"],
-        asset_type="prop",
+        asset_role="prop",
         size=256,
         min_width_px=40,
         crop_roi=(0.10, 0.95, 0.0, 1.0),
     )
+    assert metrics["asset_role"] == "prop"
     assert metrics["anchor"] == "center"
     assert "armpit_3seg_slices" not in metrics
     assert metrics["top_alignment_spread_pct"] == 0.0
@@ -131,13 +205,57 @@ def test_prepare_views_splits_prop_and_humanoid_sheets(tmp_path: Path) -> None:
         sheet_path=REPO_ROOT / "showcase/humanoid/warrior_4view_input.png",
         out_dir=tmp_path / "humanoid_views",
         view_names=["body_front.png", "body_left.png", "body_back.png", "body_right.png"],
-        asset_type="humanoid",
+        asset_role="body",
         size=256,
     )
+    assert h_metrics["asset_role"] == "body"
     assert h_metrics["anchor"] == "bottom"
     assert h_metrics["armpit_3seg_slices"] >= 10
     assert h_metrics["arm_abduction_deg_left"] is not None
     assert h_metrics["arm_abduction_deg_right"] is not None
+
+
+def test_stage3_isolation_non_colliding_glb_match_and_context_ssot(tmp_path: Path) -> None:
+    # Verify CONTEXT.md SSOT glossary exists and defines canonical terms
+    ctx_text = (REPO_ROOT / "CONTEXT.md").read_text(encoding="utf-8")
+    for term in ("**AssetRole**:", "**Archetype**:", "**RigSpec**:", "**RigProfile**:", "**BakeProfile**:", "**SkinningStrategy**:", "**RigPlugin**:"):
+        assert term in ctx_text, f"Missing canonical term {term} in CONTEXT.md"
+
+    # Verify example manifests use canonical asset_role (zero asset_type drift)
+    for m_path in (
+        REPO_ROOT / "configs/manifests/biped_character.example.json",
+        REPO_ROOT / "configs/manifests/prop_or_creature.example.json",
+    ):
+        data = json.loads(m_path.read_text(encoding="utf-8"))
+        for job in data["jobs"]:
+            assert "asset_type" not in job
+            assert job["asset_role"] in rc.VALID_ASSET_ROLES
+
+    # Verify stage_inputs copies ONLY referenced view images
+    in_dir = tmp_path / "views"
+    in_dir.mkdir()
+    comfy_dir = tmp_path / "comfy"
+    for nm in ("a_front.png", "a_left.png", "a_back.png", "unrelated_junk.png"):
+        Image.new("RGB", (8, 8), (128, 128, 128)).save(in_dir / nm)
+    jobs = [
+        {
+            "name": "hero",
+            "views": ["a_front.png", "a_left.png", "a_back.png", "a_right.png"],
+            "mirror_from": {"a_right.png": "a_left.png"},
+        }
+    ]
+    staged = rm3d.stage_inputs(comfy_dir, in_dir, jobs)
+    assert set(staged) == {"a_front.png", "a_left.png", "a_back.png", "a_right.png"}
+    assert not (comfy_dir / "input" / "unrelated_junk.png").exists()
+
+    # Verify find_fresh_job_glb never collides `hero` with `hero_tunic`
+    out_3d = comfy_dir / "output" / "byorig_3d"
+    out_3d.mkdir(parents=True)
+    (out_3d / "hero_tunic_00001.glb").write_bytes(b"TUNIC")
+    assert rm3d.find_fresh_job_glb(out_3d, "hero", 0.0) is None
+    (out_3d / "hero_00001.glb").write_bytes(b"HERO")
+    found = rm3d.find_fresh_job_glb(out_3d, "hero", 0.0)
+    assert found is not None and found.name == "hero_00001.glb"
 
 
 def test_stage3_unet_selection_and_manifest_prompt() -> None:

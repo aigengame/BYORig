@@ -15,10 +15,11 @@ import argparse
 from pathlib import Path
 
 import numpy as np
-from PIL import Image
 
 
 def _load_gray(path: Path, size: tuple[int, int] | None) -> tuple[np.ndarray, tuple[int, int]]:
+    from PIL import Image
+
     im = Image.open(path).convert("L")
     if size is not None and im.size != size:
         im = im.resize(size, Image.Resampling.LANCZOS)
@@ -69,6 +70,8 @@ def pack_orm_files(
     roughness_range: tuple[float, float] | None = None,
 ) -> Path:
     """Load optional AO/Roughness/Metallic PNGs and save a clean, metadata-free glTF 2.0 ORM PNG."""
+    from PIL import Image
+
     target_size: tuple[int, int] | None = (size, size) if size else None
     ao_arr = rough_arr = metal_arr = None
 
@@ -81,7 +84,7 @@ def pack_orm_files(
             target_size = Image.open(candidate).size
             break
     if target_size is None:
-        target_size = (1024, 1024)
+        target_size = (2048, 2048)
 
     if ao_path is not None:
         ao_arr, target_size = _load_gray(ao_path, target_size)

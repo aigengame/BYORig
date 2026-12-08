@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
-"""BYORig — Gate-3 Binary glTF 2.0 Contract Validator (Zero External Dependencies).
+"""BYORig — Gate-3B Binary glTF 2.0 Contract Validator (Zero External Dependencies).
 
-Supports BOTH humanoid AND non-humanoid game assets:
-  - `--model <glb>`: Validates pure `DEF-*` skeleton (0 CTRL/MCH contamination), optional joint/mesh count,
-    optional attachment bone parent invariant (e.g. `DEF-weapon_root -> DEF-spine.001`), and 0 animations.
-  - `--anims <glb>`: Validates animation-only `.glb` (0 meshes, pure `DEF-*` joints, expected clips, optional track check).
-  - `--prop <glb>`: Validates standalone non-humanoid / static prop or weapon `.glb` (mesh count & Y-up bbox extents).
+Validates exported glTF 2.0 deliverables directly against a `RigProfile` (`--rig-profile`)
+or explicit CLI expectations for both humanoid and non-humanoid game assets:
+  - `--model <glb>`: Verifies pure `DEF-*` skeleton (0 CTRL/MCH/ORG leaks), Pure-LBS `<= 4`
+    bone weights per vertex (forbids `JOINTS_1`/`WEIGHTS_1`), optional `TANGENT` attributes,
+    optional weapon socket parent invariant (`DEF-weapon_root -> DEF-spine.001`), and animation count.
+  - `--anims <glb>`: Verifies animation-only `.glb` (0 meshes, pure `DEF-*` joints catching
+    CTRL/MCH/ORG/WGT/`root` leaks, expected clips, optional weapon socket track check).
+  - `--prop <glb>`: Verifies standalone static prop/weapon `.glb` (mesh count, optional `TANGENT`,
+    and node-transformed Y-up bounding-box extents).
 """
 from __future__ import annotations
 
@@ -38,6 +42,108 @@ def parent_map(gltf: dict) -> dict[int, int]:
     return pm
 
 
+def _mat4_identity() -> list[float]:
+    return [
+        1.0, 0.0, 0.0, 0.0,
+        0.0, 1.0, 0.0, 0.0,
+        0.0, 0.0, 1.0, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    ]
+
+
+def _mat4_mul(a: list[float], b: list[float]) -> list[float]:
+    # Column-major 4x4 multiplication (glTF convention)
+    out = [0.0] * 16
+    for col in range(4):
+        for row in range(4):
+            out[col * 4 + row] = (
+                a[0 * 4 + row] * b[col * 4 + 0]
+                + a[1 * 4 + row] * b[col * 4 + 1]
+                + a[2 * 4 + row] * b[col * 4 + 2]
+                + a[3 * 4 + row] * b[col * 4 + 3]
+            )
+    return out
+
+
+def _node_local_matrix(node: dict) -> list[float]:
+    if "matrix" in node and len(node["matrix"]) == 16:
+        return [float(v) for v in node["matrix"]]
+    tx, ty, tz = [float(v) for v in node.get("translation", [0.0, 0.0, 0.0])]
+    qx, qy, qz, qw = [float(v) for v in node.get("rotation", [0.0, 0.0, 0.0, 1.0])]
+    sx, sy, sz = [float(v) for v in node.get("scale", [1.0, 1.0, 1.0])]
+
+    r00 = 1.0 - 2.0 * (qy * qy + qz * qz)
+    r01 = 2.0 * (qx * qy - qz * qw)
+    r02 = 2.0 * (qx * qz + qy * qw)
+    r10 = 2.0 * (qx * qy + qz * qw)
+    r11 = 1.0 - 2.0 * (qx * qx + qz * qz)
+    r12 = 2.0 * (qy * qz - qx * qw)
+    r20 = 2.0 * (qx * qz - qy * qw)
+    r21 = 2.0 * (qy * qz + qx * qw)
+    r22 = 1.0 - 2.0 * (qx * qx + qy * qy)
+
+    # Column-major T * R * S
+    return [
+        r00 * sx, r10 * sx, r20 * sx, 0.0,
+        r01 * sy, r11 * sy, r21 * sy, 0.0,
+        r02 * sz, r12 * sz, r22 * sz, 0.0,
+        tx, ty, tz, 1.0,
+    ]
+
+
+def _mat4_transform_point(m: list[float], p: tuple[float, float, float]) -> tuple[float, float, float]:
+    x, y, z = p
+    return (
+        m[0] * x + m[4] * y + m[8] * z + m[12],
+        m[1] * x + m[5] * y + m[9] * z + m[13],
+        m[2] * x + m[6] * y + m[10] * z + m[14],
+    )
+
+
+def _compute_world_matrices(gltf: dict) -> dict[int, list[float]]:
+    nodes = gltf.get("nodes", [])
+    pm = parent_map(gltf)
+    cache: dict[int, list[float]] = {}
+
+    def world(idx: int) -> list[float]:
+        if idx in cache:
+            return cache[idx]
+        loc = _node_local_matrix(nodes[idx])
+        res = _mat4_mul(world(pm[idx]), loc) if idx in pm else loc
+        cache[idx] = res
+        return res
+
+    for i in range(len(nodes)):
+        world(i)
+    return cache
+
+
+def _verify_attach_parent(
+    nodes: list[dict],
+    pm: dict[int, int],
+    attach_bone: str,
+    attach_parent: str,
+    file_name: str,
+    *,
+    require_parent: bool = True,
+) -> tuple[int, str | None]:
+    matches = [i for i, n in enumerate(nodes) if n.get("name") == attach_bone]
+    if not matches:
+        raise AssertionError(f"Missing required attachment bone {attach_bone!r} in {file_name}")
+    idx = matches[0]
+    if idx not in pm:
+        if require_parent:
+            raise AssertionError(f"Attachment bone {attach_bone!r} has no parent in {file_name}")
+        actual_parent = None
+    else:
+        actual_parent = nodes[pm[idx]]["name"]
+    if attach_parent and actual_parent != attach_parent:
+        raise AssertionError(
+            f"{attach_bone} parent is {actual_parent!r}, expected {attach_parent!r} in {file_name}"
+        )
+    return idx, actual_parent
+
+
 def verify_rigged_model(
     path: Path,
     def_prefix: str = "DEF-",
@@ -46,6 +152,9 @@ def verify_rigged_model(
     attach_bone: str = "",
     attach_parent: str = "",
     allow_animations: bool = False,
+    *,
+    require_pure_lbs_4weights: bool = True,
+    require_tangents: bool = False,
 ) -> dict:
     g = read_glb_json(path)
     nodes = g.get("nodes", [])
@@ -62,21 +171,35 @@ def verify_rigged_model(
     attach_actual_parent = None
     if attach_bone:
         pm = parent_map(g)
-        matches = [i for i, n in enumerate(nodes) if n.get("name") == attach_bone]
-        if not matches:
-            raise AssertionError(f"Missing required attachment bone {attach_bone!r} in {path.name}")
-        idx = matches[0]
-        if idx not in pm:
-            raise AssertionError(f"Attachment bone {attach_bone!r} has no parent in {path.name}")
-        attach_actual_parent = nodes[pm[idx]]["name"]
-        if attach_parent and attach_actual_parent != attach_parent:
-            raise AssertionError(
-                f"{attach_bone} parent is {attach_actual_parent!r}, expected {attach_parent!r} in {path.name}"
-            )
+        _, attach_actual_parent = _verify_attach_parent(
+            nodes, pm, attach_bone, attach_parent, path.name, require_parent=True
+        )
 
-    meshes = [m["name"] for m in g.get("meshes", [])]
+    mesh_objs = g.get("meshes", [])
+    meshes = [m["name"] for m in mesh_objs]
     if expected_meshes is not None and len(meshes) != expected_meshes:
         raise AssertionError(f"Mesh count mismatch in {path.name}: got {len(meshes)} ({meshes}), expected {expected_meshes}")
+
+    # Pure-LBS <=4 weights/vert & optional TANGENT attribute verification across all mesh primitives
+    checked_prims = 0
+    tangents_all_present = True
+    for m in mesh_objs:
+        mname = m.get("name", "<unnamed>")
+        for pi, prim in enumerate(m.get("primitives", [])):
+            attrs = prim.get("attributes", {})
+            if not attrs:
+                continue
+            checked_prims += 1
+            if require_pure_lbs_4weights and ("JOINTS_1" in attrs or "WEIGHTS_1" in attrs):
+                raise AssertionError(
+                    f"Pure-LBS violation in {path.name}: mesh {mname!r} primitive {pi} exports >4 bone weights/vert (JOINTS_1/WEIGHTS_1)."
+                )
+            if "TANGENT" not in attrs:
+                tangents_all_present = False
+                if require_tangents:
+                    raise AssertionError(
+                        f"Missing TANGENT attribute in {path.name}: mesh {mname!r} primitive {pi} (enable export_tangents=True)."
+                    )
 
     anims = g.get("animations", [])
     if not allow_animations and len(anims) != 0:
@@ -90,6 +213,8 @@ def verify_rigged_model(
         "animations": len(anims),
         "attach_bone": attach_bone or None,
         "attach_parent": attach_actual_parent,
+        "pure_lbs_4weights_ok": True,
+        "tangents_all_present": tangents_all_present if checked_prims > 0 else None,
         "status": "PASS",
     }
 
@@ -107,17 +232,30 @@ def verify_anims_glb(
     g = read_glb_json(path)
     nodes = g.get("nodes", [])
     anims = g.get("animations", [])
+    pm = parent_map(g)
     animated_node_idxs = {
         ch["target"]["node"]
         for a in anims
         for ch in a.get("channels", [])
         if "node" in ch.get("target", {})
     }
-    bone_nodes = [
-        n.get("name", f"<unnamed:{i}>")
-        for i, n in enumerate(nodes)
-        if i in animated_node_idxs or n.get("name", "").startswith(("DEF-", "CTRL-", "MCH-"))
-    ]
+    suspicious_prefixes = ("DEF-", "CTRL-", "MCH-", "ORG-", "WGT-")
+    # Flag animated nodes, any bone-prefixed or Rigify `root` nodes, AND any child of a bone-prefixed node
+    bone_node_idxs: set[int] = set()
+    for i, n in enumerate(nodes):
+        nm = n.get("name", "")
+        if i in animated_node_idxs or nm.startswith(suspicious_prefixes) or nm == "root":
+            bone_node_idxs.add(i)
+    # Propagate down from any bone-prefixed node to catch unnamed/custom-prefixed leaked child bones
+    changed = True
+    while changed:
+        changed = False
+        for i, parent_idx in pm.items():
+            if parent_idx in bone_node_idxs and i not in bone_node_idxs:
+                bone_node_idxs.add(i)
+                changed = True
+
+    bone_nodes = [nodes[i].get("name", f"<unnamed:{i}>") for i in sorted(bone_node_idxs)]
     bad = [n for n in bone_nodes if def_prefix and not n.startswith(def_prefix)]
     if bad:
         raise AssertionError(f"Non-{def_prefix}* bone nodes in {path.name}: {bad}")
@@ -129,15 +267,9 @@ def verify_anims_glb(
     attach_idx = None
     attach_actual_parent = None
     if attach_bone:
-        pm = parent_map(g)
-        matches = [i for i, n in enumerate(nodes) if n.get("name") == attach_bone]
-        if not matches:
-            raise AssertionError(f"Missing bone {attach_bone!r} in {path.name}")
-        attach_idx = matches[0]
-        if attach_idx in pm:
-            attach_actual_parent = nodes[pm[attach_idx]]["name"]
-        if attach_parent and attach_actual_parent != attach_parent:
-            raise AssertionError(f"{attach_bone} parent is {attach_actual_parent!r}, expected {attach_parent!r}")
+        attach_idx, attach_actual_parent = _verify_attach_parent(
+            nodes, pm, attach_bone, attach_parent, path.name, require_parent=False
+        )
 
     anim_names = {a.get("name", "") for a in anims}
     if expected_anims:
@@ -181,6 +313,8 @@ def verify_static_prop(
     expected_meshes: int | None = None,
     min_max_extent_m: float | None = None,
     max_max_extent_m: float | None = None,
+    *,
+    require_tangents: bool = False,
 ) -> dict:
     g = read_glb_json(path)
     meshes = g.get("meshes", [])
@@ -189,21 +323,61 @@ def verify_static_prop(
     if expected_meshes is not None and len(meshes) != expected_meshes:
         raise AssertionError(f"Prop GLB {path.name} mesh count={len(meshes)}, expected {expected_meshes}")
 
+    nodes = g.get("nodes", [])
+    world_mats = _compute_world_matrices(g) if nodes else {}
+    mesh_node_mats: dict[int, list[list[float]]] = {}
+    for ni, node in enumerate(nodes):
+        if "mesh" in node:
+            mesh_node_mats.setdefault(int(node["mesh"]), []).append(world_mats[ni])
+
     mins = [float("inf")] * 3
     maxs = [float("-inf")] * 3
     found_pos = False
-    for m in meshes:
-        for prim in m.get("primitives", []):
-            pos_idx = prim.get("attributes", {}).get("POSITION")
+    tangents_all_present = True
+    checked_prims = 0
+
+    for mi, m in enumerate(meshes):
+        mname = m.get("name", f"mesh_{mi}")
+        mats = mesh_node_mats.get(mi) or [_mat4_identity()]
+        for pi, prim in enumerate(m.get("primitives", [])):
+            attrs = prim.get("attributes", {})
+            if attrs:
+                checked_prims += 1
+                if "TANGENT" not in attrs:
+                    tangents_all_present = False
+                    if require_tangents:
+                        raise AssertionError(
+                            f"Missing TANGENT attribute in prop {path.name}: mesh {mname!r} primitive {pi}."
+                        )
+            pos_idx = attrs.get("POSITION")
             if pos_idx is None:
                 continue
             acc = g["accessors"][pos_idx]
             if "min" not in acc or "max" not in acc:
                 continue
             found_pos = True
-            for i in range(3):
-                mins[i] = min(mins[i], float(acc["min"][i]))
-                maxs[i] = max(maxs[i], float(acc["max"][i]))
+            lo = [float(v) for v in acc["min"]]
+            hi = [float(v) for v in acc["max"]]
+            corners = (
+                (lo[0], lo[1], lo[2]),
+                (lo[0], lo[1], hi[2]),
+                (lo[0], hi[1], lo[2]),
+                (lo[0], hi[1], hi[2]),
+                (hi[0], lo[1], lo[2]),
+                (hi[0], lo[1], hi[2]),
+                (hi[0], hi[1], lo[2]),
+                (hi[0], hi[1], hi[2]),
+            )
+            for mat in mats:
+                for c in corners:
+                    wx, wy, wz = _mat4_transform_point(mat, c)
+                    mins[0] = min(mins[0], wx)
+                    mins[1] = min(mins[1], wy)
+                    mins[2] = min(mins[2], wz)
+                    maxs[0] = max(maxs[0], wx)
+                    maxs[1] = max(maxs[1], wy)
+                    maxs[2] = max(maxs[2], wz)
+
     if not found_pos:
         raise AssertionError(f"Prop GLB {path.name} has no POSITION accessor bounds!")
     ext = [round(maxs[i] - mins[i], 4) for i in range(3)]
@@ -219,24 +393,53 @@ def verify_static_prop(
         "mesh_names": [m.get("name", "") for m in meshes],
         "bbox_extents_m_yup": ext,
         "max_extent_m": max_ext,
+        "tangents_all_present": tangents_all_present if checked_prims > 0 else None,
         "status": "PASS",
     }
 
 
+def resolve_contract_from_rig_profile(profile_path: str | Path) -> dict:
+    """Derive Gate-3B validation defaults directly from a BYORig/BYOMocap `RigProfile` JSON."""
+    p = Path(profile_path)
+    if not p.is_file():
+        raise FileNotFoundError(f"RigProfile not found: {p}")
+    prof = json.loads(p.read_text(encoding="utf-8"))
+    ws = prof.get("weapon_spec") or {}
+    ec = prof.get("engine_contract") or {}
+    ctrl_pre = prof.get("ctrl_prefixes") or {}
+    weapon_enabled = bool(ws.get("enabled", False))
+    weapon_bone = str(ws.get("weapon_bone") or ec.get("weapon_socket") or "") if weapon_enabled else ""
+    weapon_parent = str(ws.get("parent_bone") or "") if weapon_enabled else ""
+    def_prefix = str(ctrl_pre.get("finger_def") or "DEF-")
+    max_weights = int(ec.get("pure_lbs_max_weights", 4))
+    allow_anims = str(ec.get("animations_importer", "")).strip() == "scene"
+    expected_joints = prof.get("deform_bone_count")
+    return {
+        "def_prefix": def_prefix,
+        "attach_bone": weapon_bone,
+        "attach_parent": weapon_parent,
+        "require_pure_lbs_4weights": max_weights <= 4,
+        "allow_animations": allow_anims,
+        "expected_joints": int(expected_joints) if expected_joints is not None else None,
+    }
+
+
 def main() -> None:
-    ap = argparse.ArgumentParser(description="BYORig — Gate-3 Binary glTF 2.0 Contract Validator")
+    ap = argparse.ArgumentParser(description="BYORig — Gate-3B Binary glTF 2.0 Contract Validator")
+    ap.add_argument("--rig-profile", default="", help="Optional RigProfile JSON deriving def_prefix, weapon socket, Pure-LBS & importer defaults")
     ap.add_argument("--model", default="", help="Path to rigged character/creature model .glb")
     ap.add_argument("--anims", default="", help="Path to decoupled animation-only .glb")
     ap.add_argument("--prop", default="", help="Path to standalone non-humanoid / static prop or weapon .glb")
-    ap.add_argument("--def-prefix", default="DEF-", help="Required deform joint prefix (empty string disables prefix check)")
+    ap.add_argument("--def-prefix", default=None, help="Required deform joint prefix (default: DEF-; empty string disables check)")
     ap.add_argument("--expected-joints", type=int, default=None)
     ap.add_argument("--expected-meshes", type=int, default=None)
     ap.add_argument("--expected-prop-meshes", type=int, default=None)
     ap.add_argument("--min-max-extent", type=float, default=None, help="Optional min bound (m) on prop max bbox extent")
     ap.add_argument("--max-max-extent", type=float, default=None, help="Optional max bound (m) on prop max bbox extent")
     ap.add_argument("--allow-animations", action="store_true", help="Allow bundled animations inside --model (e.g. creature GLBs)")
-    ap.add_argument("--attach-bone", default="", help="Optional attachment bone to verify (e.g. DEF-weapon_root)")
-    ap.add_argument("--attach-parent", default="", help="Optional expected parent of --attach-bone (e.g. DEF-spine.001)")
+    ap.add_argument("--require-tangents", action="store_true", help="Require TANGENT attributes on all exported mesh primitives")
+    ap.add_argument("--attach-bone", default=None, help="Optional weapon socket bone to verify (e.g. DEF-weapon_root)")
+    ap.add_argument("--attach-parent", default=None, help="Optional expected parent of --attach-bone (e.g. DEF-spine.001)")
     ap.add_argument("--require-attach-track", action="store_true")
     ap.add_argument("--attach-track-exempt", default="ROM_Test", help="Comma-separated animation names exempt from attach track check")
     ap.add_argument("--expected-anims", default="", help="Optional comma-separated animation names required in --anims")
@@ -246,16 +449,27 @@ def main() -> None:
     if not (args.model or args.anims or args.prop):
         ap.error("Provide at least one of --model, --anims, or --prop")
 
+    prof_defaults = resolve_contract_from_rig_profile(args.rig_profile) if args.rig_profile else {}
+    def_prefix = args.def_prefix if args.def_prefix is not None else prof_defaults.get("def_prefix", "DEF-")
+    attach_bone = args.attach_bone if args.attach_bone is not None else prof_defaults.get("attach_bone", "")
+    attach_parent = args.attach_parent if args.attach_parent is not None else prof_defaults.get("attach_parent", "")
+    expected_joints = args.expected_joints if args.expected_joints is not None else prof_defaults.get("expected_joints")
+    allow_animations = bool(args.allow_animations or prof_defaults.get("allow_animations", False))
+    require_pure_lbs_4weights = bool(prof_defaults.get("require_pure_lbs_4weights", True))
+    require_tangents = bool(args.require_tangents)
+
     report: dict = {}
     if args.model:
         r_m = verify_rigged_model(
             Path(args.model),
-            def_prefix=args.def_prefix,
-            expected_joints=args.expected_joints,
+            def_prefix=def_prefix,
+            expected_joints=expected_joints,
             expected_meshes=args.expected_meshes,
-            attach_bone=args.attach_bone,
-            attach_parent=args.attach_parent,
-            allow_animations=args.allow_animations,
+            attach_bone=attach_bone,
+            attach_parent=attach_parent,
+            allow_animations=allow_animations,
+            require_pure_lbs_4weights=require_pure_lbs_4weights,
+            require_tangents=require_tangents,
         )
         report["model"] = r_m
         print(
@@ -268,11 +482,11 @@ def main() -> None:
         exempt = {s.strip() for s in args.attach_track_exempt.split(",") if s.strip()}
         r_a = verify_anims_glb(
             Path(args.anims),
-            def_prefix=args.def_prefix,
-            expected_joints=args.expected_joints,
+            def_prefix=def_prefix,
+            expected_joints=expected_joints,
             expected_anims=exp_a,
-            attach_bone=args.attach_bone,
-            attach_parent=args.attach_parent,
+            attach_bone=attach_bone,
+            attach_parent=attach_parent,
             require_attach_track=args.require_attach_track,
             attach_track_exempt=exempt,
         )
@@ -285,6 +499,7 @@ def main() -> None:
             expected_meshes=args.expected_prop_meshes,
             min_max_extent_m=args.min_max_extent,
             max_max_extent_m=args.max_max_extent,
+            require_tangents=require_tangents,
         )
         report["prop"] = r_p
         print(f"[PASS] prop:  {Path(args.prop).name} | meshes={r_p['meshes']} | extents_yup={r_p['bbox_extents_m_yup']}m")

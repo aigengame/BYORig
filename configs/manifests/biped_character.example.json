@@ -3,7 +3,7 @@
   "jobs": [
     {
       "name": "raw_hero_body_apose",
-      "asset_type": "humanoid_body",
+      "asset_role": "body",
       "views": ["body_apose_front.png", "body_apose_left.png", "body_apose_back.png", "body_apose_right.png"],
       "target_faces": 120000,
       "tex_size": 2048,
@@ -11,7 +11,7 @@
     },
     {
       "name": "raw_hero_tunic",
-      "asset_type": "garment",
+      "asset_role": "garment",
       "views": ["tunic_front.png", "tunic_side.png", "tunic_back.png", "tunic_right.png"],
       "mirror_from": {"tunic_right.png": "tunic_side.png"},
       "target_faces": 80000,
