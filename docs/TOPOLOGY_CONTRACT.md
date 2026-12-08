@@ -93,7 +93,7 @@ Rigify's `limbs.front_paw` and `limbs.rear_paw` default to **2-segment limb defo
 | **8** | **Neck & Head** | `DEF-spine.004..007` (`DEF-spine.007` = Head), optional `DEF-jaw` & `DEF-ear.L/R` | **≥ 4 uniform neck rings** + pure-quad cranial/snout volume capped cleanly by a `4×4` muzzle grid | Smooth head pitch/yaw/roll and modular head/claw splicing (`splice_parts.py`) |
 | **9** | **Multi-Segment Tail** | `DEF-tail.001..{N:03d}` (`tail_segments` = `0` or `2..10`, default `6`) | `2` uniform axial quad rings per bone segment (`2 × tail_segments`, i.e., `12` rings for default 6-bone tail) along `tail_points` capped by a `4×4` pure-quad tip (`tail_segments=0` caps the sacrum cleanly with a `4×4` grid) | Smooth sinusoidal whip/sway deformation across arbitrary tail lengths |
 
-### Quadruped Landmark JSON Schema (`configs/landmarks/quadruped_*.json`)
+### Quadruped `RigSpec` JSON Schema (`configs/landmarks/quadruped_*.json`)
 Reference template: [`configs/landmarks/quadruped_feline.example.json`](../configs/landmarks/quadruped_feline.example.json). Validated by `audit_topology.load_quadruped_spec()`:
 
 | Field | Required | Contract / Invariants |

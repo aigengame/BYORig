@@ -61,8 +61,11 @@ def load_biped_rig_spec(path: str | Path) -> dict:
     if not p.is_file():
         raise FileNotFoundError(f"Biped RigSpec file not found: {p}")
     raw = json.loads(p.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError(f"Biped RigSpec must be a JSON object: {p}")
     if raw.get("archetype") == "quadruped":
         raise ValueError("rig_biped_core.py received archetype='quadruped'; use rig_quadruped_core.py instead.")
+    rc.validate_weapon_spec_keys(raw.get("weapon_spec"), source=str(p))
     # Enforce canonical coordinate & ordering invariants via shared validator
     topo_mod.load_biped_landmarks(p)
     lm = raw.get("landmarks") or {}
@@ -172,10 +175,7 @@ def build_dual_layer_biped_armature(spec: dict, finger_bones: dict | None = None
     shoulder_push_m = round(arm_len * 0.0215, 4)
     elbow_push_m = round(arm_len * 0.0268, 4)
 
-    if isinstance(ws, dict) and "weapon_bone" in ws:
-        raise ValueError(
-            "Legacy key 'weapon_spec.weapon_bone' is no longer supported; use 'weapon_spec.weapon_socket'."
-        )
+    ws = rc.validate_weapon_spec_keys(ws, source="RigSpec")
     w_bone = str(ws.get("weapon_socket") or "DEF-weapon_root")
     w_parent = str(ws.get("parent_bone") or "DEF-spine.001")
     ctrl_weapon_bn = str(ws.get("ctrl_weapon_bone") or "CTRL-weapon")
@@ -191,6 +191,8 @@ def build_dual_layer_biped_armature(spec: dict, finger_bones: dict | None = None
     arm_data = bpy.data.armatures.new(arm_data_name)
     arm_obj = bpy.data.objects.new(arm_name, arm_data)
     arm_obj["byorig_archetype"] = archetype
+    if weapon_enabled:
+        arm_obj["byorig_weapon_socket"] = w_bone
     bpy.context.collection.objects.link(arm_obj)
     bpy.context.view_layer.objects.active = arm_obj
     arm_obj.select_set(True)
@@ -853,7 +855,11 @@ def main() -> None:
     ap.add_argument("--finger-donor-blend", default="", help="Optional donor .blend containing 30 DEF-* finger bones")
     ap.add_argument("--donor-wrist-l", default="", help="Donor left wrist rest coords x,y,z (required when --finger-donor-blend is set)")
     ap.add_argument("--rom-test", action="store_true", help="Build 120f ROM_Test action and run Gate-3A deformation audit")
-    ap.add_argument("--audit-rom-only", action="store_true", help="Open existing rigged --blend-in and run Gate-3A ROM audit only")
+    ap.add_argument(
+        "--audit-rom-only",
+        action="store_true",
+        help="Open existing rigged --blend-in and run Gate-3A ROM audit (optionally refreshing RigProfile via --profile-out)",
+    )
     ap.add_argument("--armature-name", default="", help="Armature object name (used with --audit-rom-only)")
     ap.add_argument("--mesh-prefix", default="", help="Optional skinned mesh prefix filter for skinning & Gate-3A Pure-LBS audit")
     ap.add_argument("--rom-metrics-out", default="", help="Optional output path for Gate-3A ROM metrics JSON")
@@ -872,6 +878,11 @@ def main() -> None:
             armature_name=args.armature_name,
             mesh_prefix=args.mesh_prefix,
         )
+        if not audit_ctx["archetype"].startswith("biped"):
+            raise ValueError(
+                f"rig_biped_core.py --audit-rom-only requires a biped archetype, got {audit_ctx['archetype']!r}; "
+                "use rig_quadruped_core.py for quadrupeds."
+            )
         bpy.ops.wm.open_mainfile(filepath=args.blend_in)
         arm_obj = (
             bpy.data.objects.get(audit_ctx["armature_name"])
@@ -903,9 +914,19 @@ def main() -> None:
             ws_meta = audit_ctx["weapon_spec"]
             archetype = audit_ctx["archetype"]
             if ws_meta is None:
-                has_weapon_sock = any(b.name == "DEF-weapon_root" and b.use_deform for b in arm_obj.data.bones)
-                archetype = "biped_weapon" if has_weapon_sock else "biped_unarmed"
-                ws_meta = {"enabled": has_weapon_sock}
+                stored_sock = str(arm_obj.get("byorig_weapon_socket") or "").strip()
+                stored_arch = str(arm_obj.get("byorig_archetype") or "").strip()
+                probe_sock = stored_sock or "DEF-weapon_root"
+                has_weapon_sock = any(b.name == probe_sock and b.use_deform for b in arm_obj.data.bones)
+                if stored_arch.startswith("biped"):
+                    archetype = stored_arch
+                else:
+                    archetype = "biped_weapon" if has_weapon_sock else "biped_unarmed"
+                ws_meta = (
+                    {"enabled": True, "weapon_socket": probe_sock}
+                    if has_weapon_sock
+                    else {"enabled": False}
+                )
             prof = rc.extract_armature_rig_profile(
                 arm_obj,
                 name=Path(args.profile_out).stem,

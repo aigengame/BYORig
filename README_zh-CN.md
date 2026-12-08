@@ -262,7 +262,7 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/audit_t
   --rig-spec configs/landmarks/biped_humanoid.example.json --strict-joints
 
 # Stage 4F（可选精细部位拼接 — 支持 tuck-core / tuck-stub / weld / sync-weights，传 --detail-blend 可跨 .blend 导入合并）
-blender -b --python scripts/local/splice_parts.py -- \
+blender -b --factory-startup --python-exit-code 1 --python scripts/local/splice_parts.py -- \
   --blend-in outputs/assembled.blend --blend-out outputs/spliced.blend \
   --mode tuck-core --base Character_Body --detail Character_Head --cavity-center 0,0,1.65
 

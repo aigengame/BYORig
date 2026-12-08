@@ -967,7 +967,11 @@ def main() -> None:
     ap.add_argument("--skinning", default=None, help="SkinningStrategy name (`auto_heat`, `surface_transfer`, `rigid_bone`, plugin key), `none`, or per-mesh rules JSON (overrides RigSpec `skinning`)")
     ap.add_argument("--gate3a-contract", default="quadruped", help="Gate3AContract preset name (default: quadruped) or registered --plugin contract")
     ap.add_argument("--rom-test", action="store_true", help="Build 120f ROM_Test action and run Gate-3A quadruped audit")
-    ap.add_argument("--audit-rom-only", action="store_true", help="Open existing rigged --blend-in and run Gate-3A audit only")
+    ap.add_argument(
+        "--audit-rom-only",
+        action="store_true",
+        help="Open existing rigged --blend-in and run Gate-3A quadruped audit (optionally refreshing RigProfile via --profile-out)",
+    )
     ap.add_argument("--armature-name", default="", help="Armature object name (used with --audit-rom-only)")
     ap.add_argument("--mesh-prefix", default="", help="Optional skinned mesh prefix filter")
     ap.add_argument("--no-auto-bind", action="store_true", help="Skip automatic mesh skinning when --blend-in has meshes")
@@ -987,6 +991,11 @@ def main() -> None:
             armature_name=args.armature_name,
             mesh_prefix=args.mesh_prefix,
         )
+        if audit_ctx["archetype"] != "quadruped":
+            raise ValueError(
+                f"rig_quadruped_core.py --audit-rom-only requires archetype='quadruped', got {audit_ctx['archetype']!r}; "
+                "use rig_biped_core.py for bipeds."
+            )
         bpy.ops.wm.open_mainfile(filepath=args.blend_in)
         arm_obj = (
             bpy.data.objects.get(audit_ctx["armature_name"])
@@ -1016,11 +1025,15 @@ def main() -> None:
         )
         if args.profile_out:
             stance_val = audit_ctx["stance"]
+            if stance_val is None and arm_obj.get("byorig_stance") is not None:
+                stance_val = str(arm_obj["byorig_stance"])
             tail_segs = audit_ctx["tail_segments"]
+            if tail_segs is None and arm_obj.get("byorig_tail_segments") is not None:
+                tail_segs = int(arm_obj["byorig_tail_segments"])
             desc = (
                 f"Auto-emitted BYORig Hybrid Rigify quadruped RigProfile "
                 f"(stance={stance_val}, tail_segments={tail_segs})."
-                if stance_val is not None or tail_segs is not None
+                if stance_val is not None and tail_segs is not None
                 else ""
             )
             prof = rc.extract_armature_rig_profile(

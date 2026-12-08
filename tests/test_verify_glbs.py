@@ -448,3 +448,126 @@ def test_verify_glbs_pure_lbs_joints1_tangents_org_leaks_and_prop_transforms(tmp
         text=True,
     )
     assert ok_optout.returncode == 0, ok_optout.stderr
+
+    # 11. Falsifying tests (REV-1/2/4/5): non-default engine_contract.def_prefix, fail-closed --expected-anims & track,
+    #     out-of-range derived ±10% prop extent failure + override, inverted bounds, and bool/non-finite length_m
+    custom_prefix_prof = tmp_path / "custom_prefix_quad.json"
+    custom_prefix_prof.write_text(
+        json.dumps(
+            {
+                "name": "custom_quad",
+                "archetype": "quadruped",
+                "weapon_spec": {"enabled": False},
+                "engine_contract": {"def_prefix": "BONE-", "pure_lbs_max_weights": 4, "animations_importer": "scene"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert vg.resolve_contract_from_rig_profile(custom_prefix_prof)["def_prefix"] == "BONE-"
+
+    # Out-of-range prop (2.5m > derived 2.2m from length_m=2.0) must FAIL, explicit --max-max-extent 2.6 must PASS
+    big_prop = write_synthetic_glb(
+        tmp_path / "big_prop.glb",
+        {
+            "asset": {"version": "2.0"},
+            "nodes": [{"name": "PropNode", "mesh": 0}],
+            "meshes": [{"name": "BigStaff", "primitives": [{"attributes": {"POSITION": 0}}]}],
+            "accessors": [{"min": [-0.02, -1.25, -0.02], "max": [0.02, 1.25, 0.02]}],
+        },
+    )
+    fail_extent = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts/local/verify_glbs.py"),
+            "--rig-profile",
+            str(hero_small_prof),
+            "--prop",
+            str(big_prop),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert fail_extent.returncode != 0
+    assert "max extent" in fail_extent.stderr
+
+    ok_extent_override = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts/local/verify_glbs.py"),
+            "--rig-profile",
+            str(hero_small_prof),
+            "--prop",
+            str(big_prop),
+            "--max-max-extent",
+            "2.6",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert ok_extent_override.returncode == 0, ok_extent_override.stderr
+
+    # Inverted bounds (derived min 1.8 > explicit max 1.5) must fail closed
+    inv_bounds = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts/local/verify_glbs.py"),
+            "--rig-profile",
+            str(hero_small_prof),
+            "--prop",
+            str(scaled_prop),
+            "--max-max-extent",
+            "1.5",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert inv_bounds.returncode != 0
+    assert "cannot exceed" in inv_bounds.stderr
+
+    # REV-1: --expected-anims must fail closed when animations are disallowed or --anims is absent
+    with pytest.raises(ValueError, match="allow_animations"):
+        vg.verify_rigged_model(q_bundled, allow_animations=False, expected_anims=["Pounce"])
+    bad_exp_cli = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts/local/verify_glbs.py"),
+            "--prop",
+            str(scaled_prop),
+            "--expected-anims",
+            "Idle",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert bad_exp_cli.returncode != 0
+    assert "--expected-anims" in bad_exp_cli.stderr
+
+    # REV-2: require_weapon_socket_track=True with empty weapon_socket must fail closed
+    with pytest.raises(ValueError, match="non-empty weapon_socket"):
+        vg.verify_anims_glb(anims_no_track, weapon_socket="", require_weapon_socket_track=True)
+    bad_track_cli = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts/local/verify_glbs.py"),
+            "--anims",
+            str(anims_no_track),
+            "--require-weapon-socket-track",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert bad_track_cli.returncode != 0
+    assert "--require-weapon-socket-track" in bad_track_cli.stderr
+
+    # REV-4: bool / non-dict / non-finite validation in resolve_contract_from_rig_profile
+    for bad_idx, bad_obj in enumerate(
+        [
+            ["not_a_dict"],
+            {"weapon_spec": "bad"},
+            {"weapon_spec": {"enabled": True, "length_m": True}},
+        ]
+    ):
+        bp = tmp_path / f"bad_prof_{bad_idx}.json"
+        bp.write_text(json.dumps(bad_obj), encoding="utf-8")
+        with pytest.raises(ValueError):
+            vg.resolve_contract_from_rig_profile(bp)

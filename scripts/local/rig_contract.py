@@ -181,6 +181,21 @@ def _validate_single_segment_filename(val: str, field_name: str) -> str:
     return s
 
 
+def validate_weapon_spec_keys(ws: Any, *, source: str = "") -> dict[str, Any]:
+    """Validate `weapon_spec` is a mapping (or None) and reject legacy `weapon_bone` fail-closed."""
+    if ws is None:
+        return {}
+    if not isinstance(ws, dict):
+        ctx = f" in {source}" if source else ""
+        raise ValueError(f"weapon_spec{ctx} must be a JSON object, got {type(ws).__name__}.")
+    if "weapon_bone" in ws:
+        ctx = f" in {source}" if source else ""
+        raise ValueError(
+            f"Legacy key 'weapon_spec.weapon_bone'{ctx} is no longer supported; use 'weapon_spec.weapon_socket'."
+        )
+    return ws
+
+
 def build_byomocap_rig_profile(
     name: str,
     armature_name: str,
@@ -208,11 +223,7 @@ def build_byomocap_rig_profile(
         optional `stance` / `tail_segments`, optional `export_names`, and `engine_contract`
         without leaking humanoid `footwear_meshes` or `finger_ctrl`.
     """
-    ws = weapon_spec or {}
-    if isinstance(ws, dict) and "weapon_bone" in ws:
-        raise ValueError(
-            "Legacy key 'weapon_spec.weapon_bone' is no longer supported; use 'weapon_spec.weapon_socket'."
-        )
+    ws = validate_weapon_spec_keys(weapon_spec, source=name)
     weapon_enabled = ws.get("enabled")
     if weapon_enabled is None:
         weapon_enabled = archetype == "biped_weapon" or bool(weapon_mesh_name)
@@ -380,11 +391,7 @@ def load_rig_profile(profile_path: str | Path) -> dict[str, Any]:
     data = json.loads(p.read_text(encoding="utf-8"))
     if not isinstance(data, dict):
         raise ValueError(f"RigProfile must be a JSON object: {p}")
-    ws = data.get("weapon_spec")
-    if isinstance(ws, dict) and "weapon_bone" in ws:
-        raise ValueError(
-            f"Legacy key 'weapon_spec.weapon_bone' in {p} is no longer supported; use 'weapon_spec.weapon_socket'."
-        )
+    validate_weapon_spec_keys(data.get("weapon_spec"), source=str(p))
     return data
 
 
@@ -403,11 +410,7 @@ def resolve_audit_rom_context(
     """
     prof = load_rig_profile(rig_profile_path) if rig_profile_path else {}
     spec = rig_spec if isinstance(rig_spec, dict) else {}
-    spec_ws = spec.get("weapon_spec")
-    if isinstance(spec_ws, dict) and "weapon_bone" in spec_ws:
-        raise ValueError(
-            "Legacy key 'weapon_spec.weapon_bone' in RigSpec is no longer supported; use 'weapon_spec.weapon_socket'."
-        )
+    validate_weapon_spec_keys(spec.get("weapon_spec"), source="RigSpec")
 
     resolved_armature = (
         str(armature_name).strip()
@@ -423,11 +426,16 @@ def resolve_audit_rom_context(
         spec.get("archetype") or prof.get("archetype") or default_archetype
     ).strip()
 
-    weapon_spec = spec.get("weapon_spec") if "weapon_spec" in spec else prof.get("weapon_spec")
+    if "weapon_spec" in spec:
+        weapon_spec = spec.get("weapon_spec")
+    elif spec.get("archetype") == "biped_unarmed":
+        weapon_spec = {"enabled": False}
+    else:
+        weapon_spec = prof.get("weapon_spec")
     weapon_mesh_name = (
         str(spec.get("weapon_mesh_name") or "")
         if "weapon_mesh_name" in spec
-        else str(prof.get("weapon_mesh_name") or "")
+        else ("" if spec.get("archetype") == "biped_unarmed" else str(prof.get("weapon_mesh_name") or ""))
     )
     footwear_meshes = spec.get("footwear_meshes") if "footwear_meshes" in spec else prof.get("footwear_meshes")
     export_names = spec.get("export_names") if "export_names" in spec else prof.get("export_names")
@@ -800,15 +808,10 @@ def skin_auto_heat(arm_obj, meshes: list[Any], spec: dict[str, Any], ctx: dict[s
     from mathutils import Vector
 
     max_weights = int(ctx.get("max_weights", DEFAULT_PURE_LBS_MAX_WEIGHTS))
-    ws = spec.get("weapon_spec") if isinstance(spec, dict) else None
+    ws = validate_weapon_spec_keys(spec.get("weapon_spec") if isinstance(spec, dict) else None, source="RigSpec")
     excluded_socket_bones = {"DEF-weapon_root"}
-    if isinstance(ws, dict):
-        if "weapon_bone" in ws:
-            raise ValueError(
-                "Legacy key 'weapon_spec.weapon_bone' is no longer supported; use 'weapon_spec.weapon_socket'."
-            )
-        if ws.get("weapon_socket"):
-            excluded_socket_bones.add(str(ws["weapon_socket"]).strip())
+    if ws.get("weapon_socket"):
+        excluded_socket_bones.add(str(ws["weapon_socket"]).strip())
     helper_names = [b.name for b in arm_obj.data.bones if b.use_deform and "helper" in b.name]
     socket_names = [b.name for b in arm_obj.data.bones if b.use_deform and b.name in excluded_socket_bones]
     temp_disabled_bones = list(dict.fromkeys([*helper_names, *socket_names]))

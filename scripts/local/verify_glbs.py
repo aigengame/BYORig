@@ -5,9 +5,9 @@ Validates exported glTF 2.0 deliverables directly against a `RigProfile` (`--rig
 or explicit CLI expectations for both humanoid and non-humanoid game assets:
   - `--model <glb>`: Verifies pure `DEF-*` skeleton (0 CTRL/MCH/ORG leaks), Pure-LBS `<= 4`
     bone weights per vertex (forbids `JOINTS_1`/`WEIGHTS_1`), optional `TANGENT` attributes,
-    optional weapon socket parent invariant (`DEF-weapon_root -> DEF-spine.001`), and animation count.
+    optional WeaponSocket parent invariant (`DEF-weapon_root -> DEF-spine.001`), and animation count.
   - `--anims <glb>`: Verifies animation-only `.glb` (0 meshes, pure `DEF-*` joints catching
-    CTRL/MCH/ORG/WGT/`root` leaks, expected clips, optional weapon socket track check).
+    CTRL/MCH/ORG/WGT/`root` leaks, expected clips, optional WeaponSocket track check).
   - `--prop <glb>`: Verifies standalone static prop/weapon `.glb` (mesh count, optional `TANGENT`,
     and node-transformed Y-up bounding-box extents).
 """
@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import struct
 from pathlib import Path
 
@@ -206,6 +207,10 @@ def verify_rigged_model(
                     )
 
     anims = g.get("animations", [])
+    if expected_anims and not allow_animations:
+        raise ValueError(
+            f"expected_anims={expected_anims!r} requires allow_animations=True when verifying {path.name}."
+        )
     if not allow_animations and len(anims) != 0:
         raise AssertionError(f"Model GLB {path.name} should have 0 animations, got {len(anims)}")
     anim_names = sorted(a.get("name", "") for a in anims)
@@ -274,6 +279,10 @@ def verify_anims_glb(
     if len(g.get("meshes", [])) != 0:
         raise AssertionError(f"Anims GLB {path.name} must have 0 meshes, got {len(g.get('meshes', []))}")
 
+    if require_weapon_socket_track and not weapon_socket:
+        raise ValueError(
+            f"require_weapon_socket_track=True requires a non-empty weapon_socket when verifying {path.name}."
+        )
     socket_idx = None
     weapon_actual_parent = None
     if weapon_socket:
@@ -326,6 +335,14 @@ def verify_static_prop(
     *,
     require_tangents: bool = False,
 ) -> dict:
+    if (
+        min_max_extent_m is not None
+        and max_max_extent_m is not None
+        and float(min_max_extent_m) > float(max_max_extent_m)
+    ):
+        raise ValueError(
+            f"Invalid prop extent bounds: min_max_extent_m ({min_max_extent_m}) > max_max_extent_m ({max_max_extent_m})."
+        )
     g = read_glb_json(path)
     meshes = g.get("meshes", [])
     if not meshes:
@@ -414,16 +431,27 @@ def resolve_contract_from_rig_profile(profile_path: str | Path) -> dict:
     if not p.is_file():
         raise FileNotFoundError(f"RigProfile not found: {p}")
     prof = json.loads(p.read_text(encoding="utf-8"))
-    ws = prof.get("weapon_spec") or {}
-    if isinstance(ws, dict) and "weapon_bone" in ws:
+    if not isinstance(prof, dict):
+        raise ValueError(f"RigProfile must be a JSON object: {p}")
+    ws_raw = prof.get("weapon_spec")
+    if ws_raw is not None and not isinstance(ws_raw, dict):
+        raise ValueError(f"weapon_spec in {p} must be a JSON object, got {type(ws_raw).__name__}.")
+    ws = ws_raw or {}
+    if "weapon_bone" in ws:
         raise ValueError(
             f"Legacy key 'weapon_spec.weapon_bone' in {p} is no longer supported; use 'weapon_spec.weapon_socket'."
         )
-    ec = prof.get("engine_contract") or {}
-    ctrl_pre = prof.get("ctrl_prefixes") or {}
+    ec_raw = prof.get("engine_contract")
+    if ec_raw is not None and not isinstance(ec_raw, dict):
+        raise ValueError(f"engine_contract in {p} must be a JSON object, got {type(ec_raw).__name__}.")
+    ec = ec_raw or {}
+    ctrl_pre_raw = prof.get("ctrl_prefixes")
+    if ctrl_pre_raw is not None and not isinstance(ctrl_pre_raw, dict):
+        raise ValueError(f"ctrl_prefixes in {p} must be a JSON object, got {type(ctrl_pre_raw).__name__}.")
+    ctrl_pre = ctrl_pre_raw or {}
     weapon_enabled = bool(ws.get("enabled", False))
-    weapon_socket = str(ws.get("weapon_socket") or ec.get("weapon_socket") or "") if weapon_enabled else ""
-    weapon_parent = str(ws.get("parent_bone") or "") if weapon_enabled else ""
+    weapon_socket = str(ws.get("weapon_socket") or ec.get("weapon_socket") or "").strip() if weapon_enabled else ""
+    weapon_parent = str(ws.get("parent_bone") or "").strip() if weapon_enabled else ""
     def_prefix = str(ec.get("def_prefix") or ctrl_pre.get("finger_def") or "DEF-")
     max_weights = int(ec.get("pure_lbs_max_weights", 4))
     allow_anims = str(ec.get("animations_importer", "")).strip() == "scene"
@@ -432,9 +460,12 @@ def resolve_contract_from_rig_profile(profile_path: str | Path) -> dict:
     min_max_extent_m = None
     max_max_extent_m = None
     if weapon_enabled and ws.get("length_m") is not None:
-        length_m = float(ws["length_m"])
-        if length_m <= 0.0:
-            raise ValueError(f"weapon_spec.length_m in {p} must be positive, got {length_m}")
+        raw_len = ws["length_m"]
+        if isinstance(raw_len, bool) or not isinstance(raw_len, (int, float)):
+            raise ValueError(f"weapon_spec.length_m in {p} must be a finite positive number, got {raw_len!r}")
+        length_m = float(raw_len)
+        if not math.isfinite(length_m) or length_m <= 0.0:
+            raise ValueError(f"weapon_spec.length_m in {p} must be a finite positive number, got {length_m}")
         min_max_extent_m = round(length_m * 0.9, 4)
         max_max_extent_m = round(length_m * 1.1, 4)
 
@@ -461,8 +492,8 @@ def main() -> None:
     ap.add_argument("--expected-joints", type=int, default=None)
     ap.add_argument("--expected-meshes", type=int, default=None)
     ap.add_argument("--expected-prop-meshes", type=int, default=None)
-    ap.add_argument("--min-max-extent", type=float, default=None, help="Optional min bound (m) on prop max bbox extent (defaults to -10% of RigProfile weapon_spec.length_m)")
-    ap.add_argument("--max-max-extent", type=float, default=None, help="Optional max bound (m) on prop max bbox extent (defaults to +10% of RigProfile weapon_spec.length_m)")
+    ap.add_argument("--min-max-extent", type=float, default=None, help="Optional min bound (m) on prop max bbox extent (defaults to 0.9x weapon_spec.length_m when RigProfile weapon_spec.enabled is true)")
+    ap.add_argument("--max-max-extent", type=float, default=None, help="Optional max bound (m) on prop max bbox extent (defaults to 1.1x weapon_spec.length_m when RigProfile weapon_spec.enabled is true)")
     ap.add_argument(
         "--allow-animations",
         action=argparse.BooleanOptionalAction,
@@ -476,7 +507,7 @@ def main() -> None:
         "--require-weapon-socket-track",
         action=argparse.BooleanOptionalAction,
         default=None,
-        help="Require WeaponSocket animation track in --anims (defaults to RigProfile weapon_spec.enabled)",
+        help="Require WeaponSocket animation track in --anims (defaults to true when --rig-profile enables WeaponSocket; false otherwise)",
     )
     ap.add_argument("--weapon-socket-track-exempt", default="ROM_Test", help="Comma-separated animation names exempt from WeaponSocket track check")
     ap.add_argument("--expected-anims", default="", help="Optional comma-separated animation names required in --anims (or bundled --model when --allow-animations is enabled and --anims is omitted)")
@@ -510,6 +541,13 @@ def main() -> None:
     require_pure_lbs_4weights = bool(prof_defaults.get("require_pure_lbs_4weights", True))
     require_tangents = bool(args.require_tangents)
     exp_a = [s.strip() for s in args.expected_anims.split(",") if s.strip()] or None
+
+    if exp_a and not args.anims and not (args.model and allow_animations):
+        ap.error("--expected-anims requires --anims or (--model with --allow-animations enabled).")
+    if args.anims and require_weapon_socket_track and not weapon_socket:
+        ap.error("--require-weapon-socket-track requires a non-empty --weapon-socket (or armed --rig-profile).")
+    if args.prop and min_max_extent is not None and max_max_extent is not None and min_max_extent > max_max_extent:
+        ap.error(f"--min-max-extent ({min_max_extent}) cannot exceed --max-max-extent ({max_max_extent}).")
 
     report: dict = {}
     if args.model:

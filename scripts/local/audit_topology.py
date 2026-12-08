@@ -7,7 +7,7 @@ Reusable Blender 5.2 LTS+ library & CLI (zero external dependencies) auditing `.
     (`--max-boundary-loops` for open garments), disconnected islands, and quad ratio %.
   - Optional `--rig-spec <json>` joint deformation readiness audit (aligned with
     `docs/TOPOLOGY_CONTRACT.md`, `rig_biped_core.py`, and `rig_quadruped_core.py`): auto-dispatches
-    between **biped** and **quadruped** (`archetype == "quadruped"`) landmark specs, auditing axial
+    between **biped** and **quadruped** (`archetype == "quadruped"`) `RigSpec` files, auditing axial
     ring coverage & circumferential spread on limbs/spine/tail, joint-core spherical vertex density,
     and cross-joint spanning-edge checks (including edges straddling the joint zone boundary).
   - Optional `--audit-hands` articulated hand deformation & wrist-splicing contract audit (aligned with
@@ -127,11 +127,11 @@ def load_biped_landmarks(
     *,
     required_keys: tuple[str, ...] = AUDIT_REQUIRED_LANDMARKS,
 ) -> dict[str, Vec3]:
-    """Single-Source-of-Truth loader & geometric validator for Stage 5 biped `landmarks.json` (pure Python)."""
+    """Single-Source-of-Truth loader & geometric validator for Stage 5 biped `RigSpec` JSON (pure Python)."""
     raw = json.loads(Path(path).read_text(encoding="utf-8"))
     lm_raw = raw["landmarks"] if isinstance(raw, dict) and "landmarks" in raw else raw
     if not isinstance(lm_raw, dict):
-        raise ValueError("Landmarks JSON must contain a dict or a 'landmarks' dict.")
+        raise ValueError("RigSpec JSON must contain a dict or a 'landmarks' dict.")
     missing = [k for k in required_keys if k not in lm_raw]
     if missing:
         raise ValueError(f"Missing required biped landmarks: {missing}")
@@ -181,13 +181,13 @@ def load_quadruped_spec(path: str | Path) -> dict:
     """Single-Source-of-Truth loader & geometric validator for `quadruped_*.json` (pure Python)."""
     raw = json.loads(Path(path).read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
-        raise ValueError("Quadruped landmarks JSON must be a JSON object.")
+        raise ValueError("Quadruped RigSpec JSON must be a JSON object.")
     archetype = str(raw.get("archetype", "quadruped"))
     if archetype != "quadruped":
         raise ValueError(f"Expected archetype='quadruped', got {archetype!r}")
     lm_raw = raw.get("landmarks")
     if not isinstance(lm_raw, dict):
-        raise ValueError("Quadruped landmarks JSON must contain a 'landmarks' dict.")
+        raise ValueError("Quadruped RigSpec JSON must contain a 'landmarks' dict.")
     missing = [k for k in QUADRUPED_REQUIRED_LANDMARKS if k not in lm_raw]
     if missing:
         raise ValueError(f"Missing required quadruped landmarks: {missing}")

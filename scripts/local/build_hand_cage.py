@@ -668,7 +668,7 @@ def main() -> None:
         default="open",
         help="'open' (exact 16-vert weld loop matching build_biped_cage --open-wrist) or 'closed-stub' (watertight tuck stub)",
     )
-    ap.add_argument("--hand-scale", type=float, default=None, help="Optional hand scale override (defaults to landmarks JSON hand_scale or 1.0; recommended 0.7-1.5)")
+    ap.add_argument("--hand-scale", type=float, default=None, help="Optional hand scale override (defaults to RigSpec JSON hand_scale or 1.0; recommended 0.7-1.5)")
     ap.add_argument("--high-poly", default="", help="Optional high-poly .glb/.gltf/.blend target mesh for Shrinkwrap")
     ap.add_argument("--high-mesh", default="", help="Optional mesh name inside --high-poly .blend")
     ap.add_argument("--smooth-iters", type=int, default=2, help="Intermediate Laplacian smooth iters during Shrinkwrap, >= 0 (default: 2)")

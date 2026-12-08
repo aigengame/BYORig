@@ -296,6 +296,49 @@ def test_extract_armature_rig_profile_quadruped_dynamic_and_bake_profile_validat
     assert ctx_override["weapon_mesh_name"] == "Spec_Staff"
     assert ctx_override["weapon_spec"]["weapon_socket"] == "DEF-weapon_r"
 
+    # Isolated RigProfile > RigSpec lookup precedence (no CLI override) & biped_unarmed does not inherit armed weapon_spec
+    ctx_prec = rc.resolve_audit_rom_context(
+        default_archetype="biped_weapon",
+        rig_profile_path=rp_file,
+        rig_spec={
+            "archetype": "biped_unarmed",
+            "armature_name": "Spec_Rig",
+            "character_mesh_prefix": "Spec_",
+        },
+    )
+    assert ctx_prec["armature_name"] == "Hero_Rig"
+    assert ctx_prec["mesh_prefix"] == "Hero_"
+    assert ctx_prec["archetype"] == "biped_unarmed"
+    assert ctx_prec["weapon_spec"] == {"enabled": False}
+    assert ctx_prec["weapon_mesh_name"] == ""
+
+    # Quadruped stance/tail_segments & RigSpec legacy weapon_bone rejection
+    ctx_quad = rc.resolve_audit_rom_context(
+        default_archetype="quadruped",
+        rig_spec={
+            "archetype": "quadruped",
+            "armature_name": "Tiger_Rig",
+            "character_mesh_prefix": "Tiger_",
+            "stance": "plantigrade",
+            "tail_segments": 4,
+        },
+    )
+    assert ctx_quad["armature_name"] == "Tiger_Rig"
+    assert ctx_quad["stance"] == "plantigrade"
+    assert ctx_quad["tail_segments"] == 4
+
+    with pytest.raises(ValueError, match="weapon_socket"):
+        rc.resolve_audit_rom_context(
+            default_archetype="biped_weapon",
+            rig_spec={"weapon_spec": {"enabled": True, "weapon_bone": "DEF-weapon_root"}},
+        )
+
+    # Bundled biped RigSpec example conforms strictly to weapon_socket (zero weapon_bone)
+    biped_ex = json.loads((REPO_ROOT / "configs/landmarks/biped_humanoid.example.json").read_text(encoding="utf-8"))
+    assert "weapon_bone" not in biped_ex["weapon_spec"]
+    assert biped_ex["weapon_spec"]["weapon_socket"] == "DEF-weapon_root"
+    rc.validate_weapon_spec_keys(biped_ex["weapon_spec"])
+
     legacy_rp = tmp_path / "legacy_prof.json"
     legacy_rp.write_text(
         json.dumps({"weapon_spec": {"enabled": True, "weapon_bone": "DEF-weapon_root"}}),
