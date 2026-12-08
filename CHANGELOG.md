@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.2](https://github.com/aigengame/BYORig/compare/v0.2.1...v0.2.2) (2026-12-08)
+
+
+### Documentation
+
+* **readme:** polish Chinese README terminology and prose ([#16](https://github.com/aigengame/BYORig/issues/16)) ([f9c723e](https://github.com/aigengame/BYORig/commit/f9c723e2d8872312bcef9f1fe0e01340fef0d146))
+* **readme:** tighten over-expanded term glosses in Chinese README ([#18](https://github.com/aigengame/BYORig/issues/18)) ([4f62aaf](https://github.com/aigengame/BYORig/commit/4f62aaf0179bf7cf21fb0baeaa2f3d6cee4b3f12))
+
 ## [0.2.1](https://github.com/aigengame/BYORig/compare/v0.2.0...v0.2.1) (2026-12-07)
 
 
