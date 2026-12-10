@@ -1,0 +1,639 @@
+"""End-to-end headless Blender 5.2+ integration smoke tests for BYORig.
+
+Guarded by `BYORIG_RUN_BLENDER_TESTS=1` so fast pure-Python unit tests stay under
+a few seconds, while CI's `blender-integration` job (and local developers with
+Blender 5.2 LTS installed) verify real `bpy`/`bmesh`/Cycles CPU execution across
+four pure-CPU, zero-GPU, zero-model-weight end-to-end vertical slices:
+  1. Biped closed loop: `build_biped_cage.py` -> Gate-2B `audit_topology.py` ->
+     `unwrap_uv.py` -> `rig_biped_core.py` (Gate-3A ROM + glTF + RigProfile +
+     standalone `--audit-rom-only` RigProfile refresh) -> Gate-3B `verify_glbs.py`.
+  2. Quadruped closed loop: `build_quadruped_cage.py` -> Gate-2B `audit_topology.py` ->
+     `unwrap_uv.py` -> `rig_quadruped_core.py` (Gate-3A ROM + bundled glTF + RigProfile)
+     -> Gate-3B `verify_glbs.py` (including `--expected-anims ROM_Test` and tangents).
+  3. Articulated 5-finger hands & watertight wrist welding: `build_biped_cage.py --open-wrist`
+     + `build_hand_cage.py --wrist-mode open` -> `audit_topology.py --audit-hands` ->
+     `splice_parts.py --mode weld` -> watertight single-component Gate-2B `audit_topology.py`.
+  4. Cycles CPU `EMIT` PBR bake (with internal ORM channel packing & pixel-level
+     validation) via `retopo_bake_core.py` + `audit_raw_glbs.py --no-render`.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+from PIL import Image
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS_LOCAL = REPO_ROOT / "scripts" / "local"
+CONFIGS_LANDMARKS = REPO_ROOT / "configs" / "landmarks"
+
+RUN_BLENDER = os.environ.get("BYORIG_RUN_BLENDER_TESTS", "").strip().lower() in {"1", "true", "yes"}
+_UTF8_ENV = {**os.environ, "PYTHONUTF8": "1"}
+
+pytestmark = pytest.mark.skipif(
+    not RUN_BLENDER,
+    reason="Set BYORIG_RUN_BLENDER_TESTS=1 to run headless Blender 5.2+ integration tests.",
+)
+
+
+def _version_sort_key(path: Path) -> tuple[int, ...]:
+    nums = [int(n) for n in re.findall(r"\d+", path.parent.name)]
+    return tuple(nums) if nums else (0,)
+
+
+def _resolve_blender() -> str:
+    env_bin = os.environ.get("BLENDER_BIN", "").strip()
+    if env_bin:
+        p = Path(env_bin)
+        if p.is_file():
+            return str(p)
+        found_env = shutil.which(env_bin)
+        if found_env:
+            return found_env
+        pytest.fail(f"BLENDER_BIN={env_bin!r} does not exist.")
+
+    found = shutil.which("blender")
+    if found:
+        return found
+
+    mac_bin = Path("/Applications/Blender.app/Contents/MacOS/Blender")
+    if mac_bin.is_file():
+        return str(mac_bin)
+
+    prog_files = Path(os.environ.get("PROGRAMFILES", "C:/Program Files")) / "Blender Foundation"
+    if prog_files.is_dir():
+        win_bins = sorted(prog_files.glob("Blender */blender.exe"), key=_version_sort_key, reverse=True)
+        for cand in win_bins:
+            if cand.is_file():
+                return str(cand)
+
+    pytest.fail("Blender 5.2+ not found. Set BLENDER_BIN or add blender to PATH.")
+
+
+def _run_blender(blender_bin: str, args: list[str], *, check: bool = True) -> subprocess.CompletedProcess[str]:
+    cmd = [blender_bin, "-b", "--factory-startup", "--python-exit-code", "1", *args]
+    proc = subprocess.run(
+        cmd,
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=_UTF8_ENV,
+    )
+    if check and proc.returncode != 0:
+        tail_out = (proc.stdout or "")[-2500:]
+        tail_err = (proc.stderr or "")[-2500:]
+        pytest.fail(
+            f"Blender command failed (exit {proc.returncode}): {' '.join(cmd)}\n"
+            f"--- STDOUT ---\n{tail_out}\n--- STDERR ---\n{tail_err}"
+        )
+    return proc
+
+
+def _run_python(args: list[str]) -> subprocess.CompletedProcess[str]:
+    cmd = [sys.executable, *args]
+    proc = subprocess.run(
+        cmd,
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=_UTF8_ENV,
+    )
+    if proc.returncode != 0:
+        tail_out = (proc.stdout or "")[-2500:]
+        tail_err = (proc.stderr or "")[-2500:]
+        pytest.fail(
+            f"Python command failed (exit {proc.returncode}): {' '.join(cmd)}\n"
+            f"--- STDOUT ---\n{tail_out}\n--- STDERR ---\n{tail_err}"
+        )
+    return proc
+
+
+@pytest.fixture(scope="module")
+def blender_bin() -> str:
+    return _resolve_blender()
+
+
+def test_biped_cage_uv_rig_gate3a_and_gate3b_closed_loop(blender_bin: str, tmp_path: Path) -> None:
+    """Slice 1: Biped parametric cage -> Gate-2B -> UV -> Dual-Layer Pure-LBS Rig + Gate-3A -> Gate-3B."""
+    rig_spec = CONFIGS_LANDMARKS / "biped_humanoid.example.json"
+    cage_blend = tmp_path / "biped_cage.blend"
+    cage_json = tmp_path / "biped_cage.json"
+    topo_json = tmp_path / "biped_topo.json"
+    uv_blend = tmp_path / "biped_uv.blend"
+    uv_json = tmp_path / "biped_uv.json"
+    rigged_blend = tmp_path / "biped_rigged.blend"
+    model_glb = tmp_path / "biped_model.glb"
+    profile_json = tmp_path / "biped_profile.json"
+    rom_json = tmp_path / "biped_rom.json"
+    refreshed_profile = tmp_path / "biped_profile_refreshed.json"
+    refreshed_rom_json = tmp_path / "biped_rom_refreshed.json"
+    gate3b_json = tmp_path / "biped_gate3b.json"
+
+    # 1. Build watertight pure-quad biped base cage
+    _run_blender(
+        blender_bin,
+        [
+            "-P",
+            str(SCRIPTS_LOCAL / "build_biped_cage.py"),
+            "--",
+            "--rig-spec",
+            str(rig_spec),
+            "--out",
+            str(cage_blend),
+            "--name",
+            "Character_Body",
+            "--json-out",
+            str(cage_json),
+        ],
+    )
+    assert cage_blend.is_file()
+    cage_summary = json.loads(cage_json.read_text(encoding="utf-8"))
+    assert cage_summary["topology"]["is_watertight"] is True
+    assert cage_summary["topology"]["non_manifold_edges"] == 0
+
+    # 2. Gate-2B watertight + biped joint-readiness audit
+    _run_blender(
+        blender_bin,
+        [
+            "-P",
+            str(SCRIPTS_LOCAL / "audit_topology.py"),
+            "--",
+            "--in",
+            str(cage_blend),
+            "--expect-watertight",
+            "--rig-spec",
+            str(rig_spec),
+            "--strict-joints",
+            "--json-out",
+            str(topo_json),
+        ],
+    )
+    topo_rep = json.loads(topo_json.read_text(encoding="utf-8"))
+    assert topo_rep["status"] == "PASS"
+    assert topo_rep["failures"] == []
+
+    # 3. Modular Smart UV unwrap + Gate-2B UV audit
+    _run_blender(
+        blender_bin,
+        [
+            "-P",
+            str(SCRIPTS_LOCAL / "unwrap_uv.py"),
+            "--",
+            "--in",
+            str(cage_blend),
+            "--out",
+            str(uv_blend),
+            "--method",
+            "smart",
+            "--json-out",
+            str(uv_json),
+        ],
+    )
+    assert uv_blend.is_file()
+    uv_rep = json.loads(uv_json.read_text(encoding="utf-8"))
+    assert uv_rep["status"] == "PASS"
+    assert uv_rep["failures"] == []
+
+    # 4. Dual-layer Pure-LBS biped rig + Gate-3A ROM audit + glTF 2.0 export + RigProfile
+    _run_blender(
+        blender_bin,
+        [
+            "-P",
+            str(SCRIPTS_LOCAL / "rig_biped_core.py"),
+            "--",
+            "--rig-spec",
+            str(rig_spec),
+            "--blend-in",
+            str(uv_blend),
+            "--blend-out",
+            str(rigged_blend),
+            "--glb-out",
+            str(model_glb),
+            "--profile-out",
+            str(profile_json),
+            "--rom-test",
+            "--rom-metrics-out",
+            str(rom_json),
+        ],
+    )
+    assert rigged_blend.is_file()
+    assert model_glb.is_file()
+    profile = json.loads(profile_json.read_text(encoding="utf-8"))
+    assert profile["archetype"] in {"biped", "biped_weapon"}
+    assert profile["deform_bone_count"] >= 20
+    rom_metrics = json.loads(rom_json.read_text(encoding="utf-8"))
+    assert rom_metrics["pass"] is True
+    assert rom_metrics["checks"]["status"] == "PASS"
+
+    # 5. Standalone --audit-rom-only + --profile-out refresh on existing rigged .blend
+    refresh_proc = _run_blender(
+        blender_bin,
+        [
+            "-P",
+            str(SCRIPTS_LOCAL / "rig_biped_core.py"),
+            "--",
+            "--audit-rom-only",
+            "--blend-in",
+            str(rigged_blend),
+            "--rig-profile",
+            str(profile_json),
+            "--profile-out",
+            str(refreshed_profile),
+            "--rom-metrics-out",
+            str(refreshed_rom_json),
+        ],
+    )
+    assert "GATE3A_ROM_AUDIT=PASS" in refresh_proc.stdout
+    refreshed_rom = json.loads(refreshed_rom_json.read_text(encoding="utf-8"))
+    assert refreshed_rom["pass"] is True
+    assert refreshed_rom["audited_meshes"] == 1
+    refreshed = json.loads(refreshed_profile.read_text(encoding="utf-8"))
+    for key in (
+        "deform_bone_count",
+        "archetype",
+        "armature_name",
+        "character_mesh_prefix",
+        "weapon_spec",
+        "engine_contract",
+    ):
+        assert refreshed[key] == profile[key], f"Refreshed RigProfile drifted on key {key!r}"
+
+    # 6. Gate-3B pure-Python glTF 2.0 contract audit against auto-emitted RigProfile
+    verify_proc = _run_python(
+        [
+            str(SCRIPTS_LOCAL / "verify_glbs.py"),
+            "--rig-profile",
+            str(profile_json),
+            "--model",
+            str(model_glb),
+            "--require-tangents",
+            "--json-out",
+            str(gate3b_json),
+        ]
+    )
+    assert "BYORIG_GLB_VERIFY=OK" in verify_proc.stdout
+    gate3b = json.loads(gate3b_json.read_text(encoding="utf-8"))
+    assert gate3b["model"]["joints"] == profile["deform_bone_count"]
+    assert gate3b["model"]["pure_lbs_4weights_ok"] is True
+    assert gate3b["model"]["weapon_socket"] == "DEF-weapon_root"
+
+
+def test_quadruped_cage_rig_gate3a_and_gate3b_closed_loop(blender_bin: str, tmp_path: Path) -> None:
+    """Slice 2: Quadruped parametric cage -> Gate-2B -> UV -> Quadruped Rig + bundled anims -> Gate-3B."""
+    rig_spec = CONFIGS_LANDMARKS / "quadruped_feline.example.json"
+    cage_blend = tmp_path / "quad_cage.blend"
+    topo_json = tmp_path / "quad_topo.json"
+    uv_blend = tmp_path / "quad_uv.blend"
+    uv_json = tmp_path / "quad_uv.json"
+    rigged_blend = tmp_path / "quad_rigged.blend"
+    model_glb = tmp_path / "quad_model.glb"
+    profile_json = tmp_path / "quad_profile.json"
+    rom_json = tmp_path / "quad_rom.json"
+    gate3b_json = tmp_path / "quad_gate3b.json"
+
+    _run_blender(
+        blender_bin,
+        [
+            "-P",
+            str(SCRIPTS_LOCAL / "build_quadruped_cage.py"),
+            "--",
+            "--rig-spec",
+            str(rig_spec),
+            "--out",
+            str(cage_blend),
+            "--name",
+            "Quadruped_Body",
+        ],
+    )
+    assert cage_blend.is_file()
+
+    _run_blender(
+        blender_bin,
+        [
+            "-P",
+            str(SCRIPTS_LOCAL / "audit_topology.py"),
+            "--",
+            "--in",
+            str(cage_blend),
+            "--expect-watertight",
+            "--rig-spec",
+            str(rig_spec),
+            "--strict-joints",
+            "--json-out",
+            str(topo_json),
+        ],
+    )
+    assert json.loads(topo_json.read_text(encoding="utf-8"))["status"] == "PASS"
+
+    _run_blender(
+        blender_bin,
+        [
+            "-P",
+            str(SCRIPTS_LOCAL / "unwrap_uv.py"),
+            "--",
+            "--in",
+            str(cage_blend),
+            "--out",
+            str(uv_blend),
+            "--method",
+            "smart",
+            "--json-out",
+            str(uv_json),
+        ],
+    )
+    assert json.loads(uv_json.read_text(encoding="utf-8"))["status"] == "PASS"
+
+    _run_blender(
+        blender_bin,
+        [
+            "-P",
+            str(SCRIPTS_LOCAL / "rig_quadruped_core.py"),
+            "--",
+            "--rig-spec",
+            str(rig_spec),
+            "--blend-in",
+            str(uv_blend),
+            "--blend-out",
+            str(rigged_blend),
+            "--glb-out",
+            str(model_glb),
+            "--bundle-animations",
+            "--profile-out",
+            str(profile_json),
+            "--rom-test",
+            "--rom-metrics-out",
+            str(rom_json),
+        ],
+    )
+    assert rigged_blend.is_file()
+    assert model_glb.is_file()
+    q_profile = json.loads(profile_json.read_text(encoding="utf-8"))
+    assert q_profile["archetype"] == "quadruped"
+    q_rom = json.loads(rom_json.read_text(encoding="utf-8"))
+    assert q_rom["pass"] is True
+    assert q_rom["checks"]["status"] == "PASS"
+
+    q_verify = _run_python(
+        [
+            str(SCRIPTS_LOCAL / "verify_glbs.py"),
+            "--rig-profile",
+            str(profile_json),
+            "--model",
+            str(model_glb),
+            "--expected-anims",
+            "ROM_Test",
+            "--require-tangents",
+            "--json-out",
+            str(gate3b_json),
+        ]
+    )
+    assert "BYORIG_GLB_VERIFY=OK" in q_verify.stdout
+    q_gate3b = json.loads(gate3b_json.read_text(encoding="utf-8"))
+    assert q_gate3b["model"]["joints"] == q_profile["deform_bone_count"]
+    assert q_gate3b["model"]["pure_lbs_4weights_ok"] is True
+
+
+def test_articulated_hand_cage_and_watertight_wrist_weld(blender_bin: str, tmp_path: Path) -> None:
+    """Slice 3: Open-wrist biped cage + 5-finger hand cage -> --audit-hands -> splice_parts --mode weld -> watertight."""
+    rig_spec = CONFIGS_LANDMARKS / "biped_humanoid.example.json"
+    body_open_blend = tmp_path / "body_open_wrist.blend"
+    hands_blend = tmp_path / "hands_open.blend"
+    hand_audit_json = tmp_path / "hand_audit.json"
+    welded_blend = tmp_path / "body_hands_welded.blend"
+    welded_audit_json = tmp_path / "welded_audit.json"
+
+    _run_blender(
+        blender_bin,
+        [
+            "-P",
+            str(SCRIPTS_LOCAL / "build_biped_cage.py"),
+            "--",
+            "--rig-spec",
+            str(rig_spec),
+            "--open-wrist",
+            "--out",
+            str(body_open_blend),
+            "--name",
+            "Character_Body",
+        ],
+    )
+    _run_blender(
+        blender_bin,
+        [
+            "-P",
+            str(SCRIPTS_LOCAL / "build_hand_cage.py"),
+            "--",
+            "--rig-spec",
+            str(rig_spec),
+            "--wrist-mode",
+            "open",
+            "--out",
+            str(hands_blend),
+            "--name",
+            "Character_Hands",
+        ],
+    )
+
+    _run_blender(
+        blender_bin,
+        [
+            "-P",
+            str(SCRIPTS_LOCAL / "audit_topology.py"),
+            "--",
+            "--in",
+            str(hands_blend),
+            "--rig-spec",
+            str(rig_spec),
+            "--audit-hands",
+            "--wrist-mode",
+            "open",
+            "--strict-joints",
+            "--json-out",
+            str(hand_audit_json),
+        ],
+    )
+    assert json.loads(hand_audit_json.read_text(encoding="utf-8"))["status"] == "PASS"
+
+    _run_blender(
+        blender_bin,
+        [
+            "-P",
+            str(SCRIPTS_LOCAL / "splice_parts.py"),
+            "--",
+            "--blend-in",
+            str(body_open_blend),
+            "--detail-blend",
+            str(hands_blend),
+            "--blend-out",
+            str(welded_blend),
+            "--mode",
+            "weld",
+            "--base",
+            "Character_Body",
+            "--detail",
+            "Character_Hands",
+        ],
+    )
+    assert welded_blend.is_file()
+
+    _run_blender(
+        blender_bin,
+        [
+            "-P",
+            str(SCRIPTS_LOCAL / "audit_topology.py"),
+            "--",
+            "--in",
+            str(welded_blend),
+            "--expect-watertight",
+            "--rig-spec",
+            str(rig_spec),
+            "--audit-hands",
+            "--wrist-mode",
+            "closed-stub",
+            "--strict-joints",
+            "--json-out",
+            str(welded_audit_json),
+        ],
+    )
+    welded_rep = json.loads(welded_audit_json.read_text(encoding="utf-8"))
+    assert welded_rep["status"] == "PASS"
+    assert len(welded_rep["meshes"]) == 1
+    m0 = welded_rep["meshes"][0]
+    assert m0["is_watertight"] is True
+    assert m0["connected_components"] == 1
+    assert m0["quad_ratio_pct"] == 100.0
+
+
+def test_cycles_cpu_emit_bake_orm_and_raw_glb_geometry_audit(blender_bin: str, tmp_path: Path) -> None:
+    """Slice 4: Cycles CPU EMIT bake + internal ORM packing (`retopo_bake_core.py`) + `audit_raw_glbs.py --no-render`."""
+    scene_blend = tmp_path / "bake_fixture.blend"
+    prop_glb = tmp_path / "ci_prop.glb"
+    tex_dir = tmp_path / "textures"
+    baked_blend = tmp_path / "baked.blend"
+    audit_dir = tmp_path / "raw_audit"
+
+    setup_py = tmp_path / "make_bake_fixture.py"
+    setup_py.write_text(
+        "\n".join(
+            [
+                "import bpy, sys",
+                "argv = sys.argv[sys.argv.index('--') + 1:]",
+                "blend_out, glb_out = argv[0], argv[1]",
+                "bpy.ops.wm.read_factory_settings(use_empty=True)",
+                "bpy.ops.mesh.primitive_uv_sphere_add(segments=32, ring_count=16, radius=0.5, location=(0, 0, 0.5))",
+                "hi = bpy.context.active_object",
+                "hi.name = 'High_Sphere'",
+                "mat = bpy.data.materials.new('High_Mat')",
+                "mat.use_nodes = True",
+                "bsdf = mat.node_tree.nodes['Principled BSDF']",
+                "bsdf.inputs['Base Color'].default_value = (0.75, 0.25, 0.15, 1.0)",
+                "bsdf.inputs['Roughness'].default_value = 0.6",
+                "hi.data.materials.append(mat)",
+                "bpy.ops.mesh.primitive_uv_sphere_add(segments=16, ring_count=8, radius=0.5, location=(0, 0, 0.5))",
+                "lo = bpy.context.active_object",
+                "lo.name = 'Low_Sphere'",
+                "bpy.ops.wm.save_as_mainfile(filepath=blend_out)",
+                "bpy.ops.object.select_all(action='DESELECT')",
+                "hi.select_set(True)",
+                "bpy.ops.export_scene.gltf(filepath=glb_out, export_format='GLB', use_selection=True)",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    _run_blender(blender_bin, ["-P", str(setup_py), "--", str(scene_blend), str(prop_glb)])
+    assert scene_blend.is_file()
+    assert prop_glb.is_file()
+
+    # 1. Tiny 64x64 Cycles CPU EMIT bake + ORM channel pack
+    _run_blender(
+        blender_bin,
+        [
+            "-P",
+            str(SCRIPTS_LOCAL / "retopo_bake_core.py"),
+            "--",
+            "--blend-in",
+            str(scene_blend),
+            "--high",
+            "High_Sphere",
+            "--low",
+            "Low_Sphere",
+            "--tex-prefix",
+            "ci_smoke",
+            "--tex-dir",
+            str(tex_dir),
+            "--blend-out",
+            str(baked_blend),
+            "--res",
+            "64",
+            "--samples",
+            "2",
+            "--bake-margin",
+            "4",
+        ],
+    )
+    assert baked_blend.is_file()
+    baked_arrays: dict[str, np.ndarray] = {}
+    for suffix in ("albedo", "normal", "orm"):
+        tex_p = tex_dir / f"ci_smoke_{suffix}.png"
+        assert tex_p.is_file(), f"Missing baked map: {tex_p}"
+        with Image.open(tex_p) as im:
+            assert im.size == (64, 64)
+            baked_arrays[suffix] = np.asarray(im.convert("RGB"), dtype=np.float32)
+
+    # Pixel-level contract assertions on mapped UV island pixels (catches ray misses, broken EMIT wiring, or zeroed ORM)
+    baked_mask = baked_arrays["albedo"].sum(axis=-1) > 10.0
+    assert float(baked_mask.mean()) > 0.50, f"Too few baked UV pixels: {baked_mask.mean():.2%}"
+
+    albedo_mean = baked_arrays["albedo"][baked_mask].mean(axis=0)
+    assert albedo_mean[0] > 150.0, f"Baked albedo unexpectedly dark/missing: {albedo_mean}"
+    assert albedo_mean[0] > albedo_mean[1] > albedo_mean[2], f"Expected terracotta R>G>B albedo, got {albedo_mean}"
+
+    normal_mean = baked_arrays["normal"][baked_mask].mean(axis=0)
+    assert normal_mean[2] > 220.0, f"Baked tangent-space normal not blue-dominant: {normal_mean}"
+    assert 110.0 <= normal_mean[0] <= 145.0 and 110.0 <= normal_mean[1] <= 145.0, (
+        f"Baked tangent-space normal XY off-center: {normal_mean}"
+    )
+
+    orm_mean = baked_arrays["orm"][baked_mask].mean(axis=0)
+    assert orm_mean[0] > 180.0, f"ORM R (AO) unexpectedly dark: {orm_mean}"
+    assert 140.0 <= orm_mean[1] <= 168.0, f"ORM G (Roughness~0.6 => ~153) out of range: {orm_mean}"
+    assert orm_mean[2] <= 5.0, f"ORM B (Metallic=0) unexpectedly non-zero: {orm_mean}"
+
+    # 2. Gate-2 raw GLB geometry audit in headless CPU mode (--no-render)
+    _run_blender(
+        blender_bin,
+        [
+            "-P",
+            str(SCRIPTS_LOCAL / "audit_raw_glbs.py"),
+            "--",
+            "--glb",
+            str(prop_glb),
+            "--name",
+            "ci_prop",
+            "--asset-role",
+            "prop",
+            "--target-height",
+            "1.0",
+            "--out-dir",
+            str(audit_dir),
+            "--no-render",
+        ],
+    )
+    audit_json = audit_dir / "gate2_blender_audit.json"
+    assert audit_json.is_file()
+    audit_data = json.loads(audit_json.read_text(encoding="utf-8"))
+    assert "ci_prop" in audit_data
+    assert audit_data["ci_prop"]["tris"] > 0
+    assert max(audit_data["ci_prop"]["extents_m"]) == pytest.approx(1.0, abs=0.05)

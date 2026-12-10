@@ -72,7 +72,7 @@ def check_py_syntax() -> list[str]:
         try:
             compile(p.read_text(encoding="utf-8"), str(p), "exec")
         except SyntaxError as exc:
-            errors.append(f"syntax error in {p.relative_to(REPO_ROOT)}: {exc}")
+            errors.append(f"syntax error in {p.relative_to(REPO_ROOT).as_posix()}: {exc}")
     print(f"[hygiene] py syntax: {len(py_files)} files checked")
     return errors
 
@@ -84,14 +84,14 @@ def check_json_and_svg() -> list[str]:
         try:
             json.loads(p.read_text(encoding="utf-8"))
         except Exception as exc:
-            errors.append(f"invalid JSON in {p.relative_to(REPO_ROOT)}: {exc}")
+            errors.append(f"invalid JSON in {p.relative_to(REPO_ROOT).as_posix()}: {exc}")
 
     svg_files = iter_repo_files("*.svg")
     for p in svg_files:
         try:
             ET.fromstring(p.read_text(encoding="utf-8"))
         except Exception as exc:
-            errors.append(f"invalid SVG XML in {p.relative_to(REPO_ROOT)}: {exc}")
+            errors.append(f"invalid SVG XML in {p.relative_to(REPO_ROOT).as_posix()}: {exc}")
 
     print(f"[hygiene] JSON/SVG: {len(json_files)} JSON, {len(svg_files)} SVG checked")
     return errors
@@ -117,7 +117,7 @@ def check_markdown_links() -> list[str]:
                 continue
             resolved = (md.parent / target).resolve()
             if not resolved.exists():
-                errors.append(f"broken relative link in {md.relative_to(REPO_ROOT)}: {target}")
+                errors.append(f"broken relative link in {md.relative_to(REPO_ROOT).as_posix()}: {target}")
     print(f"[hygiene] Markdown links & <img>: {len(md_files)} files checked")
     return errors
 
@@ -128,7 +128,7 @@ def check_png_chunks() -> list[str]:
     for png in png_files:
         data = png.read_bytes()
         if data[:8] != b"\x89PNG\r\n\x1a\n":
-            errors.append(f"invalid PNG header: {png.relative_to(REPO_ROOT)}")
+            errors.append(f"invalid PNG header: {png.relative_to(REPO_ROOT).as_posix()}")
             continue
         pos = 8
         found_bad: set[str] = set()
@@ -149,9 +149,9 @@ def check_png_chunks() -> list[str]:
                 found_bad.add(ctype)
             pos += 12 + length
         if truncated or not saw_iend:
-            errors.append(f"truncated/corrupt PNG chunk (missing IEND) in {png.relative_to(REPO_ROOT)}")
+            errors.append(f"truncated/corrupt PNG chunk (missing IEND) in {png.relative_to(REPO_ROOT).as_posix()}")
         if found_bad:
-            errors.append(f"forbidden PNG metadata chunks {sorted(found_bad)} in {png.relative_to(REPO_ROOT)}")
+            errors.append(f"forbidden PNG metadata chunks {sorted(found_bad)} in {png.relative_to(REPO_ROOT).as_posix()}")
     print(f"[hygiene] Showcase PNG chunks: {len(png_files)} PNGs checked")
     return errors
 
@@ -173,7 +173,7 @@ def check_sanitization() -> list[str]:
             txt = p.read_text(encoding="utf-8", errors="ignore")
             for pat, reason in patterns:
                 if re.search(pat, txt):
-                    errors.append(f"sanitization violation ({reason}) in {p.relative_to(REPO_ROOT)}")
+                    errors.append(f"sanitization violation ({reason}) in {p.relative_to(REPO_ROOT).as_posix()}")
     print(f"[hygiene] Sanitization scan: {scanned} text files checked")
     return errors
 

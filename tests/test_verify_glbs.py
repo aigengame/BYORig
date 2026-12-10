@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import struct
 import sys
 from pathlib import Path
@@ -11,6 +12,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "scripts" / "local"))
 
 import verify_glbs as vg  # noqa: E402
+
+_UTF8_ENV = {**os.environ, "PYTHONUTF8": "1"}
 
 
 def write_synthetic_glb(path: Path, gltf_dict: dict) -> Path:
@@ -342,6 +345,9 @@ def test_verify_glbs_pure_lbs_joints1_tangents_org_leaks_and_prop_transforms(tmp
         ],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=_UTF8_ENV,
     )
     assert ok_proc.returncode == 0, ok_proc.stderr
 
@@ -358,6 +364,9 @@ def test_verify_glbs_pure_lbs_joints1_tangents_org_leaks_and_prop_transforms(tmp
         ],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=_UTF8_ENV,
     )
     assert missing_anim_proc.returncode != 0
     assert "Roar" in missing_anim_proc.stderr
@@ -374,6 +383,9 @@ def test_verify_glbs_pure_lbs_joints1_tangents_org_leaks_and_prop_transforms(tmp
         ],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=_UTF8_ENV,
     )
     assert forbid_proc.returncode != 0
     assert "0 animations" in forbid_proc.stderr
@@ -427,6 +439,9 @@ def test_verify_glbs_pure_lbs_joints1_tangents_org_leaks_and_prop_transforms(tmp
         ],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=_UTF8_ENV,
     )
     assert fail_track.returncode != 0
     assert "DEF-weapon_root" in fail_track.stderr
@@ -446,6 +461,9 @@ def test_verify_glbs_pure_lbs_joints1_tangents_org_leaks_and_prop_transforms(tmp
         ],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=_UTF8_ENV,
     )
     assert ok_optout.returncode == 0, ok_optout.stderr
 
@@ -486,6 +504,9 @@ def test_verify_glbs_pure_lbs_joints1_tangents_org_leaks_and_prop_transforms(tmp
         ],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=_UTF8_ENV,
     )
     assert fail_extent.returncode != 0
     assert "max extent" in fail_extent.stderr
@@ -503,6 +524,9 @@ def test_verify_glbs_pure_lbs_joints1_tangents_org_leaks_and_prop_transforms(tmp
         ],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=_UTF8_ENV,
     )
     assert ok_extent_override.returncode == 0, ok_extent_override.stderr
 
@@ -520,6 +544,9 @@ def test_verify_glbs_pure_lbs_joints1_tangents_org_leaks_and_prop_transforms(tmp
         ],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=_UTF8_ENV,
     )
     assert inv_bounds.returncode != 0
     assert "cannot exceed" in inv_bounds.stderr
@@ -538,6 +565,9 @@ def test_verify_glbs_pure_lbs_joints1_tangents_org_leaks_and_prop_transforms(tmp
         ],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=_UTF8_ENV,
     )
     assert bad_exp_cli.returncode != 0
     assert "--expected-anims" in bad_exp_cli.stderr
@@ -555,6 +585,9 @@ def test_verify_glbs_pure_lbs_joints1_tangents_org_leaks_and_prop_transforms(tmp
         ],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=_UTF8_ENV,
     )
     assert bad_track_cli.returncode != 0
     assert "--require-weapon-socket-track" in bad_track_cli.stderr

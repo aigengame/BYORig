@@ -147,11 +147,16 @@ uv sync
 # 若需执行 Stage 3（ComfyUI 多视角 3D 生成与 Drive 模型缓存），追加 GPU 依赖
 uv sync --extra gpu
 
-# 可选：运行代码检查、仓库规范检查与单元测试
+# 可选：运行代码检查、仓库规范检查与单元测试（支持 Linux / macOS / Windows）
 uv sync --extra dev
 uv run --no-sync ruff check .
 uv run --no-sync python scripts/ci/check_repo_hygiene.py
 uv run --no-sync pytest -v
+
+# 可选：运行无头 Blender 5.2 LTS 端到端集成测试（需将 Blender 5.2+ 加入 PATH 或设置 BLENDER_BIN）
+BYORIG_RUN_BLENDER_TESTS=1 uv run --no-sync pytest -v tests/test_blender_integration.py
+# Windows PowerShell:
+# $env:BYORIG_RUN_BLENDER_TESTS="1"; uv run --no-sync pytest -v tests/test_blender_integration.py
 ```
 
 本地或 Colab 执行 Stage 3 质检、Stage 4 重拓扑烘焙与 Stage 5 绑骨时，需准备 **Blender 5.2 LTS+**（已实测 `5.2.1 LTS`）。

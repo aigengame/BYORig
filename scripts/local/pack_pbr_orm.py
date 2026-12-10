@@ -20,10 +20,11 @@ import numpy as np
 def _load_gray(path: Path, size: tuple[int, int] | None) -> tuple[np.ndarray, tuple[int, int]]:
     from PIL import Image
 
-    im = Image.open(path).convert("L")
-    if size is not None and im.size != size:
-        im = im.resize(size, Image.Resampling.LANCZOS)
-    return np.asarray(im, dtype=np.float32) / 255.0, im.size
+    with Image.open(path) as raw:
+        im = raw.convert("L")
+        if size is not None and im.size != size:
+            im = im.resize(size, Image.Resampling.LANCZOS)
+        return np.asarray(im, dtype=np.float32) / 255.0, im.size
 
 
 def pack_orm_arrays(
@@ -81,7 +82,8 @@ def pack_orm_files(
 
     for candidate in (roughness_path, ao_path, metallic_path):
         if target_size is None and candidate is not None:
-            target_size = Image.open(candidate).size
+            with Image.open(candidate) as im_probe:
+                target_size = im_probe.size
             break
     if target_size is None:
         target_size = (2048, 2048)

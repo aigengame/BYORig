@@ -424,7 +424,8 @@ def test_prepare_views_splits_prop_and_humanoid_sheets(tmp_path: Path) -> None:
     for nm in ("prop_front.png", "prop_back.png", "prop_side.png"):
         p = out_dir / nm
         assert p.exists()
-        assert Image.open(p).size == (256, 256)
+        with Image.open(p) as im:
+            assert im.size == (256, 256)
 
     # Humanoid turnaround with A-Pose arms (exercises measure_humanoid_front_apose)
     h_metrics = pv.split_turnaround_sheet(
@@ -533,7 +534,8 @@ def test_pack_pbr_orm_channels_and_clamping(tmp_path: Path) -> None:
         size=64,
         roughness_range=(0.50, 0.90),
     )
-    arr = np.asarray(Image.open(out_p))
+    with Image.open(out_p) as im_out:
+        arr = np.asarray(im_out)
     assert arr.shape == (64, 64, 3)
     assert abs(int(arr[0, 0, 0]) - 204) <= 1  # R = AO
     assert abs(int(arr[0, 0, 1]) - 128) <= 1  # G = Roughness clamped to 0.50

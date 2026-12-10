@@ -19,8 +19,9 @@ from PIL import Image
 
 
 def load_rgb_float(path: Path) -> np.ndarray:
-    img = Image.open(path).convert("RGB")
-    return np.asarray(img, dtype=np.float32) / 255.0
+    with Image.open(path) as raw:
+        img = raw.convert("RGB")
+        return np.asarray(img, dtype=np.float32) / 255.0
 
 
 def save_rgb_png(arr: np.ndarray, out_path: Path, size: int) -> None:

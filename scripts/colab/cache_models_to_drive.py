@@ -53,6 +53,8 @@ def drive_has_file(remote: str, rclone_conf: Path, rel_path: str, min_bytes: int
         ["rclone", "--config", str(rclone_conf), "lsjson", f"{remote}/{rel_path}"],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
     if res.returncode != 0 or not res.stdout.strip():
