@@ -144,11 +144,14 @@ uv sync
 # Add GPU / ComfyUI 3D-gen & Drive-cacher dependencies when running Stage 3
 uv sync --extra gpu
 
-# Optional: run unit tests, lint, and repository hygiene checks
+# Optional: run unit tests, lint, and repository hygiene checks (Linux / macOS / Windows)
 uv sync --extra dev
 uv run --no-sync ruff check .
 uv run --no-sync python scripts/ci/check_repo_hygiene.py
 uv run --no-sync pytest -v
+
+# Optional: run end-to-end headless Blender 5.2 LTS integration tests (requires Blender 5.2+ on PATH or BLENDER_BIN)
+BYORIG_RUN_BLENDER_TESTS=1 uv run --no-sync pytest -v tests/test_blender_integration.py
 ```
 
 Install **Blender 5.2 LTS+** (`5.2.1 LTS` verified) for Stages 3–5 local geometry audit, baking, and rigging.

@@ -223,7 +223,8 @@ def stage_inputs(comfy_dir: Path, input_dir: Path, jobs: list[dict]) -> list[str
             dst_p = comfy_in / dst_name
             if not src_p.is_file():
                 raise FileNotFoundError(f"Missing mirror source image: {src_p}")
-            ImageOps.mirror(Image.open(src_p)).save(dst_p)
+            with Image.open(src_p) as src_im:
+                ImageOps.mirror(src_im).save(dst_p)
             staged.append(dst_name)
             print(f"[MIRROR] {src_name} -> {dst_name}", flush=True)
     return staged
@@ -244,7 +245,7 @@ def find_fresh_job_glb(search_root: Path, job_name: str, min_mtime: float) -> Pa
 
 
 def start_comfy_server(comfy_dir: Path, comfy_python: str, port: int, log_path: Path) -> tuple[subprocess.Popen, object]:
-    logf = open(log_path, "w")  # noqa: SIM115
+    logf = open(log_path, "w", encoding="utf-8")  # noqa: SIM115
     proc = subprocess.Popen(
         [comfy_python, "main.py", "--listen", "127.0.0.1", "--port", str(port), "--disable-auto-launch"],
         cwd=str(comfy_dir),
@@ -261,7 +262,7 @@ def start_comfy_server(comfy_dir: Path, comfy_python: str, port: int, log_path: 
             pass
         if proc.poll() is not None:
             logf.close()
-            print(log_path.read_text()[-4000:], flush=True)
+            print(log_path.read_text(encoding="utf-8", errors="replace")[-4000:], flush=True)
             raise RuntimeError("ComfyUI server exited prematurely!")
         time.sleep(2.0)
     proc.terminate()

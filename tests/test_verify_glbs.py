@@ -342,6 +342,7 @@ def test_verify_glbs_pure_lbs_joints1_tangents_org_leaks_and_prop_transforms(tmp
         ],
         capture_output=True,
         text=True,
+        encoding="utf-8",
     )
     assert ok_proc.returncode == 0, ok_proc.stderr
 
@@ -358,6 +359,7 @@ def test_verify_glbs_pure_lbs_joints1_tangents_org_leaks_and_prop_transforms(tmp
         ],
         capture_output=True,
         text=True,
+        encoding="utf-8",
     )
     assert missing_anim_proc.returncode != 0
     assert "Roar" in missing_anim_proc.stderr
@@ -374,6 +376,7 @@ def test_verify_glbs_pure_lbs_joints1_tangents_org_leaks_and_prop_transforms(tmp
         ],
         capture_output=True,
         text=True,
+        encoding="utf-8",
     )
     assert forbid_proc.returncode != 0
     assert "0 animations" in forbid_proc.stderr
@@ -427,6 +430,7 @@ def test_verify_glbs_pure_lbs_joints1_tangents_org_leaks_and_prop_transforms(tmp
         ],
         capture_output=True,
         text=True,
+        encoding="utf-8",
     )
     assert fail_track.returncode != 0
     assert "DEF-weapon_root" in fail_track.stderr
@@ -446,6 +450,7 @@ def test_verify_glbs_pure_lbs_joints1_tangents_org_leaks_and_prop_transforms(tmp
         ],
         capture_output=True,
         text=True,
+        encoding="utf-8",
     )
     assert ok_optout.returncode == 0, ok_optout.stderr
 
@@ -486,6 +491,7 @@ def test_verify_glbs_pure_lbs_joints1_tangents_org_leaks_and_prop_transforms(tmp
         ],
         capture_output=True,
         text=True,
+        encoding="utf-8",
     )
     assert fail_extent.returncode != 0
     assert "max extent" in fail_extent.stderr
@@ -503,6 +509,7 @@ def test_verify_glbs_pure_lbs_joints1_tangents_org_leaks_and_prop_transforms(tmp
         ],
         capture_output=True,
         text=True,
+        encoding="utf-8",
     )
     assert ok_extent_override.returncode == 0, ok_extent_override.stderr
 
@@ -520,6 +527,7 @@ def test_verify_glbs_pure_lbs_joints1_tangents_org_leaks_and_prop_transforms(tmp
         ],
         capture_output=True,
         text=True,
+        encoding="utf-8",
     )
     assert inv_bounds.returncode != 0
     assert "cannot exceed" in inv_bounds.stderr
@@ -538,6 +546,7 @@ def test_verify_glbs_pure_lbs_joints1_tangents_org_leaks_and_prop_transforms(tmp
         ],
         capture_output=True,
         text=True,
+        encoding="utf-8",
     )
     assert bad_exp_cli.returncode != 0
     assert "--expected-anims" in bad_exp_cli.stderr
@@ -555,6 +564,7 @@ def test_verify_glbs_pure_lbs_joints1_tangents_org_leaks_and_prop_transforms(tmp
         ],
         capture_output=True,
         text=True,
+        encoding="utf-8",
     )
     assert bad_track_cli.returncode != 0
     assert "--require-weapon-socket-track" in bad_track_cli.stderr
