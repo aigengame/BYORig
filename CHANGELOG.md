@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.1](https://github.com/aigengame/BYORig/compare/v0.3.0...v0.3.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* **ci:** Windows compatibility, Python 3.12 matrix & headless Blender 5.2 CI ([#30](https://github.com/aigengame/BYORig/issues/30)) ([7e2eb77](https://github.com/aigengame/BYORig/commit/7e2eb77df0b5e8cb1b06b6af03949722d3fbf738))
+
 ## [0.3.0](https://github.com/aigengame/BYORig/compare/v0.2.2...v0.3.0) (2026-12-08)
 
 
