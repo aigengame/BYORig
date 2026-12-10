@@ -82,11 +82,15 @@ def check_gpu() -> tuple[str, int]:
     gpu_raw = subprocess.check_output(
         ["nvidia-smi", "--query-gpu=name,memory.total,driver_version", "--format=csv,noheader"],
         text=True,
+        encoding="utf-8",
+        errors="replace",
     ).strip()
     vram_mb = int(
         subprocess.check_output(
             ["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         .strip()
         .splitlines()[0]
@@ -271,7 +275,7 @@ def start_comfy_server(comfy_dir: Path, comfy_python: str, port: int, log_path: 
     except subprocess.TimeoutExpired:
         proc.kill()
     logf.close()
-    print(log_path.read_text()[-4000:], flush=True)
+    print(log_path.read_text(encoding="utf-8", errors="replace")[-4000:], flush=True)
     raise RuntimeError("ComfyUI server failed to expose Pixal3DMultiViewConditioning within 180s!")
 
 

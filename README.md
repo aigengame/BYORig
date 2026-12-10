@@ -152,6 +152,8 @@ uv run --no-sync pytest -v
 
 # Optional: run end-to-end headless Blender 5.2 LTS integration tests (requires Blender 5.2+ on PATH or BLENDER_BIN)
 BYORIG_RUN_BLENDER_TESTS=1 uv run --no-sync pytest -v tests/test_blender_integration.py
+# Windows PowerShell:
+# $env:BYORIG_RUN_BLENDER_TESTS="1"; uv run --no-sync pytest -v tests/test_blender_integration.py
 ```
 
 Install **Blender 5.2 LTS+** (`5.2.1 LTS` verified) for Stages 3–5 local geometry audit, baking, and rigging.

@@ -18,6 +18,7 @@ jobs:
   lint-and-hygiene:
     name: Lint & Repo Hygiene
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
@@ -31,7 +32,7 @@ jobs:
       - name: Sync locked Core + dev dependencies (zero GPU / zero models)
         run: uv sync --locked --extra dev
 
-      - name: Run Ruff lint (guards py310 lower-bound syntax)
+      - name: Run Ruff lint (guards py310 syntax; runtime tested on Py 3.12)
         run: uv run --no-sync ruff check .
 
       - name: Run static, link, PNG chunk, sanitization & version SSOT checks
@@ -40,6 +41,7 @@ jobs:
   unit-tests:
     name: Contract & CPU Unit Tests (${{ matrix.os }}, Py 3.12)
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -57,12 +59,16 @@ jobs:
       - name: Sync locked Core + dev dependencies (zero GPU / zero Blender / zero model weights)
         run: uv sync --locked --extra dev
 
+      - name: Run repository hygiene checks on ${{ matrix.os }}
+        run: uv run --no-sync python scripts/ci/check_repo_hygiene.py
+
       - name: Run pure-Python contract, ORM & glTF unit tests
         run: uv run --no-sync pytest -v
 
   blender-integration:
     name: Headless Blender 5.2 LTS Integration (ubuntu-latest)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       BLENDER_VERSION: "5.2.1"
       BLENDER_SERIES: "5.2"
@@ -74,7 +80,7 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends \
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
             libgl1 libice6 libsm6 libx11-6 libxfixes3 libxi6 libxkbcommon0 libxrender1 libxxf86vm1
 
       - name: Cache Blender ${{ env.BLENDER_VERSION }} LTS
@@ -88,11 +94,14 @@ jobs:
         if: steps.cache-blender.outputs.cache-hit != 'true'
         shell: bash
         run: |
+          set -euo pipefail
           CACHE_DIR="${RUNNER_TEMP}/blender-${BLENDER_VERSION}-cache"
           STAGE_DIR="${CACHE_DIR}.tmp"
+          TARBALL="blender-${BLENDER_VERSION}-linux-x64.tar.xz"
+          TARBALL_PATH="${RUNNER_TEMP}/${TARBALL}"
+          trap 'rm -f "${TARBALL_PATH}"; rm -rf "${STAGE_DIR}"' EXIT
           rm -rf "${CACHE_DIR}" "${STAGE_DIR}"
           mkdir -p "${STAGE_DIR}"
-          TARBALL="blender-${BLENDER_VERSION}-linux-x64.tar.xz"
           MIRRORS=(
             "https://mirrors.ocf.berkeley.edu/blender/release/Blender${BLENDER_SERIES}"
             "https://ftp.nluug.nl/pub/graphics/blender/release/Blender${BLENDER_SERIES}"
@@ -101,22 +110,22 @@ jobs:
           DOWNLOADED=0
           for BASE_URL in "${MIRRORS[@]}"; do
             echo "Trying Blender mirror: ${BASE_URL}"
-            if curl -fsSL --retry 2 --retry-delay 3 -o "/tmp/${TARBALL}" "${BASE_URL}/${TARBALL}"; then
-              if printf '%s  /tmp/%s\n' "${BLENDER_SHA256}" "${TARBALL}" | sha256sum -c -; then
+            rm -f "${TARBALL_PATH}"
+            if curl -fsSL --connect-timeout 15 --max-time 180 --retry 2 --retry-delay 3 -o "${TARBALL_PATH}" "${BASE_URL}/${TARBALL}"; then
+              if printf '%s  %s\n' "${BLENDER_SHA256}" "${TARBALL_PATH}" | sha256sum -c -; then
                 DOWNLOADED=1
                 break
               fi
               echo "SHA-256 mismatch from mirror ${BASE_URL}, trying next..." >&2
-              rm -f "/tmp/${TARBALL}"
+              rm -f "${TARBALL_PATH}"
             fi
           done
           if [ "${DOWNLOADED}" -ne 1 ]; then
             echo "Failed to download and verify ${TARBALL} from all official Blender mirrors" >&2
             exit 1
           fi
-          tar -xJf "/tmp/${TARBALL}" -C "${STAGE_DIR}" --strip-components=1
+          tar -xJf "${TARBALL_PATH}" -C "${STAGE_DIR}" --strip-components=1
           mv "${STAGE_DIR}" "${CACHE_DIR}"
-          rm -f "/tmp/${TARBALL}"
 
       - name: Verify headless Blender binary
         shell: bash
