@@ -313,7 +313,7 @@ uv run --no-sync python scripts/local/verify_glbs.py \
 
 **BYORig** is a stateless, asset-agnostic upstream pipeline governed by the canonical DDD domain glossary in **[`CONTEXT.md`](CONTEXT.md)** (Single Source of Truth for all BYORig domain terms and quality-gate names). Downstream game repositories integrate with BYORig through a **3-tier reuse model** symmetric with **[BYOMocap](https://github.com/aigengame/BYOMocap)**:
 
-1. **Tier 1 — Declarative CLI & Contracts (default)**: Keep pure JSON data (`AssetManifest`, `RigSpec`, `BakeProfile`) in your game repository and invoke BYORig CLIs as stateless build steps. Stage 5 emits a complete `RigProfile` (`root_ctrl`, `def_bones`, `ctrl_bones`/`ctrl_prefixes`, `weapon_spec`, `engine_contract`, plus optional `export_names` when declared in `RigSpec`) consumed directly by `verify_glbs.py --rig-profile` and BYOMocap with zero hand-maintained duplicates.
+1. **Tier 1 — Declarative CLI & Contracts (default)**: Keep pure JSON data (`AssetManifest`, `RigSpec`, `BakeProfile`) in your game repository and invoke BYORig CLIs as stateless build steps. Stage 5 emits a complete `RigProfile` (`root_ctrl`, 17-key biped `def_bones` / dynamic quadruped `def_bones`, 22-key canonical biped `ctrl_bones` / `ctrl_prefixes`, optional `clavicle_auto_bones`, `weapon_spec`, `engine_contract`, plus optional `export_names` when declared in `RigSpec`) consumed directly by `verify_glbs.py --rig-profile` and BYOMocap with zero hand-maintained duplicates.
 2. **Tier 2 — Stage 5 Strategy Plugins (`--plugin <module.py>`)**: Register custom `SkinningStrategy` or `Gate3AContract` entries via `register(registry)` without modifying BYORig source:
    ```python
    import rig_contract as rc
