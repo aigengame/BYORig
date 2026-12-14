@@ -15,6 +15,7 @@ Pure-Python contract helpers (`build_byomocap_rig_profile`, `write_rig_profile`,
 from __future__ import annotations
 
 import contextlib
+from decimal import Decimal, InvalidOperation, ROUND_DOWN
 import importlib.util
 import json
 import math
@@ -29,7 +30,7 @@ DEFAULT_PURE_LBS_MAX_WEIGHTS = 4
 DEFAULT_WEAPON_RAIL_SLIDE_RATIO = 0.45  # Default symmetric rail half-span ratio when rail_bounds_y is omitted
 MAX_WEAPON_RAIL_SLIDE_RATIO = 0.50  # Maximum symmetric ratio (cannot exceed weapon half-length)
 MIN_WEAPON_REST_AXIS_LEN_M = 1e-3  # Minimum distance (m) between rest_head and rest_tail (matches audit_topology.py)
-WEAPON_RAIL_DERIVED_DECIMALS = 4  # Rounding precision for ratio-derived rail_bounds_y
+WEAPON_RAIL_DERIVED_QUANT = Decimal("0.0001")  # Floor-quantization step (0.1 mm) for ratio-derived rail_bounds_y (guarantees 2 * half <= length_m)
 WEAPON_RAIL_LOCAL_DECIMALS = 6  # Rounding precision for rest-offset-compensated LOCAL LIMIT_LOCATION Y bounds
 WEAPON_RAIL_SPAN_EPS_M = 1e-6  # Float comparison tolerance when checking rail_bounds_y span <= length_m
 
@@ -211,77 +212,82 @@ def _validate_vec3_finite(val: Any, field_name: str) -> tuple[float, float, floa
 
 
 def validate_weapon_rest_axis(
-    ws: dict[str, Any],
+    ws: Any,
     *,
     source: str = "RigSpec",
 ) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
     """Validate `weapon_spec.rest_head` and `rest_tail` (`RigSpec`-only) and reject degenerate axes fail-closed."""
-    head = _validate_vec3_finite(_require_weapon_field(ws, "rest_head", source=source), "weapon_spec.rest_head")
-    tail = _validate_vec3_finite(_require_weapon_field(ws, "rest_tail", source=source), "weapon_spec.rest_tail")
-    axis_len = math.sqrt(
-        (tail[0] - head[0]) ** 2 + (tail[1] - head[1]) ** 2 + (tail[2] - head[2]) ** 2
-    )
-    if axis_len < MIN_WEAPON_REST_AXIS_LEN_M:
+    ws_clean = validate_weapon_spec_keys(ws, source=source)
+    head = _validate_vec3_finite(_require_weapon_field(ws_clean, "rest_head", source=source), "weapon_spec.rest_head")
+    tail = _validate_vec3_finite(_require_weapon_field(ws_clean, "rest_tail", source=source), "weapon_spec.rest_tail")
+    axis_len = math.dist(head, tail)
+    if not math.isfinite(axis_len) or axis_len < MIN_WEAPON_REST_AXIS_LEN_M:
         raise ValueError(
-            f"Degenerate weapon rest axis in {source}: ||rest_tail - rest_head|| = {axis_len:.6f} m "
-            f"< {MIN_WEAPON_REST_AXIS_LEN_M} m (rest_head={head}, rest_tail={tail})."
+            f"Degenerate or non-finite weapon rest axis in {source}: ||rest_tail - rest_head|| = {axis_len} m "
+            f"(minimum {MIN_WEAPON_REST_AXIS_LEN_M} m; rest_head={head}, rest_tail={tail})."
         )
     return head, tail
 
 
-def resolve_weapon_rail_bounds(ws: dict[str, Any], *, source: str = "") -> tuple[float, float]:
+def resolve_weapon_rail_bounds(ws: Any, *, source: str = "") -> tuple[float, float]:
     """Resolve and validate `(rail_min_m, rail_max_m)` in `CTRL-weapon` space from an armed `weapon_spec`.
 
     Requires explicit `length_m` and `grip_l_rest_offset_y` (zero hardcoded asset fallbacks).
     Supports either explicit `rail_bounds_y: [min_m, max_m]` (including asymmetric polearms where
     `max_m - min_m <= length_m`) OR optional `rail_slide_ratio` in `(0.0, 0.5]` (defaulting to
-    `DEFAULT_WEAPON_RAIL_SLIDE_RATIO`). Supplying both keys or explicit `null` fails closed.
+    `DEFAULT_WEAPON_RAIL_SLIDE_RATIO`, floor-quantized to 0.1 mm so `2 * half <= length_m`).
+    Supplying both keys or explicit `null` fails closed.
     """
+    ws_clean = validate_weapon_spec_keys(ws, source=source)
     length_m = _validate_finite_float(
-        _require_weapon_field(ws, "length_m", source=source), "weapon_spec.length_m", positive=True
+        _require_weapon_field(ws_clean, "length_m", source=source), "weapon_spec.length_m", positive=True
     )
     grip_l_off = _validate_finite_float(
-        _require_weapon_field(ws, "grip_l_rest_offset_y", source=source),
+        _require_weapon_field(ws_clean, "grip_l_rest_offset_y", source=source),
         "weapon_spec.grip_l_rest_offset_y",
         positive=False,
     )
-    has_bounds = "rail_bounds_y" in ws
-    has_ratio = "rail_slide_ratio" in ws
+    has_bounds = "rail_bounds_y" in ws_clean
+    has_ratio = "rail_slide_ratio" in ws_clean
     if has_bounds and has_ratio:
         raise ValueError(
             "weapon_spec cannot specify both 'rail_bounds_y' and 'rail_slide_ratio'; provide at most one."
         )
 
     if has_bounds:
-        raw_bounds = ws["rail_bounds_y"]
+        raw_bounds = ws_clean["rail_bounds_y"]
         if not isinstance(raw_bounds, (list, tuple)) or len(raw_bounds) != 2:
             raise ValueError(
                 f"weapon_spec.rail_bounds_y must be a 2-element [min_m, max_m] sequence, got {raw_bounds!r}"
             )
         min_m = _validate_finite_float(raw_bounds[0], "weapon_spec.rail_bounds_y[0]")
         max_m = _validate_finite_float(raw_bounds[1], "weapon_spec.rail_bounds_y[1]")
-        if not (min_m < max_m):
-            raise ValueError(f"weapon_spec.rail_bounds_y must satisfy min_m < max_m, got [{min_m}, {max_m}].")
-        if max_m - min_m > length_m + WEAPON_RAIL_SPAN_EPS_M:
-            raise ValueError(
-                f"weapon_spec.rail_bounds_y span ({max_m - min_m:.6f} m) exceeds weapon_spec.length_m ({length_m} m)."
-            )
     else:
         if has_ratio:
-            ratio = _validate_finite_float(ws["rail_slide_ratio"], "weapon_spec.rail_slide_ratio", positive=True)
+            ratio = _validate_finite_float(ws_clean["rail_slide_ratio"], "weapon_spec.rail_slide_ratio", positive=True)
             if ratio > MAX_WEAPON_RAIL_SLIDE_RATIO:
                 raise ValueError(
                     f"weapon_spec.rail_slide_ratio must lie in (0.0, {MAX_WEAPON_RAIL_SLIDE_RATIO}], got {ratio}."
                 )
         else:
             ratio = DEFAULT_WEAPON_RAIL_SLIDE_RATIO
-        half = round(length_m * ratio, WEAPON_RAIL_DERIVED_DECIMALS)
-        min_m, max_m = -half, +half
-        if not (min_m < max_m):
-            raise ValueError(
-                f"Derived weapon_spec.rail_bounds_y is degenerate ([{min_m}, {max_m}]) for length_m={length_m}."
+        try:
+            half = float(
+                (Decimal(str(length_m)) * Decimal(str(ratio))).quantize(
+                    WEAPON_RAIL_DERIVED_QUANT, rounding=ROUND_DOWN
+                )
             )
+        except InvalidOperation:
+            half = length_m * ratio
+        min_m, max_m = -half, +half
 
+    if not (min_m < max_m):
+        raise ValueError(f"weapon_spec.rail_bounds_y must satisfy min_m < max_m, got [{min_m}, {max_m}].")
+    span = max_m - min_m
+    if not math.isfinite(span) or span > length_m + WEAPON_RAIL_SPAN_EPS_M:
+        raise ValueError(
+            f"weapon_spec.rail_bounds_y span ({span} m) exceeds weapon_spec.length_m ({length_m} m)."
+        )
     if not (min_m <= 0.0 <= max_m):
         raise ValueError(
             f"weapon_spec.rail_bounds_y [{min_m}, {max_m}] must contain right-grip rest origin 0.0."
@@ -291,6 +297,31 @@ def resolve_weapon_rail_bounds(ws: dict[str, Any], *, source: str = "") -> tuple
             f"weapon_spec.grip_l_rest_offset_y ({grip_l_off}) must lie within rail_bounds_y [{min_m}, {max_m}]."
         )
     return min_m, max_m
+
+
+def resolve_armed_weapon_spec(ws: Any, *, source: str = "") -> dict[str, Any]:
+    """Validate and resolve the shared armed `weapon_spec` scalars and `rail_bounds_y` once."""
+    ws_clean = validate_weapon_spec_keys(ws, source=source)
+    length_m = _validate_finite_float(
+        _require_weapon_field(ws_clean, "length_m", source=source), "weapon_spec.length_m", positive=True
+    )
+    grip_radius_m = _validate_finite_float(
+        _require_weapon_field(ws_clean, "grip_radius_m", source=source),
+        "weapon_spec.grip_radius_m",
+        positive=True,
+    )
+    grip_l_rest_offset_y = _validate_finite_float(
+        _require_weapon_field(ws_clean, "grip_l_rest_offset_y", source=source),
+        "weapon_spec.grip_l_rest_offset_y",
+        positive=False,
+    )
+    rail_min_m, rail_max_m = resolve_weapon_rail_bounds(ws_clean, source=source)
+    return {
+        "length_m": length_m,
+        "grip_radius_m": grip_radius_m,
+        "grip_l_rest_offset_y": grip_l_rest_offset_y,
+        "rail_bounds_y": (rail_min_m, rail_max_m),
+    }
 
 
 def compute_grip_local_y_bounds(
@@ -311,10 +342,14 @@ def compute_grip_local_y_bounds(
     if not (rail_min_m < rail_max_m):
         raise ValueError(f"rail_bounds_y must satisfy min_m < max_m, got [{rail_min_m}, {rail_max_m}].")
     clean_off = _validate_finite_float(rest_offset_y, "rest_offset_y")
-    return (
-        round(rail_min_m - clean_off, WEAPON_RAIL_LOCAL_DECIMALS),
-        round(rail_max_m - clean_off, WEAPON_RAIL_LOCAL_DECIMALS),
-    )
+    lo = round(rail_min_m - clean_off, WEAPON_RAIL_LOCAL_DECIMALS)
+    hi = round(rail_max_m - clean_off, WEAPON_RAIL_LOCAL_DECIMALS)
+    if not (math.isfinite(lo) and math.isfinite(hi)):
+        raise ValueError(
+            f"Computed LOCAL Y bounds overflowed float range: [{lo}, {hi}] for rail_bounds_y={rail_bounds_y!r}, "
+            f"rest_offset_y={clean_off!r}."
+        )
+    return lo, hi
 
 
 def check_blender_version(min_version: tuple[int, int, int] = (5, 2, 0)) -> None:
@@ -407,27 +442,15 @@ def build_byomocap_rig_profile(
         }
 
     if weapon_enabled:
-        length_m = _validate_finite_float(
-            _require_weapon_field(ws, "length_m", source="RigProfile"), "weapon_spec.length_m", positive=True
-        )
-        grip_radius_m = _validate_finite_float(
-            _require_weapon_field(ws, "grip_radius_m", source="RigProfile"),
-            "weapon_spec.grip_radius_m",
-            positive=True,
-        )
-        grip_l_rest_offset_y = _validate_finite_float(
-            _require_weapon_field(ws, "grip_l_rest_offset_y", source="RigProfile"),
-            "weapon_spec.grip_l_rest_offset_y",
-            positive=False,
-        )
-        rail_min_m, rail_max_m = resolve_weapon_rail_bounds(ws, source="RigProfile")
+        armed = resolve_armed_weapon_spec(ws, source="RigProfile")
+        rail_min_m, rail_max_m = armed["rail_bounds_y"]
         profile["weapon_spec"] = {
             "enabled": True,
             "weapon_socket": weapon_socket,
             "parent_bone": ws.get("parent_bone") or "DEF-spine.001",
-            "length_m": length_m,
-            "grip_radius_m": grip_radius_m,
-            "grip_l_rest_offset_y": grip_l_rest_offset_y,
+            "length_m": armed["length_m"],
+            "grip_radius_m": armed["grip_radius_m"],
+            "grip_l_rest_offset_y": armed["grip_l_rest_offset_y"],
             "rail_bounds_y": [rail_min_m, rail_max_m],
             "ctrl_weapon_bone": ws.get("ctrl_weapon_bone") or "CTRL-weapon",
             "mch_grip_r_bone": ws.get("mch_grip_r_bone") or "MCH-grip.R",

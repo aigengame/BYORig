@@ -162,7 +162,7 @@ def read_finger_bones_from_donor(donor_blend: str | Path, wrist_l: Vector, donor
 def build_dual_layer_biped_armature(spec: dict, finger_bones: dict | None = None):
     """Build landmark-driven Dual-Layer Biped Armature (`DEF-*` pure tree + `CTRL/MCH` control/IK layer)."""
     lm = {k: Vector(v) for k, v in spec["landmarks"].items()}
-    ws = spec.get("weapon_spec", {})
+    ws = rc.validate_weapon_spec_keys(spec.get("weapon_spec"), source="RigSpec")
     archetype = spec.get("archetype", "biped_weapon")
     weapon_enabled = ws.get("enabled")
     if weapon_enabled is None:
@@ -181,7 +181,6 @@ def build_dual_layer_biped_armature(spec: dict, finger_bones: dict | None = None
     shoulder_push_m = round(arm_len * 0.0215, 4)
     elbow_push_m = round(arm_len * 0.0268, 4)
 
-    ws = rc.validate_weapon_spec_keys(ws, source="RigSpec")
     w_bone = str(ws.get("weapon_socket") or "DEF-weapon_root")
     w_parent = str(ws.get("parent_bone") or "DEF-spine.001")
     ctrl_weapon_bn = str(ws.get("ctrl_weapon_bone") or "CTRL-weapon")
@@ -194,19 +193,11 @@ def build_dual_layer_biped_armature(spec: dict, finger_bones: dict | None = None
     weapon_rest_head: tuple[float, float, float] | None = None
     weapon_rest_tail: tuple[float, float, float] | None = None
     if weapon_enabled:
-        weapon_len_m = rc._validate_finite_float(
-            rc._require_weapon_field(ws, "length_m", source="RigSpec"), "weapon_spec.length_m", positive=True
-        )
-        rc._validate_finite_float(
-            rc._require_weapon_field(ws, "grip_radius_m", source="RigSpec"), "weapon_spec.grip_radius_m", positive=True
-        )
-        grip_l_off = rc._validate_finite_float(
-            rc._require_weapon_field(ws, "grip_l_rest_offset_y", source="RigSpec"),
-            "weapon_spec.grip_l_rest_offset_y",
-            positive=False,
-        )
+        armed = rc.resolve_armed_weapon_spec(ws, source="RigSpec")
+        weapon_len_m = armed["length_m"]
+        grip_l_off = armed["grip_l_rest_offset_y"]
+        rail_bounds_y = armed["rail_bounds_y"]
         weapon_rest_head, weapon_rest_tail = rc.validate_weapon_rest_axis(ws, source="RigSpec")
-        rail_bounds_y = rc.resolve_weapon_rail_bounds(ws, source="RigSpec")
         grip_vis_len = round(
             min(
                 MCH_GRIP_DISPLAY_LEN_MAX_M,
@@ -947,15 +938,12 @@ def main() -> None:
                 stored_arch = str(arm_obj.get("byorig_archetype") or "").strip()
                 probe_sock = stored_sock or "DEF-weapon_root"
                 has_weapon_sock = any(b.name == probe_sock and b.use_deform for b in arm_obj.data.bones)
-                if stored_arch.startswith("biped"):
-                    archetype = stored_arch
-                else:
-                    archetype = "biped_weapon" if has_weapon_sock else "biped_unarmed"
                 if has_weapon_sock:
                     raise ValueError(
-                        f"Armed armature {arm_obj.name!r} (weapon socket {probe_sock!r}) requires "
-                        f"--rig-profile or --rig-spec when emitting RigProfile via --audit-rom-only --profile-out."
+                        f"Armed armature {arm_obj.name!r} (weapon socket {probe_sock!r}) requires weapon_spec "
+                        f"via --rig-profile or --rig-spec when emitting RigProfile via --audit-rom-only --profile-out."
                     )
+                archetype = stored_arch if stored_arch.startswith("biped") else "biped_unarmed"
                 ws_meta = {"enabled": False}
             prof = rc.extract_armature_rig_profile(
                 arm_obj,
