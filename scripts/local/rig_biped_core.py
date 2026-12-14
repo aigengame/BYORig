@@ -29,6 +29,12 @@ if SCRIPT_DIR not in sys.path:
 import audit_topology as topo_mod  # noqa: E402
 import rig_contract as rc  # noqa: E402
 
+# Blender viewport display length constants for `MCH-grip` helper bones (visual only; never exported)
+MCH_GRIP_DISPLAY_LEN_MIN_M = 0.05  # Minimum helper bone display length (m)
+MCH_GRIP_DISPLAY_LEN_MAX_M = 0.12  # Maximum helper bone display length (m)
+MCH_GRIP_DISPLAY_LEN_RATIO = 0.08  # Helper bone display length relative to weapon_spec.length_m
+MCH_GRIP_DISPLAY_LEN_DECIMALS = 4  # Rounding precision for viewport helper bone length
+
 BIPED_RIG_REQUIRED_LANDMARKS: tuple[str, ...] = (
     "root_head",
     "root_tail",
@@ -184,12 +190,30 @@ def build_dual_layer_biped_armature(spec: dict, finger_bones: dict | None = None
     weapon_len_m = 0.0
     grip_l_off = 0.0
     grip_vis_len = 0.0
+    rail_bounds_y: tuple[float, float] = (0.0, 0.0)
+    weapon_rest_head: tuple[float, float, float] | None = None
+    weapon_rest_tail: tuple[float, float, float] | None = None
     if weapon_enabled:
-        weapon_len_m = rc._validate_finite_float(ws.get("length_m", 2.14), "weapon_spec.length_m", positive=True)
-        grip_l_off = rc._validate_finite_float(
-            ws.get("grip_l_rest_offset_y", 0.28), "weapon_spec.grip_l_rest_offset_y", positive=False
+        weapon_len_m = rc._validate_finite_float(
+            rc._require_weapon_field(ws, "length_m", source="RigSpec"), "weapon_spec.length_m", positive=True
         )
-        grip_vis_len = round(min(0.12, max(0.05, max(0.20, weapon_len_m) * 0.08)), 4)
+        rc._validate_finite_float(
+            rc._require_weapon_field(ws, "grip_radius_m", source="RigSpec"), "weapon_spec.grip_radius_m", positive=True
+        )
+        grip_l_off = rc._validate_finite_float(
+            rc._require_weapon_field(ws, "grip_l_rest_offset_y", source="RigSpec"),
+            "weapon_spec.grip_l_rest_offset_y",
+            positive=False,
+        )
+        weapon_rest_head, weapon_rest_tail = rc.validate_weapon_rest_axis(ws, source="RigSpec")
+        rail_bounds_y = rc.resolve_weapon_rail_bounds(ws, source="RigSpec")
+        grip_vis_len = round(
+            min(
+                MCH_GRIP_DISPLAY_LEN_MAX_M,
+                max(MCH_GRIP_DISPLAY_LEN_MIN_M, weapon_len_m * MCH_GRIP_DISPLAY_LEN_RATIO),
+            ),
+            MCH_GRIP_DISPLAY_LEN_DECIMALS,
+        )
 
     if finger_bones is None:
         finger_bones = build_procedural_finger_bones(wrist_l, elbow_l, hand_scale=float(spec.get("hand_scale", 1.0)))
@@ -273,9 +297,8 @@ def build_dual_layer_biped_armature(spec: dict, finger_bones: dict | None = None
 
     # Create optional WeaponSocket bone AFTER all anatomical DEF-* bones exist so any parent_bone (e.g. DEF-hand.R) works
     if weapon_enabled:
-        w_head = Vector(ws.get("rest_head", [-0.26, -0.25, 1.00]))
-        w_tail = Vector(ws.get("rest_tail", [-0.26, -0.55, 1.05]))
-        add_edit_bone(eb, w_bone, w_head, w_tail, w_parent, True)
+        assert weapon_rest_head is not None and weapon_rest_tail is not None
+        add_edit_bone(eb, w_bone, Vector(weapon_rest_head), Vector(weapon_rest_tail), w_parent, True)
 
     # LAYER 2: `CTRL-*` & `MCH-*` CONTROL & MECHANISM LAYER (`use_deform = False`)
     for bn, par in (
@@ -350,7 +373,7 @@ def build_dual_layer_biped_armature(spec: dict, finger_bones: dict | None = None
     if weapon_enabled:
         copy_transforms(w_bone, ctrl_weapon_bn)
         for side, mch_bn, rest_y_off in (("L", mch_grip_l_bn, grip_l_off), ("R", mch_grip_r_bn, 0.0)):
-            _, min_y, max_y = rc.compute_weapon_rail_bounds(weapon_len_m, rest_y_off)
+            min_y, max_y = rc.compute_grip_local_y_bounds(rail_bounds_y, rest_y_off)
             c_lim = pb[mch_bn].constraints.new("LIMIT_LOCATION")
             c_lim.use_min_x = c_lim.use_max_x = True
             c_lim.min_x = c_lim.max_x = 0.0
@@ -928,11 +951,12 @@ def main() -> None:
                     archetype = stored_arch
                 else:
                     archetype = "biped_weapon" if has_weapon_sock else "biped_unarmed"
-                ws_meta = (
-                    {"enabled": True, "weapon_socket": probe_sock}
-                    if has_weapon_sock
-                    else {"enabled": False}
-                )
+                if has_weapon_sock:
+                    raise ValueError(
+                        f"Armed armature {arm_obj.name!r} (weapon socket {probe_sock!r}) requires "
+                        f"--rig-profile or --rig-spec when emitting RigProfile via --audit-rom-only --profile-out."
+                    )
+                ws_meta = {"enabled": False}
             prof = rc.extract_armature_rig_profile(
                 arm_obj,
                 name=Path(args.profile_out).stem,

@@ -340,18 +340,23 @@ def test_biped_cage_uv_rig_gate3a_and_gate3b_closed_loop(blender_bin: str, tmp_p
     assert gate3b["model"]["pure_lbs_4weights_ok"] is True
     assert gate3b["model"]["weapon_socket"] == "DEF-weapon_root"
 
-    # 7. Empirical weapon-rail LIMIT_LOCATION parity check (Issue #35):
-    #    MCH-grip.L must compensate for grip_l_rest_offset_y so both grips clamp to exact
-    #    symmetric [-rail_slide_limit, +rail_slide_limit] in CTRL-weapon space without clipping s_L = -0.82 m.
+    # 7. Empirical weapon-rail LIMIT_LOCATION parity check (Issues #35 & #38):
+    #    RigProfile emits resolved rail_bounds_y; MCH-grip.L compensates for grip_l_rest_offset_y
+    #    so both grips clamp to exact [rail_min, rail_max] in CTRL-weapon space without clipping s_L = -0.82 m.
     if str(SCRIPTS_LOCAL) not in sys.path:
         sys.path.insert(0, str(SCRIPTS_LOCAL))
     import rig_contract as rc
 
     ws = profile["weapon_spec"]
     expected_grip_l_off = float(ws["grip_l_rest_offset_y"])
-    expected_limit, _, _ = rc.compute_weapon_rail_bounds(float(ws["length_m"]), expected_grip_l_off)
+    rail_min, rail_max = rc.resolve_weapon_rail_bounds(ws)
+    assert ws["rail_bounds_y"] == [rail_min, rail_max]
+    assert "rail_slide_ratio" not in ws
+    assert "rest_head" not in ws and "rest_tail" not in ws
     assert expected_grip_l_off == pytest.approx(0.28)
-    assert expected_limit == pytest.approx(0.963)
+    assert (rail_min, rail_max) == (pytest.approx(-0.963), pytest.approx(0.963))
+    exp_r_min_y, exp_r_max_y = rc.compute_grip_local_y_bounds((rail_min, rail_max), 0.0)
+    exp_l_min_y, exp_l_max_y = rc.compute_grip_local_y_bounds((rail_min, rail_max), expected_grip_l_off)
     rail_check_script = tmp_path / "check_weapon_rail_bounds.py"
     rail_check_script.write_text(
         f"""import math, bpy
@@ -361,23 +366,24 @@ arm = bpy.data.objects[{profile["armature_name"]!r}]
 pb_w = arm.pose.bones[{ws["ctrl_weapon_bone"]!r}]
 pb_r = arm.pose.bones[{ws["mch_grip_r_bone"]!r}]
 pb_l = arm.pose.bones[{ws["mch_grip_l_bone"]!r}]
-limit = {expected_limit!r}
+rail_min = {rail_min!r}
+rail_max = {rail_max!r}
 grip_l_off = {expected_grip_l_off!r}
-probe = limit + abs(grip_l_off) + 1.0
+probe = max(abs(rail_min), abs(rail_max)) + abs(grip_l_off) + 1.0
 
 # Pose CTRL-weapon non-trivially to verify space-invariant CTRL-weapon local clamping
 pb_w.location = Vector((0.35, -0.20, 0.45))
 pb_w.rotation_euler = (math.radians(32.0), math.radians(-18.0), math.radians(55.0))
 
-for pb_g, rest_off in ((pb_r, 0.0), (pb_l, grip_l_off)):
+for pb_g, exp_lo, exp_hi in ((pb_r, {exp_r_min_y!r}, {exp_r_max_y!r}), (pb_l, {exp_l_min_y!r}, {exp_l_max_y!r})):
     c_lim = next((c for c in pb_g.constraints if c.type == "LIMIT_LOCATION"), None)
     assert c_lim is not None, f"Missing LIMIT_LOCATION on {{pb_g.name}}"
     assert c_lim.owner_space == "LOCAL"
     assert c_lim.use_min_x and c_lim.use_max_x and abs(c_lim.min_x) < 1e-6 and abs(c_lim.max_x) < 1e-6
     assert c_lim.use_min_z and c_lim.use_max_z and abs(c_lim.min_z) < 1e-6 and abs(c_lim.max_z) < 1e-6
     assert c_lim.use_min_y and c_lim.use_max_y
-    assert abs(c_lim.min_y - (-limit - rest_off)) < 1e-5, (pb_g.name, c_lim.min_y, -limit - rest_off)
-    assert abs(c_lim.max_y - (+limit - rest_off)) < 1e-5, (pb_g.name, c_lim.max_y, +limit - rest_off)
+    assert abs(c_lim.min_y - exp_lo) < 1e-5, (pb_g.name, c_lim.min_y, exp_lo)
+    assert abs(c_lim.max_y - exp_hi) < 1e-5, (pb_g.name, c_lim.max_y, exp_hi)
 
 def _eval_in_weapon_space(pb_g, loc_vec):
     pb_g.location = Vector(loc_vec)
@@ -395,12 +401,12 @@ p_l_rear = _eval_in_weapon_space(pb_l, (0.15, -0.82 - grip_l_off, -0.20))
 assert abs(p_l_rear.x) < 1e-4 and abs(p_l_rear.z) < 1e-4, p_l_rear
 assert abs(p_l_rear.y - (-0.82)) < 1e-4, f"Rear grip s_L=-0.82 clipped: {{p_l_rear.y}}"
 
-# Symmetric clamping at both ends of [-limit, +limit] in CTRL-weapon space
+# Exact clamping at both ends of [rail_min, rail_max] in CTRL-weapon space
 for pb_g in (pb_r, pb_l):
     p_lo = _eval_in_weapon_space(pb_g, (0.25, -probe, -0.30))
     p_hi = _eval_in_weapon_space(pb_g, (-0.25, +probe, +0.30))
-    assert abs(p_lo.x) < 1e-4 and abs(p_lo.z) < 1e-4 and abs(p_lo.y - (-limit)) < 1e-4, (pb_g.name, p_lo)
-    assert abs(p_hi.x) < 1e-4 and abs(p_hi.z) < 1e-4 and abs(p_hi.y - (+limit)) < 1e-4, (pb_g.name, p_hi)
+    assert abs(p_lo.x) < 1e-4 and abs(p_lo.z) < 1e-4 and abs(p_lo.y - rail_min) < 1e-4, (pb_g.name, p_lo)
+    assert abs(p_hi.x) < 1e-4 and abs(p_hi.z) < 1e-4 and abs(p_hi.y - rail_max) < 1e-4, (pb_g.name, p_hi)
 
 print("WEAPON_RAIL_BOUNDS_OK=1", flush=True)
 """,
@@ -408,6 +414,26 @@ print("WEAPON_RAIL_BOUNDS_OK=1", flush=True)
     )
     rail_proc = _run_blender(blender_bin, [str(rigged_blend), "-P", str(rail_check_script)])
     assert "WEAPON_RAIL_BOUNDS_OK=1" in rail_proc.stdout
+
+    # 8. Fail-closed check (Issue #38): armed --audit-rom-only --profile-out without --rig-profile/--rig-spec must fail
+    fail_prof = tmp_path / "should_not_exist.json"
+    fail_proc = _run_blender(
+        blender_bin,
+        [
+            "-P",
+            str(SCRIPTS_LOCAL / "rig_biped_core.py"),
+            "--",
+            "--audit-rom-only",
+            "--blend-in",
+            str(rigged_blend),
+            "--profile-out",
+            str(fail_prof),
+        ],
+        check=False,
+    )
+    assert fail_proc.returncode != 0
+    assert "--rig-profile or --rig-spec" in (fail_proc.stdout + fail_proc.stderr)
+    assert not fail_prof.exists()
 
 
 def test_quadruped_cage_rig_gate3a_and_gate3b_closed_loop(blender_bin: str, tmp_path: Path) -> None:
