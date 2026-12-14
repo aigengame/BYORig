@@ -41,7 +41,7 @@ import contract_schemas as cs  # noqa: E402
 import rig_contract as rc  # noqa: E402
 from build_quadruped_cage import _sample_polyline  # noqa: E402
 
-# Quadruped metarig & Pure-LBS structural constants (policy defaults live in `rig_contract.py`)
+# Quadruped metarig & Pure-LBS structural constants (policy defaults live in `contract_schemas.py`)
 MIN_EDIT_BONE_LEN_M = 1e-4  # Minimum non-degenerate Blender EditBone length (m)
 FALLBACK_EDIT_BONE_LEN_M = 0.05  # Fallback -Y tail offset (m) if head == tail
 MIN_TORSO_LEN_M = 0.2  # Lower bound (m) on torso span for fallback DEF-root sizing
@@ -103,7 +103,7 @@ def _mir_x(v: Vector, sgn: float) -> Vector:
 def build_quadruped_metarig(spec: dict):
     """Build a clean procedural Rigify Meta-Rig directly from a validated quadruped spec dict."""
     lm = {k: Vector(v) for k, v in spec["landmarks"].items()}
-    mech = cs.QuadrupedRigMechanics.from_dict(spec.get("rig_mechanics"), source="RigSpec")
+    mech = cs.QuadrupedRigMechanics.from_rig_spec(spec, source="RigSpec")
     tail_segs = int(spec["tail_segments"])
 
     arm_data = bpy.data.armatures.new("BYORig_QuadMeta")
@@ -279,7 +279,7 @@ def _add_rot_diff_push_driver(
 def postprocess_quadruped_rig(rig, spec: dict) -> dict:
     """Convert raw Rigify output into a 100% Pure-DEF, Pure-LBS game-ready quadruped armature."""
     lm = {k: Vector(v) for k, v in spec["landmarks"].items()}
-    mech = cs.QuadrupedRigMechanics.from_dict(spec.get("rig_mechanics"), source="RigSpec")
+    mech = cs.QuadrupedRigMechanics.from_rig_spec(spec, source="RigSpec")
     stance = spec["stance"]
     torso_len = max(MIN_TORSO_LEN_M, (lm["hips"] - lm["chest_front"]).length)
     root_z = lm.get("root_head", Vector((0.0, 0.0, 0.0))).z
@@ -542,7 +542,7 @@ def build_quadruped_rom_action(rig, spec: dict):
             if f"ear.{s}" in pb:
                 key_ctrls.append(f"ear.{s}")
         tail_ctrls = sorted(
-            [b.name for b in pb if b.name.startswith("tail.") and b.name[5:].isdigit()],
+            [b.name for b in pb if b.name.startswith("tail.") and b.name.removeprefix("tail.").isdigit()],
         )
         key_ctrls.extend(tail_ctrls)
 
@@ -1035,7 +1035,7 @@ def main() -> None:
             ap.error("--audit-rom-only requires --blend-in")
         spec_for_audit = topo_mod.load_quadruped_spec(args.rig_spec) if args.rig_spec else None
         if spec_for_audit is not None:
-            cs.QuadrupedRigMechanics.from_dict(spec_for_audit.get("rig_mechanics"), source=str(args.rig_spec))
+            cs.QuadrupedRigMechanics.from_rig_spec(spec_for_audit, source=str(args.rig_spec))
         audit_ctx = rc.resolve_audit_rom_context(
             default_archetype="quadruped",
             rig_profile_path=args.rig_profile or None,
@@ -1111,7 +1111,7 @@ def main() -> None:
         raise ValueError(f"--glb-out must end with .glb, got {Path(args.glb_out).suffix!r}")
 
     spec = topo_mod.load_quadruped_spec(args.rig_spec)
-    cs.QuadrupedRigMechanics.from_dict(spec.get("rig_mechanics"), source=str(args.rig_spec))
+    cs.QuadrupedRigMechanics.from_rig_spec(spec, source=str(args.rig_spec))
     if args.blend_in:
         bpy.ops.wm.open_mainfile(filepath=args.blend_in)
     else:

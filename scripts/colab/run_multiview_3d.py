@@ -37,6 +37,7 @@ VALID_ASSET_ROLES: tuple[str, ...] = cs.VALID_ASSET_ROLES
 NORM_DIM_EPS_M = 1e-4  # Floor denominator (m) avoiding division by zero during metric scaling
 BYTES_PER_MB = 1e6  # Decimal megabyte divisor for GLB size telemetry
 METERS_TO_CM = 100.0  # Metric unit conversion (m -> cm)
+PERCENT_SCALE = 100.0  # Dimensionless ratio-to-percentage multiplier (%)
 HUMANOID_TORSO_Z_MIN_RATIO = 0.40  # Lower torso height fraction for L/R symmetry median
 HUMANOID_TORSO_Z_MAX_RATIO = 0.75  # Upper torso height fraction for L/R symmetry median
 HUMANOID_MIN_BAND_VERTS = 50  # Minimum vertex samples required in a torso/armpit slice
@@ -59,17 +60,6 @@ PIXAL3D_REQUIRED_VIEWS = 4  # Exact orthographic view count [front, left, back, 
 PIXAL3D_CROP_SIZE_PX = 1024  # Pixal3D ImageCropToMask & Save3DAdvanced preview resolution (px)
 PIXAL3D_CROP_PAD_FACTOR = 1.1  # Mask crop padding factor for multi-view conditioning
 TRELLIS2_MAX_AO_RES_PX = 2048  # Upper cap (px) on TRELLIS.2 BakeAmbientOcclusion resolution
-
-
-def validate_manifest_target_height_m(job: dict) -> float:
-    """Require an explicit finite positive non-bool `target_height_m` on every AssetManifest job."""
-    return cs.AssetManifestJob.from_dict(
-        {
-            "name": job.get("name", "<unnamed>"),
-            "asset_role": job.get("asset_role", "prop"),
-            "target_height_m": job.get("target_height_m"),
-        }
-    ).target_height_m
 
 
 def run(cmd: list[str], check: bool = True, cwd: str | None = None) -> subprocess.CompletedProcess:
@@ -249,19 +239,20 @@ def stage_models(
             raise
 
 
-def stage_inputs(comfy_dir: Path, input_dir: Path, jobs: list[dict]) -> list[str]:
-    """Copy ONLY view images explicitly referenced by `jobs` (plus mirror sources) into `comfy_dir/input`."""
+def stage_inputs(comfy_dir: Path, input_dir: Path, jobs: list[cs.AssetManifestJob]) -> list[str]:
+    """Copy ONLY view images explicitly referenced by typed `jobs` (plus mirror sources) into `comfy_dir/input`."""
     from PIL import Image, ImageOps
 
     comfy_in = comfy_dir / "input"
     comfy_in.mkdir(parents=True, exist_ok=True)
     needed: set[str] = set()
     for job in jobs:
-        mirror_targets = set((job.get("mirror_from") or {}).keys())
-        for v in job.get("views", []):
+        mirror_map = job.mirror_map
+        mirror_targets = set(mirror_map.keys())
+        for v in job.views:
             if v not in mirror_targets:
                 needed.add(v)
-        for src_name in (job.get("mirror_from") or {}).values():
+        for src_name in mirror_map.values():
             needed.add(src_name)
 
     staged: list[str] = []
@@ -273,7 +264,7 @@ def stage_inputs(comfy_dir: Path, input_dir: Path, jobs: list[dict]) -> list[str
         staged.append(fname)
 
     for job in jobs:
-        for dst_name, src_name in (job.get("mirror_from") or {}).items():
+        for dst_name, src_name in job.mirror_from:
             src_p = comfy_in / src_name
             dst_p = comfy_in / dst_name
             if not src_p.is_file():
@@ -497,7 +488,7 @@ def audit_glb(glb_path: Path, asset_role: str, target_height_m: float) -> dict:
         x_mid = float(np.median(torso[:, x_ax])) if len(torso) > HUMANOID_MIN_BAND_VERTS else float(np.median(v[:, x_ax]))
         l_max = float(v[:, x_ax].max() - x_mid)
         r_max = float(x_mid - v[:, x_ax].min())
-        sym_pct = abs(l_max - r_max) / max(l_max, r_max, NORM_DIM_EPS_M) * METERS_TO_CM
+        sym_pct = abs(l_max - r_max) / max(l_max, r_max, NORM_DIM_EPS_M) * PERCENT_SCALE
         armpit_gaps_cm = []
         for frac in HUMANOID_ARMPIT_HEIGHT_FRACS:
             h_m = target_h * frac
@@ -534,10 +525,13 @@ def main() -> None:
     args = ap.parse_args()
 
     manifest_data = json.loads(Path(args.manifest).read_text(encoding="utf-8"))
-    jobs = manifest_data["jobs"] if isinstance(manifest_data, dict) else manifest_data
+    raw_jobs = manifest_data["jobs"] if isinstance(manifest_data, dict) and "jobs" in manifest_data else manifest_data
+    if not isinstance(raw_jobs, list):
+        raise ValueError(f"AssetManifest {args.manifest} must be a JSON list of jobs or an object with a 'jobs' list.")
+    jobs = [cs.AssetManifestJob.from_dict(raw_job, require_views=True, source=str(args.manifest)) for raw_job in raw_jobs]
     if args.job_filter:
         allow = {s.strip() for s in args.job_filter.split(",") if s.strip()}
-        jobs = [j for j in jobs if j["name"] in allow]
+        jobs = [j for j in jobs if j.name in allow]
         if not jobs:
             raise ValueError(f"No job in {args.manifest} matched --job-filter={args.job_filter!r}")
 
@@ -566,8 +560,7 @@ def main() -> None:
         (out_dir / "node_schemas.json").write_text(json.dumps(node_sigs, indent=2, default=str), encoding="utf-8")
 
         audits: dict = {"gpu": gpu_raw, "vram_mb": vram_mb, "unet": unet_name, "assets": []}
-        for raw_job in jobs:
-            job = cs.AssetManifestJob.from_dict(raw_job, require_views=True, source=str(args.manifest))
+        for job in jobs:
             free_vram(args.port)
             prompt = build_pixal3d_multiview_prompt(
                 node_sigs,

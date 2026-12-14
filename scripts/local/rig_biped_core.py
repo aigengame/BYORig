@@ -36,7 +36,7 @@ MCH_GRIP_DISPLAY_LEN_MAX_M = 0.12  # Maximum helper bone display length (m)
 MCH_GRIP_DISPLAY_LEN_RATIO = 0.08  # Helper bone display length relative to weapon_spec.length_m
 MCH_GRIP_DISPLAY_LEN_DECIMALS = 4  # Rounding precision for viewport helper bone length
 
-# Biped edit-bone, IK geometry, and mechanical helper layout constants (policy defaults live in `rig_contract.py`)
+# Biped edit-bone, IK geometry, and mechanical helper layout constants (policy defaults live in `contract_schemas.py`)
 MIN_EDIT_BONE_LEN_M = 1e-4  # Minimum non-degenerate Blender EditBone length (m)
 FALLBACK_EDIT_BONE_LEN_M = 0.05  # Fallback +Z tail offset (m) if head == tail
 EXPECTED_FINGER_BONE_COUNT = 30  # Canonical 15-per-hand (5 fingers x 3 phalanges x L/R) DEF finger count
@@ -127,7 +127,7 @@ def load_biped_rig_spec(path: str | Path) -> dict:
     if raw.get("archetype") == "quadruped":
         raise ValueError("rig_biped_core.py received archetype='quadruped'; use rig_quadruped_core.py instead.")
     cs.WeaponSpec.validate_raw_dict(raw.get("weapon_spec"), source=str(p))
-    cs.BipedRigMechanics.from_dict(raw.get("rig_mechanics"), source=str(p))
+    cs.BipedRigMechanics.from_rig_spec(raw, source=str(p))
     # Enforce canonical coordinate & ordering invariants via shared validator
     topo_mod.load_biped_landmarks(p)
     lm = raw.get("landmarks") or {}
@@ -226,7 +226,7 @@ def build_dual_layer_biped_armature(spec: dict, finger_bones: dict | None = None
         require_rest_axis=True,
         source="RigSpec",
     )
-    mech = cs.BipedRigMechanics.from_dict(spec.get("rig_mechanics"), source="RigSpec")
+    mech = cs.BipedRigMechanics.from_rig_spec(spec, source="RigSpec")
     arm_name = spec.get("armature_name", "Character_Rig")
     arm_data_name = spec.get("armature_data_name", f"{arm_name}_Armature")
 

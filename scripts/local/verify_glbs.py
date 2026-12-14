@@ -350,13 +350,19 @@ def verify_static_prop(
     *,
     require_tangents: bool = False,
 ) -> dict:
-    if (
-        min_max_extent_m is not None
-        and max_max_extent_m is not None
-        and float(min_max_extent_m) > float(max_max_extent_m)
-    ):
+    min_ext = (
+        cs.validate_non_negative_float(min_max_extent_m, "min_max_extent_m")
+        if min_max_extent_m is not None
+        else None
+    )
+    max_ext_bound = (
+        cs.validate_non_negative_float(max_max_extent_m, "max_max_extent_m")
+        if max_max_extent_m is not None
+        else None
+    )
+    if min_ext is not None and max_ext_bound is not None and min_ext > max_ext_bound:
         raise ValueError(
-            f"Invalid prop extent bounds: min_max_extent_m ({min_max_extent_m}) > max_max_extent_m ({max_max_extent_m})."
+            f"Invalid prop extent bounds: min_max_extent_m ({min_ext}) > max_max_extent_m ({max_ext_bound})."
         )
     g = read_glb_json(path)
     meshes = g.get("meshes", [])
@@ -424,10 +430,10 @@ def verify_static_prop(
         raise AssertionError(f"Prop GLB {path.name} has no POSITION accessor bounds!")
     ext = [round(maxs[i] - mins[i], PROP_EXTENT_DECIMALS) for i in range(3)]
     max_ext = max(ext)
-    if min_max_extent_m is not None and max_ext < min_max_extent_m:
-        raise AssertionError(f"Prop {path.name} max extent {max_ext}m < min {min_max_extent_m}m")
-    if max_max_extent_m is not None and max_ext > max_max_extent_m:
-        raise AssertionError(f"Prop {path.name} max extent {max_ext}m > max {max_max_extent_m}m")
+    if min_ext is not None and max_ext < min_ext:
+        raise AssertionError(f"Prop {path.name} max extent {max_ext}m < min {min_ext}m")
+    if max_ext_bound is not None and max_ext > max_ext_bound:
+        raise AssertionError(f"Prop {path.name} max extent {max_ext}m > max {max_ext_bound}m")
 
     return {
         "file": str(path),
@@ -503,8 +509,16 @@ def main() -> None:
         ap.error("--expected-anims requires --anims or (--model with --allow-animations enabled).")
     if args.anims and require_weapon_socket_track and not weapon_socket:
         ap.error("--require-weapon-socket-track requires a non-empty --weapon-socket (or armed --rig-profile).")
-    if args.prop and min_max_extent is not None and max_max_extent is not None and min_max_extent > max_max_extent:
-        ap.error(f"--min-max-extent ({min_max_extent}) cannot exceed --max-max-extent ({max_max_extent}).")
+    if args.prop:
+        try:
+            if min_max_extent is not None:
+                min_max_extent = cs.validate_non_negative_float(min_max_extent, "--min-max-extent")
+            if max_max_extent is not None:
+                max_max_extent = cs.validate_non_negative_float(max_max_extent, "--max-max-extent")
+        except ValueError as exc:
+            ap.error(str(exc))
+        if min_max_extent is not None and max_max_extent is not None and min_max_extent > max_max_extent:
+            ap.error(f"--min-max-extent ({min_max_extent}) cannot exceed --max-max-extent ({max_max_extent}).")
 
     report: dict = {}
     if args.model:

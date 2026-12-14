@@ -321,7 +321,7 @@ uv run --no-sync python scripts/local/verify_glbs.py \
 
 **BYORig** 是无状态、项目无关的上游资产管线，全部领域术语与门禁定义均以根目录 **[`CONTEXT.md`](CONTEXT.md)** 为唯一事实来源（SSOT）。下游游戏仓库通过与 **[BYOMocap](https://github.com/aigengame/BYOMocap)** 对称的**三层复用模型**接入：
 
-1. **Tier 1 — 声明式 CLI 与契约文件（默认推荐）**：下游项目仅维护纯数据配置（`AssetManifest`、`BakeProfile`、`RigSpec`——所有契约均由零外部依赖的纯标准库冻结 `@dataclass` 模块 [`scripts/local/contract_schemas.py`](scripts/local/contract_schemas.py) 统一作为唯一事实来源，并在 `configs/{manifests,bake_profiles,landmarks}/*.example.json` 中显式给出全部默认值），将 BYORig CLI 作为无状态构建步骤调用（零硬编码资产实例尺寸）。Stage 5 自动发射完整 `RigProfile`（含 `root_ctrl`、`def_bones`〔17 键人形或动态四足〕、`ctrl_bones`〔22 键规范人形或动态四足〕、仅人形发射的 `ctrl_prefixes` 与可选 `clavicle_auto_bones`、含已解析 `rail_bounds_y` 的 `weapon_spec`、`engine_contract`，以及 `RigSpec` 声明时的可选 `export_names`）。`verify_glbs.py --rig-profile` 与 BYOMocap 均直接消费该文件，无需手工维护副本。
+1. **Tier 1 — 声明式 CLI 与契约文件（默认推荐）**：下游项目仅维护纯 JSON 数据，并将 BYORig CLI 作为无状态构建步骤调用（零硬编码资产实例尺寸）。输入契约覆盖 `AssetManifest`（每条任务显式声明 `target_height_m`）、`BakeProfile` 与 `RigSpec`（持械角色显式声明 `weapon_spec` 几何/`rail_bounds_y`，可选覆盖 `rig_mechanics` 形变策略）。所有契约均由零外部依赖的纯标准库冻结 `@dataclass` 模块 [`scripts/local/contract_schemas.py`](scripts/local/contract_schemas.py) 统一作为唯一事实来源，并在 `configs/{manifests,bake_profiles,landmarks}/*.example.json` 中显式给出全部默认值。Stage 5 自动发射完整 `RigProfile`（含 `root_ctrl`、`def_bones`〔17 键人形或动态四足〕、`ctrl_bones`〔22 键规范人形或动态四足〕、仅人形发射的 `ctrl_prefixes` 与可选 `clavicle_auto_bones`、含已解析 `rail_bounds_y` 的 `weapon_spec`、`engine_contract`，以及 `RigSpec` 声明时的可选 `export_names`）。`verify_glbs.py --rig-profile` 与 BYOMocap 均直接消费该文件，无需手工维护副本。
 2. **Tier 2 — Stage 5 策略插件（`--plugin <module.py>`）**：无需修改 BYORig 源码，导出 `register(registry)` 即可注入自定义 `SkinningStrategy` 或 `Gate3AContract`：
    ```python
    import rig_contract as rc

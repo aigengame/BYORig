@@ -317,13 +317,59 @@ def register(registry: rc.RigRegistry) -> None:
     assert rc.resolve_skinning_arg('{"default": "rigid_bone"}') == {"default": "rigid_bone"}
     assert rc.resolve_skinning_arg("auto_heat") == "auto_heat"
 
-    # validate_manifest_asset_role must reject legacy asset_type and unknown values
-    assert rc.validate_manifest_asset_role({"name": "hero", "asset_role": "body"}) == "body"
-    assert rc.validate_manifest_asset_role({"name": "crate"}) == "prop"
+    # AssetManifestJob.from_dict must reject legacy asset_type and unknown asset_role values
+    assert cs.AssetManifestJob.from_dict({"name": "hero", "asset_role": "body", "target_height_m": 1.8}).asset_role == "body"
+    assert cs.AssetManifestJob.from_dict({"name": "crate", "target_height_m": 0.5}).asset_role == "prop"
     with pytest.raises(ValueError, match="asset_type"):
-        rc.validate_manifest_asset_role({"name": "old", "asset_type": "humanoid_body"})
+        cs.AssetManifestJob.from_dict({"name": "old", "asset_type": "humanoid_body", "target_height_m": 1.8})
     with pytest.raises(ValueError, match="Invalid asset_role"):
-        rc.validate_manifest_asset_role({"name": "typo", "asset_role": "humanoid"})
+        cs.AssetManifestJob.from_dict({"name": "typo", "asset_role": "humanoid", "target_height_m": 1.8})
+
+    # REV-5: RigRegistry fail-closed preset/name checks & quadruped plugin inference without "quadruped" in name
+    reg2.register_gate3a_contract("mygame:boss_feline", {"min_pounce_spine_deg": 10.0})
+    feline_c = reg2.resolve_gate3a_contract("mygame:boss_feline")
+    assert isinstance(feline_c, cs.QuadrupedGate3AContract)
+    assert feline_c.min_pounce_spine_deg == 10.0
+    for bad_reg_spec in (
+        {"preset": None},
+        {"preset": ""},
+        {"preset": False},
+        {"min_pounce_spine_deg": 10.0, "max_clavicle_asym_deg": 0.5},
+    ):
+        with pytest.raises(ValueError):
+            reg2.register_gate3a_contract("mygame:bad_reg", bad_reg_spec)
+    for bad_res_spec in (
+        {"preset": None},
+        {"preset": ""},
+        {"preset": False},
+        {"name": 123},
+        {"name": True},
+        {"name": "   "},
+    ):
+        with pytest.raises(ValueError):
+            reg2.resolve_gate3a_contract(bad_res_spec)
+
+    # REV-4: rig_contract.__all__ exposes core public functions as well as schema re-exports
+    for pub_sym in (
+        "build_byomocap_rig_profile",
+        "extract_armature_rig_profile",
+        "write_rig_profile",
+        "load_rig_profile",
+        "resolve_audit_rom_context",
+        "create_default_rig_registry",
+        "verify_pure_def_tree",
+        "audit_pure_lbs_meshes",
+        "enforce_pure_lbs_modifiers",
+        "skin_auto_heat",
+        "skin_surface_transfer",
+        "skin_rigid_bone",
+        "apply_skinning_plan",
+        "export_rigged_model_glb",
+        "export_static_prop_glb",
+        "mirror_x",
+        "check_blender_version",
+    ):
+        assert pub_sym in rc.__all__
 
     with pytest.raises(FileNotFoundError):
         reg2.load_plugin(tmp_path / "missing_plugin.py")
@@ -576,6 +622,13 @@ def test_extract_armature_rig_profile_quadruped_dynamic_and_bake_profile_validat
         bp_p.write_text(json.dumps(bad_payload), encoding="utf-8")
         with pytest.raises(ValueError):
             rbc.load_bake_profile(bp_p)
+    # REV-1: top-level null JSON file must fail closed on BakeProfile.from_json_file / load_bake_profile
+    null_bp = tmp_path / "null_bp.json"
+    null_bp.write_text("null\n", encoding="utf-8")
+    with pytest.raises(ValueError):
+        rbc.load_bake_profile(null_bp)
+    with pytest.raises(ValueError):
+        cs.BakeProfile.from_dict(None)
     sys.modules.pop("retopo_bake_core", None)
 
 
@@ -657,11 +710,15 @@ def test_stage3_isolation_non_colliding_glb_match_and_context_ssot(tmp_path: Pat
     for nm in ("a_front.png", "a_left.png", "a_back.png", "unrelated_junk.png"):
         Image.new("RGB", (8, 8), (128, 128, 128)).save(in_dir / nm)
     jobs = [
-        {
-            "name": "hero",
-            "views": ["a_front.png", "a_left.png", "a_back.png", "a_right.png"],
-            "mirror_from": {"a_right.png": "a_left.png"},
-        }
+        cs.AssetManifestJob.from_dict(
+            {
+                "name": "hero",
+                "target_height_m": 1.80,
+                "views": ["a_front.png", "a_left.png", "a_back.png", "a_right.png"],
+                "mirror_from": {"a_right.png": "a_left.png"},
+            },
+            require_views=True,
+        )
     ]
     staged = rm3d.stage_inputs(comfy_dir, in_dir, jobs)
     assert set(staged) == {"a_front.png", "a_left.png", "a_back.png", "a_right.png"}
@@ -1422,12 +1479,10 @@ def test_stage3_manifest_target_height_and_quadruped_gate3a_defaults(tmp_path: P
         data = json.loads(m_path.read_text(encoding="utf-8"))
         for job in data["jobs"]:
             parsed_job = cs.AssetManifestJob.from_dict(job, require_views=True, source=str(m_path))
-            h_rc = rc.validate_manifest_target_height_m(job)
-            h_rm = rm3d.validate_manifest_target_height_m(job)
-            assert parsed_job.target_height_m == h_rc == h_rm == float(job["target_height_m"])
+            assert parsed_job.target_height_m == float(job["target_height_m"])
             assert parsed_job.target_height_m > 0.0
 
-    # 2. Fail-closed on missing/null/non-positive/bool/non-finite target_height_m
+    # 2. Fail-closed on missing/null/non-positive/bool/non-finite target_height_m and malformed views/mirror_from (REV-3)
     for bad_job in (
         {"name": "no_height", "asset_role": "body"},
         {"name": "null_height", "asset_role": "prop", "target_height_m": None},
@@ -1437,13 +1492,16 @@ def test_stage3_manifest_target_height_and_quadruped_gate3a_defaults(tmp_path: P
         {"name": "str_height", "asset_role": "body", "target_height_m": "1.80"},
         {"name": "nan_height", "asset_role": "creature", "target_height_m": float("nan")},
         {"name": "inf_height", "asset_role": "garment", "target_height_m": float("inf")},
+        {"name": "null_views", "target_height_m": 1.0, "views": None},
+        {"name": "null_mirror", "target_height_m": 1.0, "mirror_from": None},
+        {"name": "list_mirror", "target_height_m": 1.0, "mirror_from": []},
+        {"name": "str_mirror", "target_height_m": 1.0, "mirror_from": ""},
+        {"name": "bool_mirror", "target_height_m": 1.0, "mirror_from": False},
+        {"name": "zero_mirror", "target_height_m": 1.0, "mirror_from": 0},
+        {"name": "blank_mirror", "target_height_m": 1.0, "mirror_from": {"   ": "a.png"}},
     ):
         with pytest.raises(ValueError):
             cs.AssetManifestJob.from_dict(bad_job)
-        with pytest.raises(ValueError):
-            rc.validate_manifest_target_height_m(bad_job)
-        with pytest.raises(ValueError):
-            rm3d.validate_manifest_target_height_m(bad_job)
 
     dummy_glb = tmp_path / "dummy.glb"
     for bad_h in (0.0, -0.5, True, False, "1.0", float("nan"), float("inf")):
@@ -1488,11 +1546,19 @@ def test_stage3_manifest_target_height_and_quadruped_gate3a_defaults(tmp_path: P
 
 def test_rig_mechanics_contract_resolution_and_fail_closed() -> None:
     """Issue #38 Slice 2: frozen dataclass SSOT for RigSpec['rig_mechanics'], BakeProfile, and example JSON parity."""
-    # 1. Omitted / empty resolves to exact frozen dataclass SSOT defaults
-    assert cs.BipedRigMechanics.from_dict(None) == cs.BipedRigMechanics()
+    # 1. Omitted / empty resolves to exact frozen dataclass SSOT defaults; explicit null fails closed (REV-1)
+    assert cs.BipedRigMechanics.from_rig_spec({}) == cs.BipedRigMechanics()
     assert cs.BipedRigMechanics.from_dict({}) == cs.BipedRigMechanics()
-    assert cs.QuadrupedRigMechanics.from_dict(None) == cs.QuadrupedRigMechanics()
+    assert cs.QuadrupedRigMechanics.from_rig_spec({}) == cs.QuadrupedRigMechanics()
     assert cs.QuadrupedRigMechanics.from_dict({}) == cs.QuadrupedRigMechanics()
+    with pytest.raises(ValueError):
+        cs.BipedRigMechanics.from_dict(None)
+    with pytest.raises(ValueError):
+        cs.BipedRigMechanics.from_rig_spec({"rig_mechanics": None})
+    with pytest.raises(ValueError):
+        cs.QuadrupedRigMechanics.from_dict(None)
+    with pytest.raises(ValueError):
+        cs.QuadrupedRigMechanics.from_rig_spec({"rig_mechanics": None})
 
     # 2. Partial data-driven overrides preserve untouched defaults
     biped_ovr = cs.BipedRigMechanics.from_dict(
@@ -1589,3 +1655,60 @@ def test_rig_mechanics_contract_resolution_and_fail_closed() -> None:
         for job in m_data["jobs"]:
             assert job.get("fov") == cs.DEFAULT_MANIFEST_FOV_DEG
             assert job.get("seed") == cs.DEFAULT_MANIFEST_SEED
+
+    # 5. REV-6 regression guards: direct __post_init__ checks, WeaponSpec null/whitespace guards, immutable frozen maps
+    with pytest.raises(ValueError):
+        cs.BakeProfile(pack_orm="no")  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        cs.BakeProfile(bake_ao=1)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        cs.AssetManifestJob(name="x", target_height_m=1.0, views="not_a_tuple")  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        cs.EngineContract(pure_lbs_max_weights=True)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        cs.EngineContract(pure_lbs_preserve_volume="no")  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        cs.Gate3BContract(min_max_extent_m=float("nan"))
+    with pytest.raises(ValueError):
+        cs.Gate3BContract(expected_joints=True)  # type: ignore[arg-type]
+
+    base_armed = {"enabled": True, "length_m": 2.0, "grip_radius_m": 0.02, "grip_l_rest_offset_y": 0.2}
+    for bad_ws in (
+        {**base_armed, "enabled": None},
+        {**base_armed, "rest_head": None, "rest_tail": None},
+        {**base_armed, "weapon_socket": "   "},
+        {**base_armed, "weapon_socket": 123},
+        {**base_armed, "parent_bone": ""},
+    ):
+        with pytest.raises(ValueError):
+            cs.WeaponSpec.from_dict(bad_ws)
+
+    # Frozen RigProfile and AuditRomContext must not allow in-place dict mutation or caller aliasing
+    rp = rc.build_byomocap_rig_profile(
+        name="immut_hero",
+        armature_name="Immut_Rig",
+        archetype="biped_unarmed",
+        weapon_spec={"enabled": False},
+    )
+    assert rp.def_bones is not None
+    with pytest.raises(TypeError):
+        rp.def_bones["root"] = "MUTATED"  # type: ignore[index]
+
+    caller_spec = {
+        "archetype": "biped_weapon",
+        "footwear_meshes": {"L": "Shoe_L", "R": "Shoe_R"},
+        "weapon_spec": {"enabled": True, "weapon_socket": "DEF-weapon_root", "length_m": 2.0},
+    }
+    audit_ctx = rc.resolve_audit_rom_context(default_archetype="biped_weapon", rig_spec=caller_spec)
+    caller_spec["footwear_meshes"]["L"] = "CHANGED"  # type: ignore[index]
+    assert audit_ctx.footwear_meshes is not None and audit_ctx.footwear_meshes["L"] == "Shoe_L"
+    with pytest.raises(TypeError):
+        audit_ctx.footwear_meshes["L"] = "MUTATED"  # type: ignore[index]
+
+    with pytest.raises(ValueError):
+        rc.build_byomocap_rig_profile(
+            name="bad_tail_bool",
+            armature_name="Quad_Rig",
+            archetype="quadruped",
+            tail_segments=True,  # type: ignore[arg-type]
+        )

@@ -13,11 +13,14 @@ and Blender 5.2 LTS embedded Python):
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
+import copy
 from dataclasses import dataclass, fields
 from decimal import Decimal, InvalidOperation, ROUND_DOWN
 import json
 import math
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Sequence
 
 # ---------------------------------------------------------------------------
@@ -257,6 +260,36 @@ def _check_unknown_keys(raw: dict[str, Any], valid: frozenset[str], label: str, 
         raise ValueError(f"Unknown {label} key(s){ctx}: {unknown}")
 
 
+def _freeze_str_map(val: Any, field_name: str) -> Mapping[str, str] | None:
+    if val is None:
+        return None
+    if not isinstance(val, Mapping):
+        raise ValueError(f"{field_name} must be a string mapping, got {type(val).__name__}.")
+    clean: dict[str, str] = {}
+    for k, v in val.items():
+        if not isinstance(k, str) or not isinstance(v, str):
+            raise ValueError(f"{field_name} entries must map str -> str, got ({k!r}: {v!r}).")
+        clean[k] = v
+    return MappingProxyType(clean)
+
+
+def _freeze_any_map(val: Any, field_name: str) -> Mapping[str, Any] | None:
+    if val is None:
+        return None
+    if not isinstance(val, Mapping):
+        raise ValueError(f"{field_name} must be a mapping, got {type(val).__name__}.")
+    return MappingProxyType(copy.deepcopy(dict(val)))
+
+
+def _resolve_weapon_bone_name(raw: Mapping[str, Any], key: str, default: str) -> str:
+    if key not in raw or raw[key] is None:
+        return default
+    val = raw[key]
+    if not isinstance(val, str) or not val.strip():
+        raise ValueError(f"weapon_spec.{key} must be a non-empty string, got {val!r}")
+    return val.strip()
+
+
 # ---------------------------------------------------------------------------
 # Stage 3 Contract: AssetManifestJob
 # ---------------------------------------------------------------------------
@@ -283,6 +316,23 @@ class AssetManifestJob:
         if not isinstance(self.asset_role, str) or self.asset_role not in VALID_ASSET_ROLES:
             raise ValueError(
                 f"Invalid asset_role={self.asset_role!r} in job {self.name!r}; expected one of {VALID_ASSET_ROLES}."
+            )
+        if not isinstance(self.views, tuple) or any(not isinstance(v, str) or not v.strip() for v in self.views):
+            raise ValueError(
+                f"AssetManifest job {self.name!r} views must be a tuple of non-empty strings, got {self.views!r}"
+            )
+        if not isinstance(self.mirror_from, tuple) or any(
+            not isinstance(pair, tuple)
+            or len(pair) != 2
+            or not isinstance(pair[0], str)
+            or not pair[0].strip()
+            or not isinstance(pair[1], str)
+            or not pair[1].strip()
+            for pair in self.mirror_from
+        ):
+            raise ValueError(
+                f"AssetManifest job {self.name!r} mirror_from must be a tuple of (dst, src) string pairs, "
+                f"got {self.mirror_from!r}"
             )
         validate_int(self.target_faces, f"AssetManifest job {self.name!r} target_faces", min_value=1)
         validate_int(self.tex_size, f"AssetManifest job {self.name!r} tex_size", min_value=MIN_BAKE_RES_PX)
@@ -319,20 +369,31 @@ class AssetManifestJob:
             raise ValueError(
                 f"Invalid asset_role={role!r} in job {raw['name']!r}; expected one of {VALID_ASSET_ROLES}."
             )
-        raw_views = raw.get("views", ())
-        if raw_views is None:
-            raw_views = ()
-        if not isinstance(raw_views, (list, tuple)) or any(not isinstance(v, str) or not v.strip() for v in raw_views):
-            raise ValueError(f"AssetManifest job {raw['name']!r} views must be a list of filenames, got {raw_views!r}")
-        views_t = tuple(raw_views)
+        if "views" in raw:
+            raw_views = raw["views"]
+            if not isinstance(raw_views, (list, tuple)) or any(
+                not isinstance(v, str) or not v.strip() for v in raw_views
+            ):
+                raise ValueError(
+                    f"AssetManifest job {raw['name']!r} views must be a list of non-empty filenames, got {raw_views!r}"
+                )
+            views_t = tuple(v.strip() for v in raw_views)
+        else:
+            views_t = ()
         if require_views and not views_t:
             raise ValueError(f"AssetManifest job {raw['name']!r} requires non-empty 'views'.")
-        raw_mirror = raw.get("mirror_from") or {}
-        if not isinstance(raw_mirror, dict) or any(
-            not isinstance(k, str) or not isinstance(v, str) for k, v in raw_mirror.items()
-        ):
-            raise ValueError(f"AssetManifest job {raw['name']!r} mirror_from must be a string map, got {raw_mirror!r}")
-        mirror_t = tuple((k, v) for k, v in raw_mirror.items())
+        if "mirror_from" in raw:
+            raw_mirror = raw["mirror_from"]
+            if not isinstance(raw_mirror, dict) or any(
+                not isinstance(k, str) or not k.strip() or not isinstance(v, str) or not v.strip()
+                for k, v in raw_mirror.items()
+            ):
+                raise ValueError(
+                    f"AssetManifest job {raw['name']!r} mirror_from must be a non-empty string map, got {raw_mirror!r}"
+                )
+            mirror_t = tuple((k.strip(), v.strip()) for k, v in raw_mirror.items())
+        else:
+            mirror_t = ()
         return cls(
             name=raw["name"].strip(),
             target_height_m=target_h,
@@ -424,16 +485,22 @@ class BakeProfile:
                 )
         if self.specular_ior is not None:
             validate_unit_interval(self.specular_ior, "BakeProfile specular_ior")
-        if self.uv_method not in VALID_UV_METHODS:
+        if not isinstance(self.uv_method, str) or self.uv_method not in VALID_UV_METHODS:
             raise ValueError(f"BakeProfile uv_method must be one of {VALID_UV_METHODS}, got {self.uv_method!r}")
         uv_m = validate_non_negative_float(self.uv_margin, "BakeProfile uv_margin")
         if uv_m >= 0.5:
             raise ValueError(f"BakeProfile uv_margin must lie in [0.0, 0.5), got {self.uv_margin!r}")
+        for bk in ("fix_missed_normals", "bake_metallic", "bake_ao", "pack_orm", "reunwrap", "keep_materials"):
+            bv = getattr(self, bk)
+            if not isinstance(bv, bool):
+                raise ValueError(f"BakeProfile {bk} must be a boolean, got {bv!r}")
+        for sk in ("name", "description"):
+            sv = getattr(self, sk)
+            if not isinstance(sv, str):
+                raise ValueError(f"BakeProfile {sk} must be a string, got {sv!r}")
 
     @classmethod
     def from_dict(cls, raw: Any, *, source: str = "BakeProfile") -> BakeProfile:
-        if raw is None:
-            return cls()
         if not isinstance(raw, dict):
             raise ValueError(f"BakeProfile in {source} must be a JSON object, got {type(raw).__name__}")
         _check_unknown_keys(raw, _field_names(cls), "BakeProfile", source)
@@ -537,6 +604,10 @@ class WeaponSpec:
             raise ValueError(f"weapon_spec.enabled must be a boolean, got {self.enabled!r}")
         if not self.enabled:
             return
+        for bk in ("weapon_socket", "parent_bone", "ctrl_weapon_bone", "mch_grip_r_bone", "mch_grip_l_bone"):
+            bv = getattr(self, bk)
+            if not isinstance(bv, str) or not bv.strip():
+                raise ValueError(f"weapon_spec.{bk} must be a non-empty string, got {bv!r}")
         length_m = validate_finite_float(self.length_m, "weapon_spec.length_m", positive=True)
         validate_finite_float(self.grip_radius_m, "weapon_spec.grip_radius_m", positive=True)
         grip_l_off = validate_finite_float(self.grip_l_rest_offset_y, "weapon_spec.grip_l_rest_offset_y")
@@ -575,7 +646,7 @@ class WeaponSpec:
         """Validate `weapon_spec` is a mapping (or None) and reject legacy `weapon_bone` fail-closed."""
         if raw is None:
             return {}
-        if not isinstance(raw, dict):
+        if not isinstance(raw, Mapping):
             ctx = f" in {source}" if source else ""
             raise ValueError(f"weapon_spec{ctx} must be a JSON object, got {type(raw).__name__}.")
         if "weapon_bone" in raw:
@@ -583,7 +654,7 @@ class WeaponSpec:
             raise ValueError(
                 f"Legacy key 'weapon_spec.weapon_bone'{ctx} is no longer supported; use 'weapon_spec.weapon_socket'."
             )
-        return raw
+        return dict(raw)
 
     @classmethod
     def resolve_rail_bounds(cls, raw: Any, *, source: str = "") -> tuple[float, float]:
@@ -678,10 +749,13 @@ class WeaponSpec:
         ws = cls.validate_raw_dict(raw, source=source)
         allowed = _field_names(cls) | {"rail_slide_ratio"}
         _check_unknown_keys(ws, allowed, "weapon_spec", source)
-        enabled_raw = ws.get("enabled")
-        if enabled_raw is not None and not isinstance(enabled_raw, bool):
-            raise ValueError(f"weapon_spec.enabled must be a boolean, got {enabled_raw!r}")
-        enabled = bool(default_enabled) if enabled_raw is None else enabled_raw
+        if "enabled" in ws:
+            enabled_raw = ws["enabled"]
+            if not isinstance(enabled_raw, bool):
+                raise ValueError(f"weapon_spec.enabled must be a boolean, got {enabled_raw!r}")
+            enabled = enabled_raw
+        else:
+            enabled = bool(default_enabled)
         if not enabled:
             return cls(enabled=False)
 
@@ -696,22 +770,22 @@ class WeaponSpec:
 
         rest_head: tuple[float, float, float] | None = None
         rest_tail: tuple[float, float, float] | None = None
-        if require_rest_axis or ws.get("rest_head") is not None or ws.get("rest_tail") is not None:
+        if require_rest_axis or "rest_head" in ws or "rest_tail" in ws:
             rest_head, rest_tail = cls.validate_rest_axis(ws, source=source or "RigSpec")
 
         return cls(
             enabled=True,
-            weapon_socket=str(ws.get("weapon_socket") or DEFAULT_WEAPON_SOCKET),
-            parent_bone=str(ws.get("parent_bone") or DEFAULT_WEAPON_PARENT_BONE),
+            weapon_socket=_resolve_weapon_bone_name(ws, "weapon_socket", DEFAULT_WEAPON_SOCKET),
+            parent_bone=_resolve_weapon_bone_name(ws, "parent_bone", DEFAULT_WEAPON_PARENT_BONE),
             length_m=length_m,
             grip_radius_m=grip_radius_m,
             grip_l_rest_offset_y=grip_l_off,
             rail_bounds_y=rail_bounds,
             rest_head=rest_head,
             rest_tail=rest_tail,
-            ctrl_weapon_bone=str(ws.get("ctrl_weapon_bone") or DEFAULT_CTRL_WEAPON_BONE),
-            mch_grip_r_bone=str(ws.get("mch_grip_r_bone") or DEFAULT_MCH_GRIP_R_BONE),
-            mch_grip_l_bone=str(ws.get("mch_grip_l_bone") or DEFAULT_MCH_GRIP_L_BONE),
+            ctrl_weapon_bone=_resolve_weapon_bone_name(ws, "ctrl_weapon_bone", DEFAULT_CTRL_WEAPON_BONE),
+            mch_grip_r_bone=_resolve_weapon_bone_name(ws, "mch_grip_r_bone", DEFAULT_MCH_GRIP_R_BONE),
+            mch_grip_l_bone=_resolve_weapon_bone_name(ws, "mch_grip_l_bone", DEFAULT_MCH_GRIP_L_BONE),
         )
 
     def grip_local_y_bounds(self, rest_offset_y: float = 0.0) -> tuple[float, float]:
@@ -798,8 +872,6 @@ class BipedRigMechanics:
 
     @classmethod
     def from_dict(cls, raw: Any, *, source: str = "RigSpec") -> BipedRigMechanics:
-        if raw is None:
-            return cls()
         if not isinstance(raw, dict):
             raise ValueError(f"rig_mechanics in {source} must be a JSON object, got {type(raw).__name__}.")
         _check_unknown_keys(raw, _field_names(cls), "biped rig_mechanics", source)
@@ -814,6 +886,12 @@ class BipedRigMechanics:
             else:
                 kwargs[k] = validate_finite_float(v, f"rig_mechanics.{k}")
         return cls(**kwargs)
+
+    @classmethod
+    def from_rig_spec(cls, spec: Mapping[str, Any], *, source: str = "RigSpec") -> BipedRigMechanics:
+        if "rig_mechanics" not in spec:
+            return cls()
+        return cls.from_dict(spec["rig_mechanics"], source=source)
 
     def to_json_dict(self) -> dict[str, Any]:
         return {
@@ -856,8 +934,6 @@ class QuadrupedRigMechanics:
 
     @classmethod
     def from_dict(cls, raw: Any, *, source: str = "RigSpec") -> QuadrupedRigMechanics:
-        if raw is None:
-            return cls()
         if not isinstance(raw, dict):
             raise ValueError(f"rig_mechanics in {source} must be a JSON object, got {type(raw).__name__}.")
         _check_unknown_keys(raw, _field_names(cls), "quadruped rig_mechanics", source)
@@ -867,6 +943,12 @@ class QuadrupedRigMechanics:
                 raise ValueError(f"rig_mechanics.{k} in {source} cannot be null.")
             kwargs[k] = validate_finite_float(v, f"rig_mechanics.{k}")
         return cls(**kwargs)
+
+    @classmethod
+    def from_rig_spec(cls, spec: Mapping[str, Any], *, source: str = "RigSpec") -> QuadrupedRigMechanics:
+        if "rig_mechanics" not in spec:
+            return cls()
+        return cls.from_dict(spec["rig_mechanics"], source=source)
 
     def to_json_dict(self) -> dict[str, Any]:
         return {
@@ -882,8 +964,63 @@ class QuadrupedRigMechanics:
 # ---------------------------------------------------------------------------
 
 
+class _Gate3AContractBase:
+    """Shared validation and serialization for frozen Gate-3A tolerance contracts."""
+
+    __slots__ = ()
+    name: str
+    max_weights_per_vert: int
+    require_preserve_volume_false: bool
+
+    def __post_init__(self) -> None:
+        cls_name = type(self).__name__
+        if not isinstance(self.name, str) or not self.name.strip():
+            raise ValueError(f"{cls_name}.name must be a non-empty string, got {self.name!r}")
+        for f in fields(self):  # type: ignore[arg-type]
+            if f.name in ("name", "max_weights_per_vert", "require_preserve_volume_false"):
+                continue
+            validate_non_negative_float(getattr(self, f.name), f"{cls_name}.{f.name}")
+        validate_int(self.max_weights_per_vert, f"{cls_name}.max_weights_per_vert", min_value=1)
+        if not isinstance(self.require_preserve_volume_false, bool):
+            raise ValueError(f"{cls_name}.require_preserve_volume_false must be a boolean.")
+
+    @classmethod
+    def from_dict(
+        cls,
+        raw: dict[str, Any],
+        *,
+        base: Any = None,
+        source: str = "",
+    ) -> Any:
+        label = source or cls.__name__
+        if not isinstance(raw, dict):
+            raise ValueError(f"{label} must be a dict, got {type(raw).__name__}")
+        clean = {k: v for k, v in raw.items() if k != "preset"}
+        _check_unknown_keys(clean, _field_names(cls), cls.__name__, label)
+        merged: dict[str, Any] = base.to_json_dict() if base is not None else cls().to_json_dict()
+        for k, v in clean.items():
+            if v is None:
+                raise ValueError(f"{label}.{k} cannot be null.")
+            if k == "name":
+                if not isinstance(v, str) or not v.strip():
+                    raise ValueError(f"{label}.name must be a non-empty string, got {v!r}")
+                merged[k] = v.strip()
+            elif k == "max_weights_per_vert":
+                merged[k] = validate_int(v, f"{label}.{k}", min_value=1)
+            elif k == "require_preserve_volume_false":
+                if not isinstance(v, bool):
+                    raise ValueError(f"{label}.{k} must be a boolean, got {v!r}")
+                merged[k] = v
+            else:
+                merged[k] = validate_non_negative_float(v, f"{label}.{k}")
+        return cls(**merged)
+
+    def to_json_dict(self) -> dict[str, Any]:
+        return {f.name: getattr(self, f.name) for f in fields(self)}  # type: ignore[arg-type]
+
+
 @dataclass(frozen=True, slots=True)
-class BipedGate3AContract:
+class BipedGate3AContract(_Gate3AContractBase):
     """Authoritative Gate-3A quantitative tolerance contract for biped rigs."""
 
     name: str = "biped"
@@ -900,51 +1037,9 @@ class BipedGate3AContract:
     max_weights_per_vert: int = DEFAULT_PURE_LBS_MAX_WEIGHTS
     require_preserve_volume_false: bool = True
 
-    def __post_init__(self) -> None:
-        if not isinstance(self.name, str) or not self.name.strip():
-            raise ValueError(f"BipedGate3AContract.name must be a non-empty string, got {self.name!r}")
-        for f in fields(self):
-            if f.name in ("name", "max_weights_per_vert", "require_preserve_volume_false"):
-                continue
-            validate_non_negative_float(getattr(self, f.name), f"BipedGate3AContract.{f.name}")
-        validate_int(self.max_weights_per_vert, "BipedGate3AContract.max_weights_per_vert", min_value=1)
-        if not isinstance(self.require_preserve_volume_false, bool):
-            raise ValueError("BipedGate3AContract.require_preserve_volume_false must be a boolean.")
-
-    @classmethod
-    def from_dict(
-        cls,
-        raw: dict[str, Any],
-        *,
-        base: BipedGate3AContract | None = None,
-        source: str = "BipedGate3AContract",
-    ) -> BipedGate3AContract:
-        if not isinstance(raw, dict):
-            raise ValueError(f"{source} must be a dict, got {type(raw).__name__}")
-        clean = {k: v for k, v in raw.items() if k != "preset"}
-        _check_unknown_keys(clean, _field_names(cls), "BipedGate3AContract", source)
-        merged: dict[str, Any] = base.to_json_dict() if base is not None else cls().to_json_dict()
-        for k, v in clean.items():
-            if v is None:
-                raise ValueError(f"{source}.{k} cannot be null.")
-            if k == "name":
-                merged[k] = str(v).strip()
-            elif k == "max_weights_per_vert":
-                merged[k] = validate_int(v, f"{source}.{k}", min_value=1)
-            elif k == "require_preserve_volume_false":
-                if not isinstance(v, bool):
-                    raise ValueError(f"{source}.{k} must be a boolean, got {v!r}")
-                merged[k] = v
-            else:
-                merged[k] = validate_non_negative_float(v, f"{source}.{k}")
-        return cls(**merged)
-
-    def to_json_dict(self) -> dict[str, Any]:
-        return {f.name: getattr(self, f.name) for f in fields(self)}
-
 
 @dataclass(frozen=True, slots=True)
-class QuadrupedGate3AContract:
+class QuadrupedGate3AContract(_Gate3AContractBase):
     """Authoritative Gate-3A quantitative tolerance contract for quadruped rigs."""
 
     name: str = "quadruped"
@@ -965,48 +1060,6 @@ class QuadrupedGate3AContract:
     min_ear_deg: float = 10.0
     max_weights_per_vert: int = DEFAULT_PURE_LBS_MAX_WEIGHTS
     require_preserve_volume_false: bool = True
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.name, str) or not self.name.strip():
-            raise ValueError(f"QuadrupedGate3AContract.name must be a non-empty string, got {self.name!r}")
-        for f in fields(self):
-            if f.name in ("name", "max_weights_per_vert", "require_preserve_volume_false"):
-                continue
-            validate_non_negative_float(getattr(self, f.name), f"QuadrupedGate3AContract.{f.name}")
-        validate_int(self.max_weights_per_vert, "QuadrupedGate3AContract.max_weights_per_vert", min_value=1)
-        if not isinstance(self.require_preserve_volume_false, bool):
-            raise ValueError("QuadrupedGate3AContract.require_preserve_volume_false must be a boolean.")
-
-    @classmethod
-    def from_dict(
-        cls,
-        raw: dict[str, Any],
-        *,
-        base: QuadrupedGate3AContract | None = None,
-        source: str = "QuadrupedGate3AContract",
-    ) -> QuadrupedGate3AContract:
-        if not isinstance(raw, dict):
-            raise ValueError(f"{source} must be a dict, got {type(raw).__name__}")
-        clean = {k: v for k, v in raw.items() if k != "preset"}
-        _check_unknown_keys(clean, _field_names(cls), "QuadrupedGate3AContract", source)
-        merged: dict[str, Any] = base.to_json_dict() if base is not None else cls().to_json_dict()
-        for k, v in clean.items():
-            if v is None:
-                raise ValueError(f"{source}.{k} cannot be null.")
-            if k == "name":
-                merged[k] = str(v).strip()
-            elif k == "max_weights_per_vert":
-                merged[k] = validate_int(v, f"{source}.{k}", min_value=1)
-            elif k == "require_preserve_volume_false":
-                if not isinstance(v, bool):
-                    raise ValueError(f"{source}.{k} must be a boolean, got {v!r}")
-                merged[k] = v
-            else:
-                merged[k] = validate_non_negative_float(v, f"{source}.{k}")
-        return cls(**merged)
-
-    def to_json_dict(self) -> dict[str, Any]:
-        return {f.name: getattr(self, f.name) for f in fields(self)}
 
 
 Gate3AContract = BipedGate3AContract | QuadrupedGate3AContract
@@ -1034,6 +1087,21 @@ class EngineContract:
     animations_importer: str = "scene"
     godot_humanoid_retarget: bool | None = None
 
+    def __post_init__(self) -> None:
+        for sk in ("def_prefix", "weapon_socket", "animations_importer"):
+            sv = getattr(self, sk)
+            if not isinstance(sv, str):
+                raise ValueError(f"EngineContract.{sk} must be a string, got {sv!r}")
+        if not isinstance(self.pure_lbs_preserve_volume, bool):
+            raise ValueError(
+                f"EngineContract.pure_lbs_preserve_volume must be a boolean, got {self.pure_lbs_preserve_volume!r}"
+            )
+        validate_int(self.pure_lbs_max_weights, "EngineContract.pure_lbs_max_weights", min_value=1)
+        if self.godot_humanoid_retarget is not None and not isinstance(self.godot_humanoid_retarget, bool):
+            raise ValueError(
+                f"EngineContract.godot_humanoid_retarget must be a boolean or None, got {self.godot_humanoid_retarget!r}"
+            )
+
     def to_json_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
             "def_prefix": self.def_prefix,
@@ -1060,15 +1128,39 @@ class RigProfile:
     root_ctrl: str
     weapon_spec: WeaponSpec
     engine_contract: EngineContract
-    def_bones: dict[str, str] | None = None
-    ctrl_bones: dict[str, str] | None = None
-    footwear_meshes: dict[str, str] | None = None
-    ctrl_prefixes: dict[str, str] | None = None
-    clavicle_auto_bones: dict[str, str] | None = None
-    export_names: dict[str, str] | None = None
+    def_bones: Mapping[str, str] | None = None
+    ctrl_bones: Mapping[str, str] | None = None
+    footwear_meshes: Mapping[str, str] | None = None
+    ctrl_prefixes: Mapping[str, str] | None = None
+    clavicle_auto_bones: Mapping[str, str] | None = None
+    export_names: Mapping[str, str] | None = None
     stance: str | None = None
     tail_segments: int | None = None
     deform_bone_count: int | None = None
+
+    def __post_init__(self) -> None:
+        for req_s in ("name", "archetype", "armature_name"):
+            sv = getattr(self, req_s)
+            if not isinstance(sv, str) or not sv.strip():
+                raise ValueError(f"RigProfile.{req_s} must be a non-empty string, got {sv!r}")
+        for opt_s in ("description", "weapon_mesh_name", "character_mesh_prefix", "root_ctrl"):
+            sv = getattr(self, opt_s)
+            if not isinstance(sv, str):
+                raise ValueError(f"RigProfile.{opt_s} must be a string, got {sv!r}")
+        if not isinstance(self.weapon_spec, WeaponSpec):
+            raise ValueError(f"RigProfile.weapon_spec must be a WeaponSpec, got {type(self.weapon_spec).__name__}")
+        if not isinstance(self.engine_contract, EngineContract):
+            raise ValueError(
+                f"RigProfile.engine_contract must be an EngineContract, got {type(self.engine_contract).__name__}"
+            )
+        if self.stance is not None and not isinstance(self.stance, str):
+            raise ValueError(f"RigProfile.stance must be a string or None, got {self.stance!r}")
+        if self.tail_segments is not None:
+            validate_int(self.tail_segments, "RigProfile.tail_segments", min_value=0)
+        if self.deform_bone_count is not None:
+            validate_int(self.deform_bone_count, "RigProfile.deform_bone_count", min_value=1)
+        for map_k in ("def_bones", "ctrl_bones", "footwear_meshes", "ctrl_prefixes", "clavicle_auto_bones", "export_names"):
+            object.__setattr__(self, map_k, _freeze_str_map(getattr(self, map_k), f"RigProfile.{map_k}"))
 
     def to_json_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -1117,11 +1209,26 @@ class AuditRomContext:
     mesh_prefix: str
     archetype: str
     weapon_mesh_name: str
-    footwear_meshes: dict[str, str] | None
-    weapon_spec: dict[str, Any] | None
-    export_names: dict[str, str] | None
+    footwear_meshes: Mapping[str, str] | None
+    weapon_spec: Mapping[str, Any] | None
+    export_names: Mapping[str, str] | None
     stance: str | None
     tail_segments: int | None
+
+    def __post_init__(self) -> None:
+        for sk in ("armature_name", "mesh_prefix", "archetype", "weapon_mesh_name"):
+            sv = getattr(self, sk)
+            if not isinstance(sv, str):
+                raise ValueError(f"AuditRomContext.{sk} must be a string, got {sv!r}")
+        if not self.archetype.strip():
+            raise ValueError("AuditRomContext.archetype must be a non-empty string.")
+        if self.stance is not None and not isinstance(self.stance, str):
+            raise ValueError(f"AuditRomContext.stance must be a string or None, got {self.stance!r}")
+        if self.tail_segments is not None:
+            validate_int(self.tail_segments, "AuditRomContext.tail_segments", min_value=0)
+        object.__setattr__(self, "footwear_meshes", _freeze_str_map(self.footwear_meshes, "AuditRomContext.footwear_meshes"))
+        object.__setattr__(self, "export_names", _freeze_str_map(self.export_names, "AuditRomContext.export_names"))
+        object.__setattr__(self, "weapon_spec", _freeze_any_map(self.weapon_spec, "AuditRomContext.weapon_spec"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -1137,6 +1244,30 @@ class Gate3BContract:
     require_pure_lbs_4weights: bool = True
     allow_animations: bool = False
     expected_joints: int | None = None
+
+    def __post_init__(self) -> None:
+        for sk in ("def_prefix", "weapon_socket", "weapon_parent"):
+            sv = getattr(self, sk)
+            if not isinstance(sv, str):
+                raise ValueError(f"Gate3BContract.{sk} must be a string, got {sv!r}")
+        for bk in ("require_weapon_socket_track", "require_pure_lbs_4weights", "allow_animations"):
+            bv = getattr(self, bk)
+            if not isinstance(bv, bool):
+                raise ValueError(f"Gate3BContract.{bk} must be a boolean, got {bv!r}")
+        lo = (
+            validate_non_negative_float(self.min_max_extent_m, "Gate3BContract.min_max_extent_m")
+            if self.min_max_extent_m is not None
+            else None
+        )
+        hi = (
+            validate_non_negative_float(self.max_max_extent_m, "Gate3BContract.max_max_extent_m")
+            if self.max_max_extent_m is not None
+            else None
+        )
+        if lo is not None and hi is not None and lo > hi:
+            raise ValueError(f"Gate3BContract.min_max_extent_m ({lo}) cannot exceed max_max_extent_m ({hi}).")
+        if self.expected_joints is not None:
+            validate_int(self.expected_joints, "Gate3BContract.expected_joints", min_value=1)
 
     @classmethod
     def from_rig_profile_dict(cls, prof: Any, *, source: str = "RigProfile") -> Gate3BContract:
@@ -1156,17 +1287,52 @@ class Gate3BContract:
             raise ValueError(f"ctrl_prefixes in {source} must be a JSON object, got {type(ctrl_pre_raw).__name__}.")
         ctrl_pre = ctrl_pre_raw or {}
 
-        weapon_enabled = bool(ws.get("enabled", False))
-        weapon_socket = str(ws.get("weapon_socket") or ec.get("weapon_socket") or "").strip() if weapon_enabled else ""
-        weapon_parent = str(ws.get("parent_bone") or "").strip() if weapon_enabled else ""
-        def_prefix = str(ec.get("def_prefix") or ctrl_pre.get("finger_def") or "DEF-")
-        max_weights = int(ec.get("pure_lbs_max_weights", DEFAULT_PURE_LBS_MAX_WEIGHTS))
-        allow_anims = str(ec.get("animations_importer", "")).strip() == "scene"
-        expected_joints = prof.get("deform_bone_count")
+        if "enabled" in ws:
+            enabled_raw = ws["enabled"]
+            if not isinstance(enabled_raw, bool):
+                raise ValueError(f"weapon_spec.enabled in {source} must be a boolean, got {enabled_raw!r}")
+            weapon_enabled = enabled_raw
+        else:
+            weapon_enabled = False
+
+        def _opt_str(container: Mapping[str, Any], key: str, label: str) -> str:
+            if key not in container or container[key] is None:
+                return ""
+            val = container[key]
+            if not isinstance(val, str):
+                raise ValueError(f"{label} in {source} must be a string, got {val!r}")
+            return val.strip()
+
+        weapon_socket = (
+            (_opt_str(ws, "weapon_socket", "weapon_spec.weapon_socket") or _opt_str(ec, "weapon_socket", "engine_contract.weapon_socket"))
+            if weapon_enabled
+            else ""
+        )
+        weapon_parent = _opt_str(ws, "parent_bone", "weapon_spec.parent_bone") if weapon_enabled else ""
+        def_prefix = (
+            _opt_str(ec, "def_prefix", "engine_contract.def_prefix")
+            or _opt_str(ctrl_pre, "finger_def", "ctrl_prefixes.finger_def")
+            or "DEF-"
+        )
+        max_weights = (
+            validate_int(
+                ec["pure_lbs_max_weights"],
+                f"engine_contract.pure_lbs_max_weights in {source}",
+                min_value=1,
+            )
+            if "pure_lbs_max_weights" in ec
+            else DEFAULT_PURE_LBS_MAX_WEIGHTS
+        )
+        allow_anims = _opt_str(ec, "animations_importer", "engine_contract.animations_importer") == "scene"
+        expected_joints = (
+            validate_int(prof["deform_bone_count"], f"deform_bone_count in {source}", min_value=1)
+            if "deform_bone_count" in prof
+            else None
+        )
 
         min_max_extent_m: float | None = None
         max_max_extent_m: float | None = None
-        if weapon_enabled and ws.get("length_m") is not None:
+        if weapon_enabled and "length_m" in ws:
             length_m = validate_finite_float(ws["length_m"], f"weapon_spec.length_m in {source}", positive=True)
             min_max_extent_m = round(length_m * (1.0 - DEFAULT_PROP_EXTENT_TOL_RATIO), PROP_EXTENT_DECIMALS)
             max_max_extent_m = round(length_m * (1.0 + DEFAULT_PROP_EXTENT_TOL_RATIO), PROP_EXTENT_DECIMALS)
@@ -1180,7 +1346,7 @@ class Gate3BContract:
             max_max_extent_m=max_max_extent_m,
             require_pure_lbs_4weights=max_weights <= DEFAULT_PURE_LBS_MAX_WEIGHTS,
             allow_animations=allow_anims,
-            expected_joints=int(expected_joints) if expected_joints is not None else None,
+            expected_joints=expected_joints,
         )
 
     @classmethod

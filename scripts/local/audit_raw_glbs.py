@@ -39,6 +39,7 @@ GATE2_SUN_LIGHTS: tuple[tuple[str, tuple[float, float, float], tuple[float, floa
 )
 NORM_DIM_EPS_M = 1e-4  # Floor denominator (m) avoiding division by zero during metric scaling
 METERS_TO_CM = 100.0  # Metric unit conversion (m -> cm)
+PERCENT_SCALE = 100.0  # Dimensionless ratio-to-percentage multiplier (%)
 BODY_TORSO_Z_MIN_RATIO = 0.40  # Lower torso height fraction for L/R symmetry median
 BODY_TORSO_Z_MAX_RATIO = 0.75  # Upper torso height fraction for L/R symmetry median
 BODY_MIN_TORSO_VERTS = 50  # Minimum torso vertex samples for symmetry median
@@ -175,7 +176,7 @@ def audit_single_asset(
         x_mid = float(np.median(torso[:, lr_ax])) if len(torso) > BODY_MIN_TORSO_VERTS else float(np.median(arr[:, lr_ax]))
         l_ext = float(bmax[lr_ax] - x_mid)
         r_ext = float(x_mid - bmin[lr_ax])
-        sym_err = abs(l_ext - r_ext) / max(l_ext, r_ext, NORM_DIM_EPS_M) * METERS_TO_CM
+        sym_err = abs(l_ext - r_ext) / max(l_ext, r_ext, NORM_DIM_EPS_M) * PERCENT_SCALE
         gaps = []
         for frac in BODY_ARMPIT_HEIGHT_FRACS:
             zm = round(target_h * frac, 2)
@@ -263,14 +264,18 @@ def main() -> None:
             ap.error("--target-height cannot be combined with --manifest; set target_height_m per AssetManifest job")
         raw_dir = Path(args.raw_dir)
         data = json.loads(Path(args.manifest).read_text(encoding="utf-8"))
-        jobs = data["jobs"] if isinstance(data, dict) else data
+        raw_jobs = data["jobs"] if isinstance(data, dict) and "jobs" in data else data
+        if not isinstance(raw_jobs, list):
+            raise ValueError(
+                f"AssetManifest {args.manifest} must be a JSON list of jobs or an object with a 'jobs' list."
+            )
+        jobs = [cs.AssetManifestJob.from_dict(raw_job, source=str(args.manifest)) for raw_job in raw_jobs]
         if args.job_filter:
             allow = {s.strip() for s in args.job_filter.split(",") if s.strip()}
-            jobs = [j for j in jobs if j["name"] in allow]
+            jobs = [j for j in jobs if j.name in allow]
             if not jobs:
                 raise ValueError(f"No job in {args.manifest} matched --job-filter={args.job_filter!r}")
-        for raw_job in jobs:
-            job = cs.AssetManifestJob.from_dict(raw_job, source=str(args.manifest))
+        for job in jobs:
             glb_p = raw_dir / f"{job.name}.glb"
             report[job.name] = audit_single_asset(
                 glb_p,

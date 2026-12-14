@@ -14,7 +14,9 @@ Pure-Python contract helpers (`build_byomocap_rig_profile`, `write_rig_profile`,
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 import contextlib
+from dataclasses import fields
 import importlib.util
 import json
 import os
@@ -65,6 +67,7 @@ from contract_schemas import (  # noqa: E402
 __all__ = [
     "BUILTIN_GATE3A_CONTRACTS",
     "BUILTIN_SKINNING_STRATEGIES",
+    "BYTES_PER_MB",
     "DEFAULT_BIPED_CLAVICLE_AUTO_BONES",
     "DEFAULT_BIPED_CTRL_BONES",
     "DEFAULT_BIPED_DEF_BONES",
@@ -73,8 +76,19 @@ __all__ = [
     "DEFAULT_QUADRUPED_CTRL_BONES",
     "DEFAULT_QUADRUPED_DEF_BONES",
     "DEFAULT_WEAPON_RAIL_SLIDE_RATIO",
+    "DEFAULT_WEIGHT_CLEAN_THRESHOLD",
+    "DEFAULT_WEIGHT_EPS",
+    "HELPER_APEX_BACK_PROJ_MULT",
+    "HELPER_APEX_FALLOFF_EXP",
+    "HELPER_APEX_MIN_WEIGHT",
+    "HELPER_APEX_PEAK_WEIGHT",
+    "HELPER_APEX_RADIUS_MULT",
     "MAX_WEAPON_RAIL_SLIDE_RATIO",
+    "MIN_BLENDER_VERSION",
+    "MIN_HELPER_BONE_LEN_M",
+    "MIN_HELPER_DIR_LEN_M",
     "MIN_WEAPON_REST_AXIS_LEN_M",
+    "TRANSFER_WEIGHT_SUM_EPS",
     "VALID_ARCHETYPES",
     "VALID_ASSET_ROLES",
     "WEAPON_RAIL_DERIVED_QUANT",
@@ -94,9 +108,51 @@ __all__ = [
     "RigRegistry",
     "SkinningStrategyFn",
     "WeaponSpec",
+    "apply_skinning_plan",
+    "audit_pure_lbs_meshes",
+    "build_byomocap_rig_profile",
+    "check_blender_version",
     "compute_grip_local_y_bounds",
+    "create_default_rig_registry",
+    "enforce_pure_lbs_modifiers",
+    "export_rigged_model_glb",
+    "export_static_prop_glb",
+    "extract_armature_rig_profile",
+    "load_rig_profile",
+    "mirror_x",
+    "resolve_audit_rom_context",
+    "resolve_skinning_arg",
+    "restore_blender_selection_state",
+    "save_blender_selection_state",
+    "skin_auto_heat",
+    "skin_rigid_bone",
+    "skin_surface_transfer",
     "validate_finite_float",
+    "validate_single_segment_filename",
+    "verify_pure_def_tree",
+    "write_rig_profile",
 ]
+
+# Blender minimum version, Pure-LBS weight hygiene, helper-apex skinning, and GLB telemetry constants
+MIN_BLENDER_VERSION: tuple[int, int, int] = (5, 2, 0)  # Minimum supported Blender version (verified on 5.2.1 LTS)
+DEFAULT_WEIGHT_EPS = 1e-4  # Minimum vertex weight treated as non-zero during Pure-LBS audit and transfer
+DEFAULT_WEIGHT_CLEAN_THRESHOLD = 0.01  # Weight prune floor applied by vertex_group_clean before 4-bone cap
+MIN_HELPER_BONE_LEN_M = 0.03  # Minimum helper bone length (m) for radial apex falloff sizing
+MIN_HELPER_DIR_LEN_M = 1e-6  # Minimum helper axis length (m) before falling back to +Z
+HELPER_APEX_RADIUS_MULT = 2.2  # Radial hemisphere influence radius relative to helper bone length
+HELPER_APEX_BACK_PROJ_MULT = 0.35  # Posterior cutoff along helper axis (multiples of helper length)
+HELPER_APEX_PEAK_WEIGHT = 0.30  # Peak Pure-LBS anti-collapse helper vertex weight at bone head
+HELPER_APEX_FALLOFF_EXP = 1.5  # Radial falloff exponent for helper apex weights
+HELPER_APEX_MIN_WEIGHT = 0.02  # Minimum helper apex weight written to a vertex group
+TRANSFER_WEIGHT_SUM_EPS = 1e-6  # Minimum summed weight floor before normalizing transferred weights
+BYTES_PER_MB = 1e6  # Decimal megabyte divisor for exported GLB size telemetry
+
+_BIPED_GATE3A_ONLY_FIELDS: frozenset[str] = frozenset(f.name for f in fields(BipedGate3AContract)) - frozenset(
+    f.name for f in fields(QuadrupedGate3AContract)
+)
+_QUADRUPED_GATE3A_ONLY_FIELDS: frozenset[str] = frozenset(f.name for f in fields(QuadrupedGate3AContract)) - frozenset(
+    f.name for f in fields(BipedGate3AContract)
+)
 
 SkinningStrategyFn = Callable[[Any, list[Any], dict[str, Any], dict[str, Any]], dict[str, Any]]
 
@@ -106,7 +162,7 @@ def mirror_x(pt: Sequence[float]) -> tuple[float, float, float]:
     return (-float(pt[0]), float(pt[1]), float(pt[2]))
 
 
-def check_blender_version(min_version: tuple[int, int, int] = (5, 2, 0)) -> None:
+def check_blender_version(min_version: tuple[int, int, int] = MIN_BLENDER_VERSION) -> None:
     """Fail fast when executed under an unsupported Blender version."""
     import bpy
 
@@ -122,15 +178,15 @@ def build_byomocap_rig_profile(
     armature_name: str,
     character_mesh_prefix: str = "",
     weapon_mesh_name: str = "",
-    footwear_meshes: dict[str, str] | None = None,
-    weapon_spec: WeaponSpec | dict[str, Any] | None = None,
+    footwear_meshes: Mapping[str, str] | None = None,
+    weapon_spec: WeaponSpec | Mapping[str, Any] | None = None,
     archetype: str = "biped_weapon",
     description: str = "",
     *,
-    export_names: dict[str, str] | None = None,
-    def_bones: dict[str, str] | None = None,
-    ctrl_bones: dict[str, str] | None = None,
-    clavicle_auto_bones: dict[str, str] | None = None,
+    export_names: Mapping[str, str] | None = None,
+    def_bones: Mapping[str, str] | None = None,
+    ctrl_bones: Mapping[str, str] | None = None,
+    clavicle_auto_bones: Mapping[str, str] | None = None,
     root_ctrl: str | None = None,
     stance: str | None = None,
     tail_segments: int | None = None,
@@ -156,7 +212,7 @@ def build_byomocap_rig_profile(
             clean_export = tmp_exp
 
     if clavicle_auto_bones is not None:
-        if not isinstance(clavicle_auto_bones, dict):
+        if not isinstance(clavicle_auto_bones, Mapping):
             raise ValueError(f"clavicle_auto_bones must be a dict, got {type(clavicle_auto_bones).__name__}")
         clean_clav_auto: dict[str, str] = {}
         for side_k, bone_v in clavicle_auto_bones.items():
@@ -235,7 +291,11 @@ def build_byomocap_rig_profile(
         def_bones=resolved_def,
         ctrl_bones=resolved_ctrl,
         stance=str(stance) if (archetype == "quadruped" and stance) else None,
-        tail_segments=int(tail_segments) if (archetype == "quadruped" and tail_segments is not None) else None,
+        tail_segments=(
+            cs.validate_int(tail_segments, "tail_segments", min_value=0)
+            if (archetype == "quadruped" and tail_segments is not None)
+            else None
+        ),
         engine_contract=engine_contract,
         deform_bone_count=deform_bone_count,
     )
@@ -248,9 +308,9 @@ def extract_armature_rig_profile(
     archetype: str,
     character_mesh_prefix: str = "",
     weapon_mesh_name: str = "",
-    footwear_meshes: dict[str, str] | None = None,
-    weapon_spec: WeaponSpec | dict[str, Any] | None = None,
-    export_names: dict[str, str] | None = None,
+    footwear_meshes: Mapping[str, str] | None = None,
+    weapon_spec: WeaponSpec | Mapping[str, Any] | None = None,
+    export_names: Mapping[str, str] | None = None,
     stance: str | None = None,
     tail_segments: int | None = None,
     description: str = "",
@@ -463,14 +523,29 @@ class RigRegistry:
         if isinstance(contract, (BipedGate3AContract, QuadrupedGate3AContract)):
             self._gate3a_contracts[key] = _build_gate3a_contract(contract, contract, name_override=key, source=key)
             return
-        if "preset" in contract and contract["preset"] is not None:
-            base_key = str(contract["preset"]).strip()
+        if "preset" in contract:
+            raw_preset = contract["preset"]
+            if not isinstance(raw_preset, str) or not raw_preset.strip():
+                raise ValueError(f"gate3a_contract {key!r} preset must be a non-empty string, got {raw_preset!r}")
+            base_key = raw_preset.strip()
             if base_key not in self._gate3a_contracts:
                 avail = ", ".join(sorted(self._gate3a_contracts))
                 raise ValueError(f"Unknown base gate3a_contract preset={base_key!r}; available: [{avail}]")
             base_obj = self._gate3a_contracts[base_key]
         else:
-            base_key = "quadruped" if "quadruped" in key else "biped"
+            contract_keys = set(contract.keys())
+            has_biped_only = bool(contract_keys & _BIPED_GATE3A_ONLY_FIELDS)
+            has_quad_only = bool(contract_keys & _QUADRUPED_GATE3A_ONLY_FIELDS)
+            if has_biped_only and has_quad_only:
+                raise ValueError(
+                    f"gate3a_contract {key!r} mixes biped and quadruped keys: {sorted(contract_keys)}"
+                )
+            if has_quad_only:
+                base_key = "quadruped"
+            elif has_biped_only:
+                base_key = "biped"
+            else:
+                base_key = "quadruped" if "quadruped" in key else "biped"
             base_obj = self._gate3a_contracts.get(base_key, DEFAULT_GATE3A_CONTRACTS[base_key])
         self._gate3a_contracts[key] = _build_gate3a_contract(contract, base_obj, name_override=key, source=key)
 
@@ -497,10 +572,17 @@ class RigRegistry:
                 raise ValueError(f"Unknown gate3a_contract={key!r}; available: [{avail}]")
             return self._gate3a_contracts[key]
         if isinstance(spec, dict):
-            if spec.get("preset"):
-                base_name = str(spec["preset"]).strip()
-            elif spec.get("name") and str(spec["name"]).strip() in self._gate3a_contracts:
-                base_name = str(spec["name"]).strip()
+            if "preset" in spec:
+                raw_preset = spec["preset"]
+                if not isinstance(raw_preset, str) or not raw_preset.strip():
+                    raise ValueError(f"gate3a_contract preset must be a non-empty string, got {raw_preset!r}")
+                base_name = raw_preset.strip()
+            elif "name" in spec:
+                raw_name = spec["name"]
+                if not isinstance(raw_name, str) or not raw_name.strip():
+                    raise ValueError(f"gate3a_contract name must be a non-empty string, got {raw_name!r}")
+                cand_name = raw_name.strip()
+                base_name = cand_name if cand_name in self._gate3a_contracts else default_name
             else:
                 base_name = default_name
             if base_name not in self._gate3a_contracts:
@@ -587,7 +669,7 @@ def audit_pure_lbs_meshes(
     arm_obj=None,
     *,
     max_weights: int = DEFAULT_PURE_LBS_MAX_WEIGHTS,
-    weight_eps: float = 1e-4,
+    weight_eps: float = DEFAULT_WEIGHT_EPS,
 ) -> dict[str, Any]:
     """Audit Pure-LBS invariants (`Preserve Volume = False`, `<= max_weights` deform bones/vert) across skinned meshes."""
     deform_names: set[str] | None = None
@@ -665,33 +747,6 @@ def resolve_skinning_arg(raw: str) -> str | dict[str, Any]:
     return s
 
 
-def validate_manifest_asset_role(job: dict[str, Any], *, default: str = "prop") -> str:
-    """Validate an AssetManifest job's `asset_role` (failing closed on legacy `asset_type` or unknown values)."""
-    if "asset_type" in job:
-        raise ValueError(
-            f"Legacy manifest key 'asset_type' in job {job.get('name', '<unnamed>')!r} is unsupported; "
-            f"use 'asset_role' ({', '.join(VALID_ASSET_ROLES)})."
-        )
-    role = job.get("asset_role", default)
-    if not isinstance(role, str) or role not in VALID_ASSET_ROLES:
-        raise ValueError(
-            f"Invalid asset_role={role!r} in job {job.get('name', '<unnamed>')!r}; "
-            f"expected one of {VALID_ASSET_ROLES}."
-        )
-    return role
-
-
-def validate_manifest_target_height_m(job: dict[str, Any]) -> float:
-    """Require an explicit finite positive non-bool `target_height_m` on every AssetManifest job."""
-    return cs.AssetManifestJob.from_dict(
-        {
-            "name": job.get("name", "<unnamed>"),
-            "asset_role": job.get("asset_role", "prop"),
-            "target_height_m": job.get("target_height_m"),
-        }
-    ).target_height_m
-
-
 def save_blender_selection_state():
     import bpy
 
@@ -727,7 +782,7 @@ def enforce_pure_lbs_modifiers(
     meshes: list,
     arm_obj=None,
     max_weights: int = DEFAULT_PURE_LBS_MAX_WEIGHTS,
-    clean_threshold: float = 0.01,
+    clean_threshold: float = DEFAULT_WEIGHT_CLEAN_THRESHOLD,
 ) -> None:
     """Enforce Pure-LBS (`use_deform_preserve_volume = False`) and <=4 weights/vert for game-engine parity (RAII)."""
     import bpy
@@ -801,8 +856,12 @@ def skin_auto_heat(arm_obj, meshes: list[Any], spec: dict[str, Any], ctx: dict[s
         hb = arm_obj.data.bones[hn]
         h_head = arm_mw @ hb.head_local
         h_tail = arm_mw @ hb.tail_local
-        h_len = max((h_tail - h_head).length, 0.03)
-        h_dir = (h_tail - h_head).normalized() if (h_tail - h_head).length > 1e-6 else Vector((0.0, 0.0, 1.0))
+        h_len = max((h_tail - h_head).length, MIN_HELPER_BONE_LEN_M)
+        h_dir = (
+            (h_tail - h_head).normalized()
+            if (h_tail - h_head).length > MIN_HELPER_DIR_LEN_M
+            else Vector((0.0, 0.0, 1.0))
+        )
         helper_info.append((hn, h_head, h_dir, h_len))
 
     prev_active, prev_mode, prev_selected = save_blender_selection_state()
@@ -834,7 +893,7 @@ def skin_auto_heat(arm_obj, meshes: list[Any], spec: dict[str, Any], ctx: dict[s
             mw_m = obj.matrix_world
             for v in obj.data.vertices:
                 tot = sum(g.weight for g in v.groups)
-                if tot < 1e-4 and primary_mids:
+                if tot < DEFAULT_WEIGHT_EPS and primary_mids:
                     wp = mw_m @ v.co
                     best_bn = min(primary_mids, key=lambda bn: (wp - primary_mids[bn]).length)
                     vg = obj.vertex_groups.get(best_bn) or obj.vertex_groups.new(name=best_bn)
@@ -843,7 +902,7 @@ def skin_auto_heat(arm_obj, meshes: list[Any], spec: dict[str, Any], ctx: dict[s
             # Radial hemisphere apex weights for Pure-LBS anti-collapse push helpers
             for hn, h_head, h_dir, h_len in helper_info:
                 vg = obj.vertex_groups.get(hn) or obj.vertex_groups.new(name=hn)
-                rad = h_len * 2.2
+                rad = h_len * HELPER_APEX_RADIUS_MULT
                 for v in obj.data.vertices:
                     wp = mw_m @ v.co
                     d = wp - h_head
@@ -851,10 +910,10 @@ def skin_auto_heat(arm_obj, meshes: list[Any], spec: dict[str, Any], ctx: dict[s
                     if dist >= rad:
                         continue
                     proj = d.dot(h_dir)
-                    if proj < -h_len * 0.35:
+                    if proj < -h_len * HELPER_APEX_BACK_PROJ_MULT:
                         continue
-                    w = 0.30 * ((1.0 - dist / rad) ** 1.5)
-                    if w > 0.02:
+                    w = HELPER_APEX_PEAK_WEIGHT * ((1.0 - dist / rad) ** HELPER_APEX_FALLOFF_EXP)
+                    if w > HELPER_APEX_MIN_WEIGHT:
                         vg.add([v.index], w, "REPLACE")
 
             for mod in obj.modifiers:
@@ -910,11 +969,15 @@ def skin_surface_transfer(arm_obj, meshes: list[Any], spec: dict[str, Any], ctx:
         for v in obj.data.vertices:
             _co, idx, _dist = kd.find(dst_mw @ v.co)
             src_v = source_obj.data.vertices[idx]
-            weights = [(src_vgs[g.group], g.weight) for g in src_v.groups if g.group in src_vgs and g.weight > 1e-4]
+            weights = [
+                (src_vgs[g.group], g.weight)
+                for g in src_v.groups
+                if g.group in src_vgs and g.weight > DEFAULT_WEIGHT_EPS
+            ]
             weights.sort(key=lambda kv: kv[1], reverse=True)
             weights = weights[:max_weights]
             tot = sum(w for _, w in weights)
-            if tot > 1e-6:
+            if tot > TRANSFER_WEIGHT_SUM_EPS:
                 for bname, w in weights:
                     vg = vg_cache.get(bname)
                     if vg is None:
@@ -1081,7 +1144,7 @@ def export_rigged_model_glb(
                 bpy.data.objects[nm].hide_viewport = hv
                 bpy.data.objects[nm].hide_render = hr
         _restore_blender_selection_state(prev_active, prev_mode, prev_selected)
-    print(f"[EXPORT-RIGGED] {out_p} ({os.path.getsize(out_p) / 1e6:.2f} MB)", flush=True)
+    print(f"[EXPORT-RIGGED] {out_p} ({os.path.getsize(out_p) / BYTES_PER_MB:.2f} MB)", flush=True)
     return out_p
 
 
@@ -1124,5 +1187,5 @@ def export_static_prop_glb(objs: list, out_path: str | Path, apply_modifiers: bo
                 bpy.data.objects[nm].hide_viewport = hv
                 bpy.data.objects[nm].hide_render = hr
         _restore_blender_selection_state(prev_active, prev_mode, prev_selected)
-    print(f"[EXPORT-PROP] {out_p} ({os.path.getsize(out_p) / 1e6:.2f} MB)", flush=True)
+    print(f"[EXPORT-PROP] {out_p} ({os.path.getsize(out_p) / BYTES_PER_MB:.2f} MB)", flush=True)
     return out_p
