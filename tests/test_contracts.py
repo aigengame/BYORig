@@ -16,6 +16,7 @@ import audit_topology as topo_mod  # noqa: E402
 import build_biped_cage as cage_mod  # noqa: E402
 import build_hand_cage as hand_mod  # noqa: E402
 import build_quadruped_cage as quad_mod  # noqa: E402
+import contract_schemas as cs  # noqa: E402
 import pack_pbr_orm as orm  # noqa: E402
 import prepare_views as pv  # noqa: E402
 import rig_contract as rc  # noqa: E402
@@ -82,7 +83,7 @@ def test_rig_profile_contract_matches_byomocap_schema() -> None:
         weapon_spec=example_ws,
         archetype="biped_weapon",
         export_names={"model": "chr_hero_base.glb", "anims": "anim_hero_combat.glb"},
-    )
+    ).to_json_dict()
     required_top_keys = {
         "name",
         "archetype",
@@ -152,7 +153,7 @@ def test_rig_profile_contract_matches_byomocap_schema() -> None:
         armature_name="Citizen_Rig",
         archetype="biped_unarmed",
         weapon_spec={"enabled": False},
-    )
+    ).to_json_dict()
     assert unarmed["weapon_spec"] == {"enabled": False}
     assert unarmed["engine_contract"]["weapon_socket"] == ""
     assert unarmed["engine_contract"]["animations_importer"] == "animation_library"
@@ -163,7 +164,7 @@ def test_rig_profile_contract_matches_byomocap_schema() -> None:
         armature_name="Guard_Rig",
         archetype="biped_weapon",
         weapon_spec={**base_ws, "weapon_socket": None},
-    )
+    ).to_json_dict()
     assert null_bone["engine_contract"]["weapon_socket"] == "DEF-weapon_root"
 
     custom_bone = rc.build_byomocap_rig_profile(
@@ -171,7 +172,7 @@ def test_rig_profile_contract_matches_byomocap_schema() -> None:
         armature_name="Knight_Rig",
         archetype="biped_weapon",
         weapon_spec={**base_ws, "weapon_socket": "DEF-weapon_r"},
-    )
+    ).to_json_dict()
     assert custom_bone["weapon_spec"]["weapon_socket"] == "DEF-weapon_r"
     assert custom_bone["engine_contract"]["weapon_socket"] == "DEF-weapon_r"
 
@@ -183,7 +184,7 @@ def test_rig_profile_contract_matches_byomocap_schema() -> None:
         archetype="biped_unarmed",
         ctrl_bones=custom_ctrl,
         clavicle_auto_bones={"L": "  MCH-clavicle_auto.L  ", "R": "\tMCH-clavicle_auto.R\n"},
-    )
+    ).to_json_dict()
     assert custom_prof["ctrl_bones"]["hips"] == "FK_Hips"
     assert custom_prof["clavicle_auto_bones"] == {"L": "MCH-clavicle_auto.L", "R": "MCH-clavicle_auto.R"}
 
@@ -193,7 +194,7 @@ def test_rig_profile_contract_matches_byomocap_schema() -> None:
         archetype="biped_weapon",
         weapon_spec=base_ws,
         clavicle_auto_bones={},
-    )
+    ).to_json_dict()
     assert "clavicle_auto_bones" not in no_auto
     for bad_clav in (
         ["MCH-clavicle_auto.L", "MCH-clavicle_auto.R"],
@@ -226,7 +227,7 @@ def test_rig_profile_contract_matches_byomocap_schema() -> None:
         armature_name="Quadruped_Rig",
         archetype="quadruped",
         clavicle_auto_bones={},
-    )
+    ).to_json_dict()
     assert "clavicle_auto_bones" not in q_empty_clav
 
     # Quadruped omits humanoid fields (smpl_to_ctrl, footwear_meshes, ctrl_prefixes, clavicle_auto_bones)
@@ -236,7 +237,7 @@ def test_rig_profile_contract_matches_byomocap_schema() -> None:
         archetype="quadruped",
         stance="digitigrade",
         tail_segments=6,
-    )
+    ).to_json_dict()
     assert "smpl_to_ctrl" not in q_prof
     assert "footwear_meshes" not in q_prof
     assert "ctrl_prefixes" not in q_prof
@@ -262,12 +263,14 @@ def test_rig_registry_and_plugin_loader_dataclass_and_dedupe(tmp_path: Path) -> 
     assert set(reg.list_gate3a_contracts()) == set(rc.BUILTIN_GATE3A_CONTRACTS)
 
     custom_c = reg.resolve_gate3a_contract({"preset": "biped", "max_clavicle_asym_deg": 0.5})
-    assert custom_c["max_clavicle_asym_deg"] == 0.5
-    assert custom_c["max_elbow_twist_deg"] == 0.5
+    assert isinstance(custom_c, cs.BipedGate3AContract)
+    assert custom_c.max_clavicle_asym_deg == 0.5
+    assert custom_c.max_elbow_twist_deg == 0.5
 
     inline_c = reg.resolve_gate3a_contract({"name": "inline_rom", "min_overhead_clav_deg": 10.0})
-    assert inline_c["name"] == "inline_rom"
-    assert inline_c["min_overhead_clav_deg"] == 10.0
+    assert isinstance(inline_c, cs.BipedGate3AContract)
+    assert inline_c.name == "inline_rom"
+    assert inline_c.min_overhead_clav_deg == 10.0
 
     plugin_py = tmp_path / "custom_rig_plugin.py"
     plugin_py.write_text(
@@ -293,13 +296,15 @@ def register(registry: rc.RigRegistry) -> None:
     res = reg2.get_skinning_strategy("game:armor_skin")(None, [], {}, {})
     assert res == {"strategy": "game:armor_skin", "tag": "plate"}
     boss_c = reg2.resolve_gate3a_contract("game:boss_biped")
-    assert boss_c["max_clavicle_asym_deg"] == 1.0
+    assert isinstance(boss_c, cs.BipedGate3AContract)
+    assert boss_c.max_clavicle_asym_deg == 1.0
 
     # Inheriting from a previously registered custom contract must preserve its overrides; unknown preset must fail closed
     reg2.register_gate3a_contract("game:boss_biped_v2", {"preset": "game:boss_biped", "max_elbow_twist_deg": 1.2})
     boss_v2 = reg2.resolve_gate3a_contract("game:boss_biped_v2")
-    assert boss_v2["max_clavicle_asym_deg"] == 1.0
-    assert boss_v2["max_elbow_twist_deg"] == 1.2
+    assert isinstance(boss_v2, cs.BipedGate3AContract)
+    assert boss_v2.max_clavicle_asym_deg == 1.0
+    assert boss_v2.max_elbow_twist_deg == 1.2
     with pytest.raises(ValueError, match="Unknown base gate3a_contract preset"):
         reg2.register_gate3a_contract("game:broken", {"preset": "nonexistent_preset"})
 
@@ -358,7 +363,7 @@ def test_extract_armature_rig_profile_quadruped_dynamic_and_bake_profile_validat
         character_mesh_prefix="Tiger_",
         stance="digitigrade",
         tail_segments=6,
-    )
+    ).to_json_dict()
     assert q_prof["deform_bone_count"] == 10
     assert q_prof["root_ctrl"] == "root"
     assert q_prof["def_bones"]["upper_arm.L.001"] == "DEF-upper_arm.L.001"
@@ -393,7 +398,7 @@ def test_extract_armature_rig_profile_quadruped_dynamic_and_bake_profile_validat
     dyn_ws = json.loads((REPO_ROOT / "configs" / "landmarks" / "biped_humanoid.example.json").read_text(encoding="utf-8"))["weapon_spec"]
     b_prof = rc.extract_armature_rig_profile(
         biped_with_auto, name="hero_dyn", archetype="biped_weapon", weapon_spec=dyn_ws
-    )
+    ).to_json_dict()
     assert "smpl_to_ctrl" not in b_prof
     assert b_prof["ctrl_bones"] == EXPECTED_BIPED_CTRL_BONES
     assert list(b_prof["ctrl_bones"].keys()) == list(EXPECTED_BIPED_CTRL_BONES.keys())
@@ -405,7 +410,7 @@ def test_extract_armature_rig_profile_quadruped_dynamic_and_bake_profile_validat
     biped_no_auto = SimpleNamespace(name="TestRig_Arm", data=SimpleNamespace(bones=biped_base_bones))
     b_no_auto_prof = rc.extract_armature_rig_profile(
         biped_no_auto, name="test_dyn", archetype="biped_weapon", weapon_spec=dyn_ws
-    )
+    ).to_json_dict()
     assert "smpl_to_ctrl" not in b_no_auto_prof
     assert b_no_auto_prof["ctrl_bones"] == EXPECTED_BIPED_CTRL_BONES
     assert b_no_auto_prof["def_bones"] == EXPECTED_BIPED_DEF_BONES
@@ -439,10 +444,11 @@ def test_extract_armature_rig_profile_quadruped_dynamic_and_bake_profile_validat
         encoding="utf-8",
     )
     ctx_prof = rc.resolve_audit_rom_context(default_archetype="biped_weapon", rig_profile_path=rp_file)
-    assert ctx_prof["armature_name"] == "Hero_Rig"
-    assert ctx_prof["mesh_prefix"] == "Hero_"
-    assert ctx_prof["weapon_mesh_name"] == "Hero_Staff"
-    assert ctx_prof["export_names"] == {"model": "chr_hero_base.glb"}
+    assert isinstance(ctx_prof, cs.AuditRomContext)
+    assert ctx_prof.armature_name == "Hero_Rig"
+    assert ctx_prof.mesh_prefix == "Hero_"
+    assert ctx_prof.weapon_mesh_name == "Hero_Staff"
+    assert ctx_prof.export_names == {"model": "chr_hero_base.glb"}
 
     ctx_override = rc.resolve_audit_rom_context(
         default_archetype="biped_weapon",
@@ -457,10 +463,10 @@ def test_extract_armature_rig_profile_quadruped_dynamic_and_bake_profile_validat
         armature_name="CLI_Rig",
         mesh_prefix="CLI_",
     )
-    assert ctx_override["armature_name"] == "CLI_Rig"
-    assert ctx_override["mesh_prefix"] == "CLI_"
-    assert ctx_override["weapon_mesh_name"] == "Spec_Staff"
-    assert ctx_override["weapon_spec"]["weapon_socket"] == "DEF-weapon_r"
+    assert ctx_override.armature_name == "CLI_Rig"
+    assert ctx_override.mesh_prefix == "CLI_"
+    assert ctx_override.weapon_mesh_name == "Spec_Staff"
+    assert ctx_override.weapon_spec is not None and ctx_override.weapon_spec["weapon_socket"] == "DEF-weapon_r"
 
     # Isolated RigProfile > RigSpec lookup precedence (no CLI override) & biped_unarmed does not inherit armed weapon_spec
     ctx_prec = rc.resolve_audit_rom_context(
@@ -472,11 +478,11 @@ def test_extract_armature_rig_profile_quadruped_dynamic_and_bake_profile_validat
             "character_mesh_prefix": "Spec_",
         },
     )
-    assert ctx_prec["armature_name"] == "Hero_Rig"
-    assert ctx_prec["mesh_prefix"] == "Hero_"
-    assert ctx_prec["archetype"] == "biped_unarmed"
-    assert ctx_prec["weapon_spec"] == {"enabled": False}
-    assert ctx_prec["weapon_mesh_name"] == ""
+    assert ctx_prec.armature_name == "Hero_Rig"
+    assert ctx_prec.mesh_prefix == "Hero_"
+    assert ctx_prec.archetype == "biped_unarmed"
+    assert ctx_prec.weapon_spec == {"enabled": False}
+    assert ctx_prec.weapon_mesh_name == ""
 
     # Quadruped stance/tail_segments & RigSpec legacy weapon_bone rejection
     ctx_quad = rc.resolve_audit_rom_context(
@@ -489,9 +495,9 @@ def test_extract_armature_rig_profile_quadruped_dynamic_and_bake_profile_validat
             "tail_segments": 4,
         },
     )
-    assert ctx_quad["armature_name"] == "Tiger_Rig"
-    assert ctx_quad["stance"] == "plantigrade"
-    assert ctx_quad["tail_segments"] == 4
+    assert ctx_quad.armature_name == "Tiger_Rig"
+    assert ctx_quad.stance == "plantigrade"
+    assert ctx_quad.tail_segments == 4
 
     with pytest.raises(ValueError, match="weapon_socket"):
         rc.resolve_audit_rom_context(
@@ -503,7 +509,7 @@ def test_extract_armature_rig_profile_quadruped_dynamic_and_bake_profile_validat
     biped_ex = json.loads((REPO_ROOT / "configs/landmarks/biped_humanoid.example.json").read_text(encoding="utf-8"))
     assert "weapon_bone" not in biped_ex["weapon_spec"]
     assert biped_ex["weapon_spec"]["weapon_socket"] == "DEF-weapon_root"
-    rc.validate_weapon_spec_keys(biped_ex["weapon_spec"])
+    cs.WeaponSpec.validate_raw_dict(biped_ex["weapon_spec"])
 
     legacy_rp = tmp_path / "legacy_prof.json"
     legacy_rp.write_text(
@@ -547,8 +553,9 @@ def test_extract_armature_rig_profile_quadruped_dynamic_and_bake_profile_validat
         encoding="utf-8",
     )
     parsed = rbc.load_bake_profile(valid_bp)
-    assert parsed["color_gain"] == (1.0, 0.95, 0.9)
-    assert parsed["roughness_range"] == (0.4, 0.85)
+    assert isinstance(parsed, cs.BakeProfile)
+    assert parsed.color_gain == (1.0, 0.95, 0.9)
+    assert parsed.roughness_range == (0.4, 0.85)
 
     for idx, bad_payload in enumerate(
         [
@@ -1055,7 +1062,7 @@ def test_quadruped_cage_topology_audit_and_rig_profile(tmp_path: Path):
         armature_name="Quadruped_Rig",
         character_mesh_prefix="Quadruped_",
         archetype="quadruped",
-    )
+    ).to_json_dict()
     assert prof["archetype"] == "quadruped"
     assert prof["weapon_spec"] == {"enabled": False}
     assert prof["engine_contract"]["pure_lbs_preserve_volume"] is False
@@ -1233,38 +1240,38 @@ def test_weapon_rail_bounds_and_numeric_validation() -> None:
     ex_ws = json.loads(
         (REPO_ROOT / "configs" / "landmarks" / "biped_humanoid.example.json").read_text(encoding="utf-8")
     )["weapon_spec"]
-    assert rc.validate_weapon_rest_axis(ex_ws) == (tuple(ex_ws["rest_head"]), tuple(ex_ws["rest_tail"]))
-    ex_bounds = rc.resolve_weapon_rail_bounds(ex_ws)
+    assert cs.WeaponSpec.validate_rest_axis(ex_ws) == (tuple(ex_ws["rest_head"]), tuple(ex_ws["rest_tail"]))
+    ex_bounds = cs.WeaponSpec.resolve_rail_bounds(ex_ws)
     assert list(ex_bounds) == ex_ws["rail_bounds_y"]
 
     # 1. Clean synthetic math cases: symmetric, tight sword hilt, asymmetric polearm, and exact span == length_m
     sym_ws = {"length_m": 2.00, "grip_radius_m": 0.02, "grip_l_rest_offset_y": 0.25, "rail_bounds_y": [-0.90, 0.90]}
-    assert rc.resolve_weapon_rail_bounds(sym_ws) == (-0.90, 0.90)
-    assert rc.compute_grip_local_y_bounds((-0.90, 0.90), 0.0) == (-0.90, 0.90)
-    assert rc.compute_grip_local_y_bounds((-0.90, 0.90), 0.25) == (-1.15, 0.65)
-    assert rc.compute_grip_local_y_bounds((-0.90, 0.90), -0.35) == (-0.55, 1.25)
+    assert cs.WeaponSpec.resolve_rail_bounds(sym_ws) == (-0.90, 0.90)
+    assert cs.compute_grip_local_y_bounds((-0.90, 0.90), 0.0) == (-0.90, 0.90)
+    assert cs.compute_grip_local_y_bounds((-0.90, 0.90), 0.25) == (-1.15, 0.65)
+    assert cs.compute_grip_local_y_bounds((-0.90, 0.90), -0.35) == (-0.55, 1.25)
 
     # Tight sword hilt inside blade length
     sword_ws = {"length_m": 1.10, "grip_radius_m": 0.016, "grip_l_rest_offset_y": -0.14, "rail_bounds_y": [-0.18, 0.05]}
-    assert rc.resolve_weapon_rail_bounds(sword_ws) == (-0.18, 0.05)
-    assert rc.compute_grip_local_y_bounds((-0.18, 0.05), -0.14) == (-0.04, 0.19)
+    assert cs.WeaponSpec.resolve_rail_bounds(sword_ws) == (-0.18, 0.05)
+    assert cs.compute_grip_local_y_bounds((-0.18, 0.05), -0.14) == (-0.04, 0.19)
 
     # Asymmetric polearm (front +1.50 m > length_m/2=1.0 m, total span 1.90 <= 2.0 m)
     spear_ws = {"length_m": 2.00, "grip_radius_m": 0.018, "grip_l_rest_offset_y": 0.55, "rail_bounds_y": [-0.40, 1.50]}
-    assert rc.resolve_weapon_rail_bounds(spear_ws) == (-0.40, 1.50)
-    assert rc.compute_grip_local_y_bounds((-0.40, 1.50), 0.55) == (-0.95, 0.95)
+    assert cs.WeaponSpec.resolve_rail_bounds(spear_ws) == (-0.40, 1.50)
+    assert cs.compute_grip_local_y_bounds((-0.40, 1.50), 0.55) == (-0.95, 0.95)
 
     # Exact span == length_m boundary (float-safe with WEAPON_RAIL_SPAN_EPS_M)
-    assert rc.resolve_weapon_rail_bounds(
+    assert cs.WeaponSpec.resolve_rail_bounds(
         {"length_m": 0.30, "grip_l_rest_offset_y": 0.10, "rail_bounds_y": [-0.10, 0.20]}
     ) == (-0.10, 0.20)
 
     # 2. Ratio-derived rail_bounds_y (floor-quantized to 0.1 mm so 2 * half <= length_m always round-trips; REV-1)
-    assert rc.resolve_weapon_rail_bounds({"length_m": 2.00, "grip_l_rest_offset_y": 0.25}) == (-0.90, 0.90)
-    assert rc.resolve_weapon_rail_bounds(
+    assert cs.WeaponSpec.resolve_rail_bounds({"length_m": 2.00, "grip_l_rest_offset_y": 0.25}) == (-0.90, 0.90)
+    assert cs.WeaponSpec.resolve_rail_bounds(
         {"length_m": 0.40, "grip_l_rest_offset_y": 0.10, "rail_slide_ratio": 0.30}
     ) == (-0.12, 0.12)
-    assert rc.resolve_weapon_rail_bounds({"length_m": 0.25, "grip_l_rest_offset_y": 0.05}) == (-0.1125, 0.1125)
+    assert cs.WeaponSpec.resolve_rail_bounds({"length_m": 0.25, "grip_l_rest_offset_y": 0.05}) == (-0.1125, 0.1125)
 
     # REV-1 regression guard: rail_slide_ratio=0.50 on odd-4th-decimal lengths must never round up past length_m
     for odd_len, exp_half in ((0.8507, 0.4253), (0.3503, 0.1751), (0.2503, 0.1251)):
@@ -1279,7 +1286,7 @@ def test_weapon_rail_bounds_and_numeric_validation() -> None:
                 "grip_l_rest_offset_y": 0.0,
                 "rail_slide_ratio": 0.50,
             },
-        )
+        ).to_json_dict()
         assert prof_rt1["weapon_spec"]["rail_bounds_y"] == [-exp_half, exp_half]
         # Re-ingesting BYORig's own emitted RigProfile["weapon_spec"] must round-trip cleanly!
         prof_rt2 = rc.build_byomocap_rig_profile(
@@ -1287,7 +1294,7 @@ def test_weapon_rail_bounds_and_numeric_validation() -> None:
             armature_name="Rig",
             archetype="biped_weapon",
             weapon_spec=prof_rt1["weapon_spec"],
-        )
+        ).to_json_dict()
         assert prof_rt2["weapon_spec"] == prof_rt1["weapon_spec"]
 
     # 3. Fail-closed validation: missing required fields, mutual exclusion, null, invalid types/bounds, span > length_m
@@ -1324,7 +1331,7 @@ def test_weapon_rail_bounds_and_numeric_validation() -> None:
         {"length_m": 2.00, "grip_l_rest_offset_y": False},
     ):
         with pytest.raises(ValueError):
-            rc.resolve_weapon_rail_bounds(bad_ws)
+            cs.WeaponSpec.resolve_rail_bounds(bad_ws)
 
     # 3b. compute_grip_local_y_bounds negative & overflow guards (REV-3 & REV-4)
     for bad_bounds, bad_off in (
@@ -1340,10 +1347,10 @@ def test_weapon_rail_bounds_and_numeric_validation() -> None:
         ([-1e308, 1e308], 1e308),
     ):
         with pytest.raises(ValueError):
-            rc.compute_grip_local_y_bounds(bad_bounds, bad_off)  # type: ignore[arg-type]
+            cs.compute_grip_local_y_bounds(bad_bounds, bad_off)  # type: ignore[arg-type]
 
     # 4. RigSpec-only rest_head / rest_tail validation (including degenerate < 1e-3 m, 1e200 overflow, None; REV-3)
-    h, t = rc.validate_weapon_rest_axis({"rest_head": [0.0, -0.2, 1.0], "rest_tail": [0.0, -0.6, 1.0]})
+    h, t = cs.WeaponSpec.validate_rest_axis({"rest_head": [0.0, -0.2, 1.0], "rest_tail": [0.0, -0.6, 1.0]})
     assert h == (0.0, -0.2, 1.0)
     assert t == (0.0, -0.6, 1.0)
     for bad_axis in (
@@ -1359,7 +1366,7 @@ def test_weapon_rail_bounds_and_numeric_validation() -> None:
         {"rest_head": [0.0, 0.0], "rest_tail": [0.0, 1.0, 0.0]},
     ):
         with pytest.raises(ValueError):
-            rc.validate_weapon_rest_axis(bad_axis)
+            cs.WeaponSpec.validate_rest_axis(bad_axis)
 
     # 5. build_byomocap_rig_profile fails closed on missing/bad armed weapon_spec and omits rail_slide_ratio/rest_*
     valid_ws = {"enabled": True, "length_m": 1.20, "grip_radius_m": 0.016, "grip_l_rest_offset_y": 0.15, "rail_slide_ratio": 0.40}
@@ -1369,7 +1376,7 @@ def test_weapon_rail_bounds_and_numeric_validation() -> None:
         character_mesh_prefix="Hero_",
         weapon_spec={**valid_ws, "rest_head": [0.0, 0.0, 1.0], "rest_tail": [0.0, -0.5, 1.0]},
         archetype="biped_weapon",
-    )
+    ).to_json_dict()
     assert prof_ratio["weapon_spec"]["rail_bounds_y"] == [-0.48, 0.48]
     assert "rail_slide_ratio" not in prof_ratio["weapon_spec"]
     assert "rest_head" not in prof_ratio["weapon_spec"]
@@ -1383,6 +1390,7 @@ def test_weapon_rail_bounds_and_numeric_validation() -> None:
         {"enabled": True, "length_m": float("nan"), "grip_radius_m": 0.02, "grip_l_rest_offset_y": 0.25},
         {"enabled": True, "length_m": 2.00, "grip_radius_m": float("inf"), "grip_l_rest_offset_y": 0.25},
         {"enabled": True, "length_m": 2.00, "grip_radius_m": False, "grip_l_rest_offset_y": 0.25},
+        {"enabled": "yes", "length_m": 2.00, "grip_radius_m": 0.02, "grip_l_rest_offset_y": 0.25},
     ):
         with pytest.raises(ValueError):
             rc.build_byomocap_rig_profile(
@@ -1400,25 +1408,26 @@ def test_weapon_rail_bounds_and_numeric_validation() -> None:
         character_mesh_prefix="Hero_",
         weapon_spec={"enabled": False, "length_m": None, "grip_l_rest_offset_y": None},
         archetype="biped_unarmed",
-    )
+    ).to_json_dict()
     assert unarmed["weapon_spec"] == {"enabled": False}
 
 
 def test_stage3_manifest_target_height_and_quadruped_gate3a_defaults(tmp_path: Path) -> None:
-    """Issue #38 Slice 2: AssetManifest target_height_m fail-closed + public validator + quadruped helper ratio SSOT."""
-    # 1. All bundled example manifests declare valid positive target_height_m
+    """Issue #38 Slice 2: AssetManifestJob dataclass + public validator + quadruped Gate3AContract helper ratio SSOT."""
+    # 1. All bundled example manifests parse cleanly into typed AssetManifestJob instances
     for m_path in (
         REPO_ROOT / "configs/manifests/biped_character.example.json",
         REPO_ROOT / "configs/manifests/prop_or_creature.example.json",
     ):
         data = json.loads(m_path.read_text(encoding="utf-8"))
         for job in data["jobs"]:
+            parsed_job = cs.AssetManifestJob.from_dict(job, require_views=True, source=str(m_path))
             h_rc = rc.validate_manifest_target_height_m(job)
             h_rm = rm3d.validate_manifest_target_height_m(job)
-            assert h_rc == h_rm == float(job["target_height_m"])
-            assert h_rc > 0.0
+            assert parsed_job.target_height_m == h_rc == h_rm == float(job["target_height_m"])
+            assert parsed_job.target_height_m > 0.0
 
-    # 2. Fail-closed on missing/null/non-positive/bool/non-finite target_height_m in BOTH validators & audit_glb
+    # 2. Fail-closed on missing/null/non-positive/bool/non-finite target_height_m
     for bad_job in (
         {"name": "no_height", "asset_role": "body"},
         {"name": "null_height", "asset_role": "prop", "target_height_m": None},
@@ -1430,6 +1439,8 @@ def test_stage3_manifest_target_height_and_quadruped_gate3a_defaults(tmp_path: P
         {"name": "inf_height", "asset_role": "garment", "target_height_m": float("inf")},
     ):
         with pytest.raises(ValueError):
+            cs.AssetManifestJob.from_dict(bad_job)
+        with pytest.raises(ValueError):
             rc.validate_manifest_target_height_m(bad_job)
         with pytest.raises(ValueError):
             rm3d.validate_manifest_target_height_m(bad_job)
@@ -1439,20 +1450,24 @@ def test_stage3_manifest_target_height_and_quadruped_gate3a_defaults(tmp_path: P
         with pytest.raises(ValueError, match="target_height_m"):
             rm3d.audit_glb(dummy_glb, asset_role="prop", target_height_m=bad_h)  # type: ignore[arg-type]
 
-    # 3. Public rc.validate_finite_float contract
-    assert rc.validate_finite_float(-2.5, "x") == -2.5
-    assert rc.validate_finite_float(1.25, "x", positive=True) == 1.25
+    # 3. Public cs.validate_finite_float contract
+    assert cs.validate_finite_float(-2.5, "x") == -2.5
+    assert cs.validate_finite_float(1.25, "x", positive=True) == 1.25
     for bad_val, pos in ((0.0, True), (-1.0, True), (True, False), (False, True), ("1.0", False), (float("nan"), False)):
         with pytest.raises(ValueError):
-            rc.validate_finite_float(bad_val, "x", positive=pos)
+            cs.validate_finite_float(bad_val, "x", positive=pos)
 
-    # 4. Quadruped Gate-3A SSOT contract includes dimensionless helper segment ratios
-    q_defaults = rc.DEFAULT_GATE3A_CONTRACTS["quadruped"]
-    for key in ("min_elbow_helper_seg_ratio", "min_stifle_helper_seg_ratio", "min_hock_helper_seg_ratio"):
-        assert key in q_defaults
-        assert 0.0 < float(q_defaults[key]) < 0.1
+    # 4. Typed QuadrupedGate3AContract SSOT includes dimensionless helper segment ratios
+    q_defaults = cs.DEFAULT_GATE3A_CONTRACTS["quadruped"]
+    assert isinstance(q_defaults, cs.QuadrupedGate3AContract)
+    for ratio in (
+        q_defaults.min_elbow_helper_seg_ratio,
+        q_defaults.min_stifle_helper_seg_ratio,
+        q_defaults.min_hock_helper_seg_ratio,
+    ):
+        assert 0.0 < ratio < 0.1
 
-    # 5. verify_glbs DEFAULT_PROP_EXTENT_TOL_RATIO matches RigProfile derivation
+    # 5. verify_glbs returns typed Gate3BContract matching DEFAULT_PROP_EXTENT_TOL_RATIO
     import verify_glbs as vg
 
     prof_p = tmp_path / "tol_prof.json"
@@ -1466,20 +1481,21 @@ def test_stage3_manifest_target_height_and_quadruped_gate3a_defaults(tmp_path: P
         encoding="utf-8",
     )
     derived = vg.resolve_contract_from_rig_profile(prof_p)
-    assert derived["min_max_extent_m"] == round(2.0 * (1.0 - vg.DEFAULT_PROP_EXTENT_TOL_RATIO), vg.PROP_EXTENT_DECIMALS)
-    assert derived["max_max_extent_m"] == round(2.0 * (1.0 + vg.DEFAULT_PROP_EXTENT_TOL_RATIO), vg.PROP_EXTENT_DECIMALS)
+    assert isinstance(derived, cs.Gate3BContract)
+    assert derived.min_max_extent_m == round(2.0 * (1.0 - vg.DEFAULT_PROP_EXTENT_TOL_RATIO), vg.PROP_EXTENT_DECIMALS)
+    assert derived.max_max_extent_m == round(2.0 * (1.0 + vg.DEFAULT_PROP_EXTENT_TOL_RATIO), vg.PROP_EXTENT_DECIMALS)
 
 
 def test_rig_mechanics_contract_resolution_and_fail_closed() -> None:
-    """Issue #38 Slice 2 (Option B): optional RigSpec['rig_mechanics'] data-driven overrides & fail-closed validation."""
-    # 1. Omitted / empty resolves to exact SSOT defaults (fresh copies)
-    assert rc.resolve_biped_rig_mechanics(None) == rc.DEFAULT_BIPED_RIG_MECHANICS
-    assert rc.resolve_biped_rig_mechanics({}) == rc.DEFAULT_BIPED_RIG_MECHANICS
-    assert rc.resolve_quadruped_rig_mechanics(None) == rc.DEFAULT_QUADRUPED_RIG_MECHANICS
-    assert rc.resolve_quadruped_rig_mechanics({}) == rc.DEFAULT_QUADRUPED_RIG_MECHANICS
+    """Issue #38 Slice 2: frozen dataclass SSOT for RigSpec['rig_mechanics'], BakeProfile, and example JSON parity."""
+    # 1. Omitted / empty resolves to exact frozen dataclass SSOT defaults
+    assert cs.BipedRigMechanics.from_dict(None) == cs.BipedRigMechanics()
+    assert cs.BipedRigMechanics.from_dict({}) == cs.BipedRigMechanics()
+    assert cs.QuadrupedRigMechanics.from_dict(None) == cs.QuadrupedRigMechanics()
+    assert cs.QuadrupedRigMechanics.from_dict({}) == cs.QuadrupedRigMechanics()
 
     # 2. Partial data-driven overrides preserve untouched defaults
-    biped_ovr = rc.resolve_biped_rig_mechanics(
+    biped_ovr = cs.BipedRigMechanics.from_dict(
         {
             "clavicle_auto_influence": 0.22,
             "clavicle_limit_max_x_deg": 24.0,
@@ -1488,22 +1504,22 @@ def test_rig_mechanics_contract_resolution_and_fail_closed() -> None:
             "elbow_pole_offset_ratio": [0.20, 0.90, -0.08],
         }
     )
-    assert biped_ovr["clavicle_auto_influence"] == 0.22
-    assert biped_ovr["clavicle_limit_max_x_deg"] == 24.0
-    assert biped_ovr["forearm_twist_factors"] == (0.35, 0.75)
-    assert biped_ovr["shoulder_push_ratio"] == 0.032
-    assert biped_ovr["elbow_pole_offset_ratio"] == (0.20, 0.90, -0.08)
-    assert biped_ovr["elbow_push_ratio"] == rc.DEFAULT_BIPED_RIG_MECHANICS["elbow_push_ratio"]
+    assert biped_ovr.clavicle_auto_influence == 0.22
+    assert biped_ovr.clavicle_limit_max_x_deg == 24.0
+    assert biped_ovr.forearm_twist_factors == (0.35, 0.75)
+    assert biped_ovr.shoulder_push_ratio == 0.032
+    assert biped_ovr.elbow_pole_offset_ratio == (0.20, 0.90, -0.08)
+    assert biped_ovr.elbow_push_ratio == cs.BipedRigMechanics().elbow_push_ratio
 
-    quad_ovr = rc.resolve_quadruped_rig_mechanics(
+    quad_ovr = cs.QuadrupedRigMechanics.from_dict(
         {
             "pelvis_head_x_ratio": 0.30,
             "joint_helper_push_gain_ratio": 0.12,
         }
     )
-    assert quad_ovr["pelvis_head_x_ratio"] == 0.30
-    assert quad_ovr["joint_helper_push_gain_ratio"] == 0.12
-    assert quad_ovr["joint_helper_len_ratio"] == rc.DEFAULT_QUADRUPED_RIG_MECHANICS["joint_helper_len_ratio"]
+    assert quad_ovr.pelvis_head_x_ratio == 0.30
+    assert quad_ovr.joint_helper_push_gain_ratio == 0.12
+    assert quad_ovr.joint_helper_len_ratio == cs.QuadrupedRigMechanics().joint_helper_len_ratio
 
     # 3. Fail-closed on unknown keys, null values, wrong types, bools, NaN/Inf, out-of-range values
     for bad_biped in (
@@ -1534,7 +1550,7 @@ def test_rig_mechanics_contract_resolution_and_fail_closed() -> None:
         {"elbow_helper_len_ratio": 0.0},
     ):
         with pytest.raises(ValueError):
-            rc.resolve_biped_rig_mechanics(bad_biped)
+            cs.BipedRigMechanics.from_dict(bad_biped)
 
     for bad_quad in (
         "bad",
@@ -1550,18 +1566,20 @@ def test_rig_mechanics_contract_resolution_and_fail_closed() -> None:
         {"joint_helper_push_gain_ratio": float("nan")},
     ):
         with pytest.raises(ValueError):
-            rc.resolve_quadruped_rig_mechanics(bad_quad)
+            cs.QuadrupedRigMechanics.from_dict(bad_quad)
 
-    # 4. Bidirectional SSOT parity lock: bundled example RigSpec & AssetManifest JSONs explicitly surface all defaults
+    # 4. Bidirectional SSOT parity lock: ALL bundled example JSONs (RigSpec, AssetManifest, BakeProfile) match dataclass defaults
     biped_ex = json.loads((REPO_ROOT / "configs/landmarks/biped_humanoid.example.json").read_text(encoding="utf-8"))
-    assert "rig_mechanics" in biped_ex
-    assert set(biped_ex["rig_mechanics"].keys()) == set(rc.DEFAULT_BIPED_RIG_MECHANICS.keys())
-    assert rc.resolve_biped_rig_mechanics(biped_ex["rig_mechanics"]) == rc.DEFAULT_BIPED_RIG_MECHANICS
+    assert biped_ex["rig_mechanics"] == cs.BipedRigMechanics().to_json_dict()
 
     quad_ex = json.loads((REPO_ROOT / "configs/landmarks/quadruped_feline.example.json").read_text(encoding="utf-8"))
-    assert "rig_mechanics" in quad_ex
-    assert set(quad_ex["rig_mechanics"].keys()) == set(rc.DEFAULT_QUADRUPED_RIG_MECHANICS.keys())
-    assert rc.resolve_quadruped_rig_mechanics(quad_ex["rig_mechanics"]) == rc.DEFAULT_QUADRUPED_RIG_MECHANICS
+    assert quad_ex["rig_mechanics"] == cs.QuadrupedRigMechanics().to_json_dict()
+
+    bake_ex_path = REPO_ROOT / "configs/bake_profiles/default.example.json"
+    bake_ex_raw = json.loads(bake_ex_path.read_text(encoding="utf-8"))
+    bake_ex_parsed = cs.BakeProfile.from_json_file(bake_ex_path)
+    assert bake_ex_parsed.to_json_dict() == cs.BakeProfile().to_json_dict()
+    assert {k: v for k, v in bake_ex_raw.items() if k not in ("name", "description")} == cs.BakeProfile().to_json_dict()
 
     for m_path in (
         REPO_ROOT / "configs/manifests/biped_character.example.json",
@@ -1569,5 +1587,5 @@ def test_rig_mechanics_contract_resolution_and_fail_closed() -> None:
     ):
         m_data = json.loads(m_path.read_text(encoding="utf-8"))
         for job in m_data["jobs"]:
-            assert job.get("fov") == rm3d.DEFAULT_FOV_DEG
-            assert job.get("seed") == rm3d.DEFAULT_SEED
+            assert job.get("fov") == cs.DEFAULT_MANIFEST_FOV_DEG
+            assert job.get("seed") == cs.DEFAULT_MANIFEST_SEED

@@ -22,6 +22,7 @@ _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
+import contract_schemas as cs  # noqa: E402
 import rig_contract as rc  # noqa: E402
 
 # Gate-2 Blender EEVEE visual studio & geometry audit constants (asset-independent)
@@ -84,7 +85,7 @@ def clear_scene(res_x: int = GATE2_RENDER_RES_X, res_y: int = GATE2_RENDER_RES_Y
 
 
 def import_and_normalize(glb_path: str, target_size: float, normalize_by: str = "z") -> tuple[np.ndarray, int]:
-    clean_target = rc.validate_finite_float(target_size, "target_size", positive=True)
+    clean_target = cs.validate_finite_float(target_size, "target_size", positive=True)
     bpy.ops.import_scene.gltf(filepath=glb_path)
     meshes = [o for o in bpy.context.scene.objects if o.type == "MESH"]
     if not meshes:
@@ -268,21 +269,21 @@ def main() -> None:
             jobs = [j for j in jobs if j["name"] in allow]
             if not jobs:
                 raise ValueError(f"No job in {args.manifest} matched --job-filter={args.job_filter!r}")
-        for job in jobs:
-            nm = job["name"]
-            glb_p = raw_dir / f"{nm}.glb"
-            report[nm] = audit_single_asset(
+        for raw_job in jobs:
+            job = cs.AssetManifestJob.from_dict(raw_job, source=str(args.manifest))
+            glb_p = raw_dir / f"{job.name}.glb"
+            report[job.name] = audit_single_asset(
                 glb_p,
-                name=nm,
-                asset_role=rc.validate_manifest_asset_role(job),
-                target_h=rc.validate_manifest_target_height_m(job),
+                name=job.name,
+                asset_role=job.asset_role,
+                target_h=job.target_height_m,
                 out_dir=out_dir,
                 render=not args.no_render,
             )
     elif args.glb:
         if args.target_height is None:
             ap.error("--target-height is required when using --glb (zero hardcoded height fallback)")
-        target_h = rc.validate_finite_float(args.target_height, "--target-height", positive=True)
+        target_h = cs.validate_finite_float(args.target_height, "--target-height", positive=True)
         report[args.name] = audit_single_asset(
             Path(args.glb),
             name=args.name,

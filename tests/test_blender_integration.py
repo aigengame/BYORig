@@ -344,21 +344,21 @@ def test_biped_cage_uv_rig_gate3a_and_gate3b_closed_loop(blender_bin: str, tmp_p
     #    Read expected weapon_spec directly from rig_spec JSON (SSOT; zero duplicated staff literals).
     if str(SCRIPTS_LOCAL) not in sys.path:
         sys.path.insert(0, str(SCRIPTS_LOCAL))
-    import rig_contract as rc
+    import contract_schemas as cs
 
     spec_data = json.loads(rig_spec.read_text(encoding="utf-8"))
     spec_ws = spec_data["weapon_spec"]
     ws = profile["weapon_spec"]
     expected_grip_l_off = float(spec_ws["grip_l_rest_offset_y"])
     assert abs(expected_grip_l_off) > 0.0, "Example RigSpec must exercise non-zero grip_l_rest_offset_y"
-    rail_min, rail_max = rc.resolve_weapon_rail_bounds(spec_ws)
+    rail_min, rail_max = cs.WeaponSpec.resolve_rail_bounds(spec_ws)
     assert ws["grip_l_rest_offset_y"] == pytest.approx(expected_grip_l_off)
     assert ws["rail_bounds_y"] == [rail_min, rail_max]
     assert ws["rail_bounds_y"] == spec_ws["rail_bounds_y"]
     assert "rail_slide_ratio" not in ws
     assert "rest_head" not in ws and "rest_tail" not in ws
-    exp_r_min_y, exp_r_max_y = rc.compute_grip_local_y_bounds((rail_min, rail_max), 0.0)
-    exp_l_min_y, exp_l_max_y = rc.compute_grip_local_y_bounds((rail_min, rail_max), expected_grip_l_off)
+    exp_r_min_y, exp_r_max_y = cs.compute_grip_local_y_bounds((rail_min, rail_max), 0.0)
+    exp_l_min_y, exp_l_max_y = cs.compute_grip_local_y_bounds((rail_min, rail_max), expected_grip_l_off)
     rail_check_script = tmp_path / "check_weapon_rail_bounds.py"
     rail_check_script.write_text(
         f"""import math, bpy

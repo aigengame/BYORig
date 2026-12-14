@@ -246,11 +246,11 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/unwrap_
   --in outputs/unwrapped.blend --audit-only --min-coverage-pct 30 --max-coverage-pct 100.5
 
 # 单件高模→低模 Cycles EMIT PBR + ORM 重烘焙（通过 --no-reunwrap 保留已有手工/独立展平 UV；
-# 可选传 --bake-profile bake_profile.json 配置 color_gain / roughness_range / samples / keep_materials）
+# 可选传 --bake-profile configs/bake_profiles/default.example.json 配置 color_gain / roughness_range / samples / keep_materials）
 blender -b --factory-startup --python-exit-code 1 --python scripts/local/retopo_bake_core.py -- \
   --blend-in outputs/unwrapped.blend --high Raw_High --low Retopo_Low \
   --tex-prefix asset_part --tex-dir outputs/textures --res 2048 --no-reunwrap \
-  --bake-profile path/to/bake_profile.json \
+  --bake-profile configs/bake_profiles/default.example.json \
   --blend-out outputs/baked.blend
 
 # Stage 4C（独立 PBR ORM 通道打包 — 纯 Python，glTF 2.0 标准 R=AO / G=Roughness / B=Metallic）
@@ -321,7 +321,7 @@ uv run --no-sync python scripts/local/verify_glbs.py \
 
 **BYORig** 是无状态、项目无关的上游资产管线，全部领域术语与门禁定义均以根目录 **[`CONTEXT.md`](CONTEXT.md)** 为唯一事实来源（SSOT）。下游游戏仓库通过与 **[BYOMocap](https://github.com/aigengame/BYOMocap)** 对称的**三层复用模型**接入：
 
-1. **Tier 1 — 声明式 CLI 与契约文件（默认推荐）**：下游项目仅维护纯数据配置（每个任务必填 `target_height_m` 的 `AssetManifest`、武装时显式声明 `weapon_spec` 几何与 `rail_bounds_y` 且支持可选 `rig_mechanics` 形变覆盖块〔锁骨跟随/限位、推挤比例、前臂扭转分配、IK 极向量偏移或四足辅助骨增益〕的 `RigSpec`，以及 `BakeProfile`），将 BYORig CLI 作为无状态构建步骤调用（零硬编码资产实例尺寸）。Stage 5 自动发射完整 `RigProfile`（含 `root_ctrl`、`def_bones`〔17 键人形或动态四足〕、`ctrl_bones`〔22 键规范人形或动态四足〕、仅人形发射的 `ctrl_prefixes` 与可选 `clavicle_auto_bones`、含已解析 `rail_bounds_y` 的 `weapon_spec`、`engine_contract`，以及 `RigSpec` 声明时的可选 `export_names`）。`verify_glbs.py --rig-profile` 与 BYOMocap 均直接消费该文件，无需手工维护副本。
+1. **Tier 1 — 声明式 CLI 与契约文件（默认推荐）**：下游项目仅维护纯数据配置（`AssetManifest`、`BakeProfile`、`RigSpec`——所有契约均由零外部依赖的纯标准库冻结 `@dataclass` 模块 [`scripts/local/contract_schemas.py`](scripts/local/contract_schemas.py) 统一作为唯一事实来源，并在 `configs/{manifests,bake_profiles,landmarks}/*.example.json` 中显式给出全部默认值），将 BYORig CLI 作为无状态构建步骤调用（零硬编码资产实例尺寸）。Stage 5 自动发射完整 `RigProfile`（含 `root_ctrl`、`def_bones`〔17 键人形或动态四足〕、`ctrl_bones`〔22 键规范人形或动态四足〕、仅人形发射的 `ctrl_prefixes` 与可选 `clavicle_auto_bones`、含已解析 `rail_bounds_y` 的 `weapon_spec`、`engine_contract`，以及 `RigSpec` 声明时的可选 `export_names`）。`verify_glbs.py --rig-profile` 与 BYOMocap 均直接消费该文件，无需手工维护副本。
 2. **Tier 2 — Stage 5 策略插件（`--plugin <module.py>`）**：无需修改 BYORig 源码，导出 `register(registry)` 即可注入自定义 `SkinningStrategy` 或 `Gate3AContract`：
    ```python
    import rig_contract as rc

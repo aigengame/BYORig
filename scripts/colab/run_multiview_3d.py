@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import os
 import re
 import shutil
@@ -21,14 +20,20 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-# Stage 3 operational defaults & Gate-2 humanoid geometry audit constants
+_LOCAL_SCRIPTS_DIR = str(Path(__file__).resolve().parents[1] / "local")
+if _LOCAL_SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _LOCAL_SCRIPTS_DIR)
+
+import contract_schemas as cs  # noqa: E402
+
+# Stage 3 operational defaults & Gate-2 humanoid geometry audit constants (contract defaults live in contract_schemas.py)
 DEFAULT_COMFY_PORT = 8188  # Local ComfyUI HTTP API port
-DEFAULT_TARGET_FACES = 100000  # Default TRELLIS.2 remesh target face budget
-DEFAULT_TEX_SIZE = 2048  # Default TRELLIS.2 PBR texture resolution (px)
-DEFAULT_SEED = 42  # Deterministic generation seed when omitted
-DEFAULT_FOV_DEG = 20.0  # Default multi-view camera vertical FOV (deg)
+DEFAULT_TARGET_FACES = cs.DEFAULT_MANIFEST_TARGET_FACES  # Default TRELLIS.2 remesh target face budget
+DEFAULT_TEX_SIZE = cs.DEFAULT_MANIFEST_TEX_SIZE  # Default TRELLIS.2 PBR texture resolution (px)
+DEFAULT_SEED = cs.DEFAULT_MANIFEST_SEED  # Deterministic generation seed when omitted
+DEFAULT_FOV_DEG = cs.DEFAULT_MANIFEST_FOV_DEG  # Default multi-view camera vertical FOV (deg)
 DEFAULT_JOB_TIMEOUT_S = 600  # Per-job ComfyUI inference timeout (s)
-VALID_ASSET_ROLES: tuple[str, ...] = ("body", "garment", "prop", "creature")
+VALID_ASSET_ROLES: tuple[str, ...] = cs.VALID_ASSET_ROLES
 NORM_DIM_EPS_M = 1e-4  # Floor denominator (m) avoiding division by zero during metric scaling
 BYTES_PER_MB = 1e6  # Decimal megabyte divisor for GLB size telemetry
 METERS_TO_CM = 100.0  # Metric unit conversion (m -> cm)
@@ -58,23 +63,13 @@ TRELLIS2_MAX_AO_RES_PX = 2048  # Upper cap (px) on TRELLIS.2 BakeAmbientOcclusio
 
 def validate_manifest_target_height_m(job: dict) -> float:
     """Require an explicit finite positive non-bool `target_height_m` on every AssetManifest job."""
-    job_name = job.get("name", "<unnamed>")
-    if "target_height_m" not in job or job["target_height_m"] is None:
-        raise ValueError(
-            f"Missing required field 'target_height_m' in AssetManifest job {job_name!r} "
-            "(asset-instance dimensions must be explicitly configured; zero code fallback)."
-        )
-    raw = job["target_height_m"]
-    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
-        raise ValueError(
-            f"AssetManifest job {job_name!r} target_height_m must be a finite positive number, got {raw!r}"
-        )
-    val = float(raw)
-    if not math.isfinite(val) or val <= 0.0:
-        raise ValueError(
-            f"AssetManifest job {job_name!r} target_height_m must be a finite positive number, got {raw!r}"
-        )
-    return val
+    return cs.AssetManifestJob.from_dict(
+        {
+            "name": job.get("name", "<unnamed>"),
+            "asset_role": job.get("asset_role", "prop"),
+            "target_height_m": job.get("target_height_m"),
+        }
+    ).target_height_m
 
 
 def run(cmd: list[str], check: bool = True, cwd: str | None = None) -> subprocess.CompletedProcess:
@@ -469,11 +464,7 @@ def build_pixal3d_multiview_prompt(
 
 
 def audit_glb(glb_path: Path, asset_role: str, target_height_m: float) -> dict:
-    if isinstance(target_height_m, bool) or not isinstance(target_height_m, (int, float)):
-        raise ValueError(f"target_height_m must be a finite positive number, got {target_height_m!r}")
-    target_h = float(target_height_m)
-    if not math.isfinite(target_h) or target_h <= 0.0:
-        raise ValueError(f"target_height_m must be a finite positive number, got {target_height_m!r}")
+    target_h = cs.validate_finite_float(target_height_m, "target_height_m", positive=True)
 
     import numpy as np
     import trimesh
@@ -575,47 +566,33 @@ def main() -> None:
         (out_dir / "node_schemas.json").write_text(json.dumps(node_sigs, indent=2, default=str), encoding="utf-8")
 
         audits: dict = {"gpu": gpu_raw, "vram_mb": vram_mb, "unet": unet_name, "assets": []}
-        for job in jobs:
-            name = job["name"]
-            views = job["views"]
-            faces = int(job.get("target_faces", DEFAULT_TARGET_FACES))
-            tex_size = int(job.get("tex_size", DEFAULT_TEX_SIZE))
-            if "asset_type" in job:
-                raise ValueError(
-                    f"Legacy manifest key 'asset_type' in job {name!r} is unsupported; "
-                    f"use 'asset_role' ({', '.join(VALID_ASSET_ROLES)})."
-                )
-            asset_role = job.get("asset_role", "prop")
-            if asset_role not in VALID_ASSET_ROLES:
-                raise ValueError(
-                    f"Invalid asset_role={asset_role!r} in job {name!r}; expected one of {VALID_ASSET_ROLES}."
-                )
-            target_h = validate_manifest_target_height_m(job)
-            seed = int(job.get("seed", DEFAULT_SEED))
-
+        for raw_job in jobs:
+            job = cs.AssetManifestJob.from_dict(raw_job, require_views=True, source=str(args.manifest))
             free_vram(args.port)
             prompt = build_pixal3d_multiview_prompt(
                 node_sigs,
                 unet_name,
-                views,
-                name,
-                target_faces=faces,
-                tex_size=tex_size,
-                fov=float(job.get("fov", DEFAULT_FOV_DEG)),
-                seed=seed,
+                list(job.views),
+                job.name,
+                target_faces=job.target_faces,
+                tex_size=job.tex_size,
+                fov=job.fov,
+                seed=job.seed,
             )
             job_t0 = time.time() - 1.0
-            (out_dir / f"workflow_{name}.json").write_text(json.dumps(prompt, indent=2), encoding="utf-8")
-            outs = submit_and_wait(args.port, prompt, f"Pixal3D_TRELLIS2_{name}", timeout_s=DEFAULT_JOB_TIMEOUT_S)
+            (out_dir / f"workflow_{job.name}.json").write_text(json.dumps(prompt, indent=2), encoding="utf-8")
+            outs = submit_and_wait(args.port, prompt, f"Pixal3D_TRELLIS2_{job.name}", timeout_s=DEFAULT_JOB_TIMEOUT_S)
 
             out_root_3d = comfy_dir / "output" / "byorig_3d"
             search_root = out_root_3d if out_root_3d.exists() else (comfy_dir / "output")
-            fresh_glb = find_fresh_job_glb(search_root, name, job_t0)
+            fresh_glb = find_fresh_job_glb(search_root, job.name, job_t0)
             if fresh_glb is None:
-                raise RuntimeError(f"No fresh GLB matching {name}(_NNNNN)?.glb produced for {name}! outputs={outs}")
-            dst_glb = raw_dir / f"{name}.glb"
+                raise RuntimeError(
+                    f"No fresh GLB matching {job.name}(_NNNNN)?.glb produced for {job.name}! outputs={outs}"
+                )
+            dst_glb = raw_dir / f"{job.name}.glb"
             shutil.copy2(fresh_glb, dst_glb)
-            audits["assets"].append(audit_glb(dst_glb, asset_role=asset_role, target_height_m=target_h))
+            audits["assets"].append(audit_glb(dst_glb, asset_role=job.asset_role, target_height_m=job.target_height_m))
 
         (out_dir / "gate2_metrics.json").write_text(json.dumps(audits, indent=2), encoding="utf-8")
         print("BYORIG_STAGE3_COMPLETE=OK", flush=True)

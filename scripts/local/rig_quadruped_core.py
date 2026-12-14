@@ -37,6 +37,7 @@ if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
 import audit_topology as topo_mod  # noqa: E402
+import contract_schemas as cs  # noqa: E402
 import rig_contract as rc  # noqa: E402
 from build_quadruped_cage import _sample_polyline  # noqa: E402
 
@@ -102,7 +103,7 @@ def _mir_x(v: Vector, sgn: float) -> Vector:
 def build_quadruped_metarig(spec: dict):
     """Build a clean procedural Rigify Meta-Rig directly from a validated quadruped spec dict."""
     lm = {k: Vector(v) for k, v in spec["landmarks"].items()}
-    mech = rc.resolve_quadruped_rig_mechanics(spec.get("rig_mechanics"), source="RigSpec")
+    mech = cs.QuadrupedRigMechanics.from_dict(spec.get("rig_mechanics"), source="RigSpec")
     tail_segs = int(spec["tail_segments"])
 
     arm_data = bpy.data.armatures.new("BYORig_QuadMeta")
@@ -175,7 +176,7 @@ def build_quadruped_metarig(spec: dict):
         mk(f"f_toe.{side}", fp, ft, "Front Legs", f"hand.{side}", True)
 
         hp, st, hk, rp, rt = (_mir_x(lm[k], sgn) for k in ("hip_l", "stifle_l", "hock_l", "hind_paw_l", "hind_toe_l"))
-        pv_head = Vector((hp.x * mech["pelvis_head_x_ratio"], lm["hips"].y, lm["hips"].z))
+        pv_head = Vector((hp.x * mech.pelvis_head_x_ratio, lm["hips"].y, lm["hips"].z))
         mk(f"pelvis.{side}", pv_head, hp, "Rear Legs", "spine", False)
         mk(f"thigh.{side}", hp, st, "Rear Legs", f"pelvis.{side}", False)
         mk(f"shin.{side}", st, hk, "Rear Legs", f"thigh.{side}", True)
@@ -278,7 +279,7 @@ def _add_rot_diff_push_driver(
 def postprocess_quadruped_rig(rig, spec: dict) -> dict:
     """Convert raw Rigify output into a 100% Pure-DEF, Pure-LBS game-ready quadruped armature."""
     lm = {k: Vector(v) for k, v in spec["landmarks"].items()}
-    mech = rc.resolve_quadruped_rig_mechanics(spec.get("rig_mechanics"), source="RigSpec")
+    mech = cs.QuadrupedRigMechanics.from_dict(spec.get("rig_mechanics"), source="RigSpec")
     stance = spec["stance"]
     torso_len = max(MIN_TORSO_LEN_M, (lm["hips"] - lm["chest_front"]).length)
     root_z = lm.get("root_head", Vector((0.0, 0.0, 0.0))).z
@@ -341,7 +342,7 @@ def postprocess_quadruped_rig(rig, spec: dict) -> dict:
             el_dist,
             el_prox,
             el_dist,
-            el + Vector((0.0, fore_seg * mech["joint_helper_off_ratio"], 0.0)),
+            el + Vector((0.0, fore_seg * mech.joint_helper_off_ratio, 0.0)),
             Vector((0.0, 1.0, 0.0)),
             fore_seg,
         ))
@@ -354,7 +355,7 @@ def postprocess_quadruped_rig(rig, spec: dict) -> dict:
             st_dist,
             st_prox,
             st_dist,
-            st + Vector((0.0, -hind_seg * mech["joint_helper_off_ratio"], 0.0)),
+            st + Vector((0.0, -hind_seg * mech.joint_helper_off_ratio, 0.0)),
             Vector((0.0, -1.0, 0.0)),
             hind_seg,
         ))
@@ -368,7 +369,7 @@ def postprocess_quadruped_rig(rig, spec: dict) -> dict:
                 hk_dist,
                 hk_prox,
                 hk_dist,
-                hk + Vector((0.0, hock_seg * mech["joint_helper_off_ratio"], 0.0)),
+                hk + Vector((0.0, hock_seg * mech.joint_helper_off_ratio, 0.0)),
                 Vector((0.0, 1.0, 0.0)),
                 hock_seg,
             ))
@@ -376,7 +377,7 @@ def postprocess_quadruped_rig(rig, spec: dict) -> dict:
     for hname, par_name, _, _, head_pt, push_dir, seg_len in helper_specs:
         hb = eb.new(hname)
         hb.head = head_pt.copy()
-        hb.tail = head_pt + push_dir.normalized() * (seg_len * mech["joint_helper_len_ratio"])
+        hb.tail = head_pt + push_dir.normalized() * (seg_len * mech.joint_helper_len_ratio)
         hb.use_deform = True
         hb.parent = eb[par_name]
         hb.use_connect = False
@@ -423,7 +424,7 @@ def postprocess_quadruped_rig(rig, spec: dict) -> dict:
         q1 = pb[prox_bn].matrix.to_3x3().normalized().to_quaternion()
         q2 = pb[dist_bn].matrix.to_3x3().normalized().to_quaternion()
         rest_ang = q1.rotation_difference(q2).angle
-        push_gain = seg_len * mech["joint_helper_push_gain_ratio"]
+        push_gain = seg_len * mech.joint_helper_push_gain_ratio
         _add_rot_diff_push_driver(rig, hname, prox_bn, dist_bn, rest_ang, push_gain)
         helper_names.append(hname)
 
@@ -657,7 +658,10 @@ def audit_quadruped_rom_gate3a(
     """Audit Gate-3A Quadruped ROM invariants: Pure-DEF tree, IK_Stretch=0, bbone_segments=1,
     Pure-LBS modifiers & <=4 weights/vert, L/R symmetry, joint helper push activation, tail whip & jaw/ears."""
     reg = registry if registry is not None else rc.create_default_rig_registry()
-    c = reg.resolve_gate3a_contract(contract, default_name="quadruped")
+    resolved_c = reg.resolve_gate3a_contract(contract, default_name="quadruped")
+    if not isinstance(resolved_c, cs.QuadrupedGate3AContract):
+        raise ValueError(f"rig_quadruped_core.py requires a QuadrupedGate3AContract, got {type(resolved_c).__name__}")
+    c = resolved_c
     scene = bpy.context.scene
     prev_frame = scene.frame_current
     prev_fps = scene.render.fps
@@ -694,14 +698,13 @@ def audit_quadruped_rom_gate3a(
         failures.append("At least one DEF-* bone has bbone_segments != 1 (breaks Pure-LBS WYSIWYG parity)")
 
     # 3. Skinned mesh Pure-LBS modifier + <=max_w deform weight influences audit (shared primitive)
-    quad_defaults = rc.DEFAULT_GATE3A_CONTRACTS["quadruped"]
     def_names = {b.name for b in rig.data.bones if b.use_deform}
     candidate_meshes = [
         o for o in bpy.data.objects
         if o.type == "MESH" and not o.hide_render and (not mesh_prefix or o.name.startswith(mesh_prefix))
         and any(m.type == "ARMATURE" and m.object == rig for m in o.modifiers)
     ]
-    max_w = int(c.get("max_weights_per_vert", quad_defaults["max_weights_per_vert"]))
+    max_w = c.max_weights_per_vert
     lbs_res = rc.audit_pure_lbs_meshes(candidate_meshes, arm_obj=rig, max_weights=max_w)
     audited_meshes = lbs_res["meshes_checked"]
     preserve_volume_all_off = lbs_res["preserve_volume_all_false"]
@@ -709,7 +712,7 @@ def audit_quadruped_rom_gate3a(
     max_influences_within_limit = lbs_res["max_weights_per_vert"] <= max_w
     if (require_meshes or mesh_prefix) and audited_meshes == 0:
         failures.append(f"No rigged meshes matched mesh_prefix={mesh_prefix!r}")
-    if bool(c.get("require_preserve_volume_false", quad_defaults["require_preserve_volume_false"])) and not preserve_volume_all_off:
+    if c.require_preserve_volume_false and not preserve_volume_all_off:
         failures.append("Preserve Volume must be OFF on all armature modifiers (Pure-LBS required)")
     if not max_influences_within_limit:
         failures.append(f"Vertex weight influences exceeded {max_w} on at least one skinned mesh")
@@ -784,9 +787,9 @@ def audit_quadruped_rom_gate3a(
                 worst_rest_bone = db.name
         rest_head_tol_cm = max(
             GATE3A_REST_HEAD_FLOOR_CM,
-            limb_scale * METERS_TO_CM * float(c.get("max_rest_disp_ratio", quad_defaults["max_rest_disp_ratio"])),
+            limb_scale * METERS_TO_CM * c.max_rest_disp_ratio,
         )
-        rest_rot_tol_deg = float(c.get("max_rest_rot_deg", quad_defaults["max_rest_rot_deg"]))
+        rest_rot_tol_deg = c.max_rest_rot_deg
         if max_rest_head_cm > rest_head_tol_cm or max_rest_ang_deg > rest_rot_tol_deg:
             failures.append(
                 f"f001 rest-vs-eval drift on {worst_rest_bone}: "
@@ -797,7 +800,7 @@ def audit_quadruped_rom_gate3a(
         metrics: dict = {
             "gate": "Gate-3A_ROM",
             "archetype": "quadruped",
-            "contract": c["name"],
+            "contract": c.name,
             "armature": rig.name,
             "stance": stance,
             "tail_segments": tail_segs,
@@ -900,34 +903,19 @@ def audit_quadruped_rom_gate3a(
     f78 = metrics["frames"]["f078_LATERAL_TAIL"]
     f110 = metrics["frames"]["f110_ROAR_EARS"]
 
-    paw_dz_max_cm = max(
-        GATE3A_PAW_DZ_FLOOR_CM,
-        limb_scale * METERS_TO_CM * float(c.get("max_paw_dz_ratio", quad_defaults["max_paw_dz_ratio"])),
-    )
-    el_helper_min_cm = max(
-        GATE3A_HELPER_PUSH_FLOOR_CM,
-        fore_seg_len * METERS_TO_CM * float(c.get("min_elbow_helper_seg_ratio", quad_defaults["min_elbow_helper_seg_ratio"])),
-    )
-    st_helper_min_cm = max(
-        GATE3A_HELPER_PUSH_FLOOR_CM,
-        hind_seg_len * METERS_TO_CM * float(c.get("min_stifle_helper_seg_ratio", quad_defaults["min_stifle_helper_seg_ratio"])),
-    )
-    hk_helper_min_cm = max(
-        GATE3A_HELPER_PUSH_FLOOR_CM,
-        hock_seg_len * METERS_TO_CM * float(c.get("min_hock_helper_seg_ratio", quad_defaults["min_hock_helper_seg_ratio"])),
-    )
-    tail_min_cm = max(
-        GATE3A_TAIL_DISP_FLOOR_CM,
-        tail_arc_len * METERS_TO_CM * float(c.get("min_tail_disp_ratio", quad_defaults["min_tail_disp_ratio"])),
-    )
-    rest_helper_max = float(c.get("max_rest_helper_disp_cm", quad_defaults["max_rest_helper_disp_cm"]))
-    pounce_min = float(c.get("min_pounce_spine_deg", quad_defaults["min_pounce_spine_deg"]))
-    lr_asym_max = float(c.get("max_lr_asym_deg", quad_defaults["max_lr_asym_deg"]))
-    el_flex_min = float(c.get("min_elbow_flex_deg", quad_defaults["min_elbow_flex_deg"]))
-    st_flex_min = float(c.get("min_stifle_flex_deg", quad_defaults["min_stifle_flex_deg"]))
-    hk_flex_min = float(c.get("min_hock_flex_deg", quad_defaults["min_hock_flex_deg"]))
-    jaw_min = float(c.get("min_jaw_deg", quad_defaults["min_jaw_deg"]))
-    ear_min = float(c.get("min_ear_deg", quad_defaults["min_ear_deg"]))
+    paw_dz_max_cm = max(GATE3A_PAW_DZ_FLOOR_CM, limb_scale * METERS_TO_CM * c.max_paw_dz_ratio)
+    el_helper_min_cm = max(GATE3A_HELPER_PUSH_FLOOR_CM, fore_seg_len * METERS_TO_CM * c.min_elbow_helper_seg_ratio)
+    st_helper_min_cm = max(GATE3A_HELPER_PUSH_FLOOR_CM, hind_seg_len * METERS_TO_CM * c.min_stifle_helper_seg_ratio)
+    hk_helper_min_cm = max(GATE3A_HELPER_PUSH_FLOOR_CM, hock_seg_len * METERS_TO_CM * c.min_hock_helper_seg_ratio)
+    tail_min_cm = max(GATE3A_TAIL_DISP_FLOOR_CM, tail_arc_len * METERS_TO_CM * c.min_tail_disp_ratio)
+    rest_helper_max = c.max_rest_helper_disp_cm
+    pounce_min = c.min_pounce_spine_deg
+    lr_asym_max = c.max_lr_asym_deg
+    el_flex_min = c.min_elbow_flex_deg
+    st_flex_min = c.min_stifle_flex_deg
+    hk_flex_min = c.min_hock_flex_deg
+    jaw_min = c.min_jaw_deg
+    ear_min = c.min_ear_deg
 
     # Rest-pose helper push must be ~0.00 cm
     if (
@@ -1047,7 +1035,7 @@ def main() -> None:
             ap.error("--audit-rom-only requires --blend-in")
         spec_for_audit = topo_mod.load_quadruped_spec(args.rig_spec) if args.rig_spec else None
         if spec_for_audit is not None:
-            rc.resolve_quadruped_rig_mechanics(spec_for_audit.get("rig_mechanics"), source=str(args.rig_spec))
+            cs.QuadrupedRigMechanics.from_dict(spec_for_audit.get("rig_mechanics"), source=str(args.rig_spec))
         audit_ctx = rc.resolve_audit_rom_context(
             default_archetype="quadruped",
             rig_profile_path=args.rig_profile or None,
@@ -1055,21 +1043,21 @@ def main() -> None:
             armature_name=args.armature_name,
             mesh_prefix=args.mesh_prefix,
         )
-        if audit_ctx["archetype"] != "quadruped":
+        if audit_ctx.archetype != "quadruped":
             raise ValueError(
-                f"rig_quadruped_core.py --audit-rom-only requires archetype='quadruped', got {audit_ctx['archetype']!r}; "
+                f"rig_quadruped_core.py --audit-rom-only requires archetype='quadruped', got {audit_ctx.archetype!r}; "
                 "use rig_biped_core.py for bipeds."
             )
         bpy.ops.wm.open_mainfile(filepath=args.blend_in)
         arm_obj = (
-            bpy.data.objects.get(audit_ctx["armature_name"])
-            if audit_ctx["armature_name"]
+            bpy.data.objects.get(audit_ctx.armature_name)
+            if audit_ctx.armature_name
             else next((o for o in bpy.data.objects if o.type == "ARMATURE"), None)
         )
         if arm_obj is None:
             raise RuntimeError(
                 f"No armature found in {args.blend_in}"
-                + (f" matching {audit_ctx['armature_name']!r}" if audit_ctx["armature_name"] else "")
+                + (f" matching {audit_ctx.armature_name!r}" if audit_ctx.armature_name else "")
             )
         has_bound_meshes = any(
             o.type == "MESH"
@@ -1077,7 +1065,7 @@ def main() -> None:
             and any(m.type == "ARMATURE" and m.object == arm_obj for m in o.modifiers)
             for o in bpy.data.objects
         )
-        audit_mesh_prefix = audit_ctx["mesh_prefix"] if (args.mesh_prefix or has_bound_meshes) else ""
+        audit_mesh_prefix = audit_ctx.mesh_prefix if (args.mesh_prefix or has_bound_meshes) else ""
         audit_quadruped_rom_gate3a(
             arm_obj,
             mesh_prefix=audit_mesh_prefix,
@@ -1088,10 +1076,10 @@ def main() -> None:
             registry=registry,
         )
         if args.profile_out:
-            stance_val = audit_ctx["stance"]
+            stance_val = audit_ctx.stance
             if stance_val is None and arm_obj.get("byorig_stance") is not None:
                 stance_val = str(arm_obj["byorig_stance"])
-            tail_segs = audit_ctx["tail_segments"]
+            tail_segs = audit_ctx.tail_segments
             if tail_segs is None and arm_obj.get("byorig_tail_segments") is not None:
                 tail_segs = int(arm_obj["byorig_tail_segments"])
             desc = (
@@ -1103,9 +1091,9 @@ def main() -> None:
             prof = rc.extract_armature_rig_profile(
                 arm_obj,
                 name=Path(args.profile_out).stem,
-                archetype=audit_ctx["archetype"],
-                character_mesh_prefix=audit_ctx["mesh_prefix"],
-                export_names=audit_ctx["export_names"],
+                archetype=audit_ctx.archetype,
+                character_mesh_prefix=audit_ctx.mesh_prefix,
+                export_names=audit_ctx.export_names,
                 stance=stance_val,
                 tail_segments=tail_segs,
                 description=desc,
@@ -1123,7 +1111,7 @@ def main() -> None:
         raise ValueError(f"--glb-out must end with .glb, got {Path(args.glb_out).suffix!r}")
 
     spec = topo_mod.load_quadruped_spec(args.rig_spec)
-    rc.resolve_quadruped_rig_mechanics(spec.get("rig_mechanics"), source=str(args.rig_spec))
+    cs.QuadrupedRigMechanics.from_dict(spec.get("rig_mechanics"), source=str(args.rig_spec))
     if args.blend_in:
         bpy.ops.wm.open_mainfile(filepath=args.blend_in)
     else:

@@ -27,6 +27,7 @@ if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
 import audit_topology as topo_mod  # noqa: E402
+import contract_schemas as cs  # noqa: E402
 import rig_contract as rc  # noqa: E402
 
 # Blender viewport display length constants for `MCH-grip` helper bones (visual only; never exported)
@@ -125,8 +126,8 @@ def load_biped_rig_spec(path: str | Path) -> dict:
         raise ValueError(f"Biped RigSpec must be a JSON object: {p}")
     if raw.get("archetype") == "quadruped":
         raise ValueError("rig_biped_core.py received archetype='quadruped'; use rig_quadruped_core.py instead.")
-    rc.validate_weapon_spec_keys(raw.get("weapon_spec"), source=str(p))
-    rc.resolve_biped_rig_mechanics(raw.get("rig_mechanics"), source=str(p))
+    cs.WeaponSpec.validate_raw_dict(raw.get("weapon_spec"), source=str(p))
+    cs.BipedRigMechanics.from_dict(raw.get("rig_mechanics"), source=str(p))
     # Enforce canonical coordinate & ordering invariants via shared validator
     topo_mod.load_biped_landmarks(p)
     lm = raw.get("landmarks") or {}
@@ -217,13 +218,15 @@ def read_finger_bones_from_donor(donor_blend: str | Path, wrist_l: Vector, donor
 def build_dual_layer_biped_armature(spec: dict, finger_bones: dict | None = None):
     """Build landmark-driven Dual-Layer Biped Armature (`DEF-*` pure tree + `CTRL/MCH` control/IK layer)."""
     lm = {k: Vector(v) for k, v in spec["landmarks"].items()}
-    ws = rc.validate_weapon_spec_keys(spec.get("weapon_spec"), source="RigSpec")
-    mech = rc.resolve_biped_rig_mechanics(spec.get("rig_mechanics"), source="RigSpec")
     archetype = spec.get("archetype", "biped_weapon")
-    weapon_enabled = ws.get("enabled")
-    if weapon_enabled is None:
-        weapon_enabled = archetype == "biped_weapon" or bool(spec.get("weapon_mesh_name"))
-    weapon_enabled = bool(weapon_enabled)
+    default_weapon_enabled = archetype == "biped_weapon" or bool(spec.get("weapon_mesh_name"))
+    ws = cs.WeaponSpec.from_dict(
+        spec.get("weapon_spec"),
+        default_enabled=default_weapon_enabled,
+        require_rest_axis=True,
+        source="RigSpec",
+    )
+    mech = cs.BipedRigMechanics.from_dict(spec.get("rig_mechanics"), source="RigSpec")
     arm_name = spec.get("armature_name", "Character_Rig")
     arm_data_name = spec.get("armature_data_name", f"{arm_name}_Armature")
 
@@ -231,35 +234,21 @@ def build_dual_layer_biped_armature(spec: dict, finger_bones: dict | None = None
     elbow_l = lm["elbow_l"]
     wrist_l = lm["wrist_l"]
     arm_len = max(MIN_ARM_LEN_M, (elbow_l - shoulder_l).length + (wrist_l - elbow_l).length)
-    hand_tip_len = arm_len * mech["hand_tip_len_ratio"]
-    elbow_helper_off = arm_len * mech["elbow_helper_off_ratio"]
-    elbow_helper_len = arm_len * mech["elbow_helper_len_ratio"]
-    shoulder_push_m = round(arm_len * mech["shoulder_push_ratio"], HELPER_PUSH_DECIMALS)
-    elbow_push_m = round(arm_len * mech["elbow_push_ratio"], HELPER_PUSH_DECIMALS)
-    pole_off_x, pole_off_y, pole_off_z = mech["elbow_pole_offset_ratio"]
+    hand_tip_len = arm_len * mech.hand_tip_len_ratio
+    elbow_helper_off = arm_len * mech.elbow_helper_off_ratio
+    elbow_helper_len = arm_len * mech.elbow_helper_len_ratio
+    shoulder_push_m = round(arm_len * mech.shoulder_push_ratio, HELPER_PUSH_DECIMALS)
+    elbow_push_m = round(arm_len * mech.elbow_push_ratio, HELPER_PUSH_DECIMALS)
+    pole_off_x, pole_off_y, pole_off_z = mech.elbow_pole_offset_ratio
     pole_vis_len = arm_len * ELBOW_POLE_DISPLAY_LEN_RATIO
 
-    w_bone = str(ws.get("weapon_socket") or "DEF-weapon_root")
-    w_parent = str(ws.get("parent_bone") or "DEF-spine.001")
-    ctrl_weapon_bn = str(ws.get("ctrl_weapon_bone") or "CTRL-weapon")
-    mch_grip_r_bn = str(ws.get("mch_grip_r_bone") or "MCH-grip.R")
-    mch_grip_l_bn = str(ws.get("mch_grip_l_bone") or "MCH-grip.L")
-    weapon_len_m = 0.0
-    grip_l_off = 0.0
     grip_vis_len = 0.0
-    rail_bounds_y: tuple[float, float] = (0.0, 0.0)
-    weapon_rest_head: tuple[float, float, float] | None = None
-    weapon_rest_tail: tuple[float, float, float] | None = None
-    if weapon_enabled:
-        armed = rc.resolve_armed_weapon_spec(ws, source="RigSpec")
-        weapon_len_m = armed["length_m"]
-        grip_l_off = armed["grip_l_rest_offset_y"]
-        rail_bounds_y = armed["rail_bounds_y"]
-        weapon_rest_head, weapon_rest_tail = rc.validate_weapon_rest_axis(ws, source="RigSpec")
+    if ws.enabled:
+        assert ws.length_m is not None
         grip_vis_len = round(
             min(
                 MCH_GRIP_DISPLAY_LEN_MAX_M,
-                max(MCH_GRIP_DISPLAY_LEN_MIN_M, weapon_len_m * MCH_GRIP_DISPLAY_LEN_RATIO),
+                max(MCH_GRIP_DISPLAY_LEN_MIN_M, ws.length_m * MCH_GRIP_DISPLAY_LEN_RATIO),
             ),
             MCH_GRIP_DISPLAY_LEN_DECIMALS,
         )
@@ -270,8 +259,8 @@ def build_dual_layer_biped_armature(spec: dict, finger_bones: dict | None = None
     arm_data = bpy.data.armatures.new(arm_data_name)
     arm_obj = bpy.data.objects.new(arm_name, arm_data)
     arm_obj["byorig_archetype"] = archetype
-    if weapon_enabled:
-        arm_obj["byorig_weapon_socket"] = w_bone
+    if ws.enabled:
+        arm_obj["byorig_weapon_socket"] = ws.weapon_socket
     bpy.context.collection.objects.link(arm_obj)
     bpy.context.view_layer.objects.active = arm_obj
     arm_obj.select_set(True)
@@ -363,9 +352,9 @@ def build_dual_layer_biped_armature(spec: dict, finger_bones: dict | None = None
         ef.align_roll(fb["z_axis"])
 
     # Create optional WeaponSocket bone AFTER all anatomical DEF-* bones exist so any parent_bone (e.g. DEF-hand.R) works
-    if weapon_enabled:
-        assert weapon_rest_head is not None and weapon_rest_tail is not None
-        add_edit_bone(eb, w_bone, Vector(weapon_rest_head), Vector(weapon_rest_tail), w_parent, True)
+    if ws.enabled:
+        assert ws.rest_head is not None and ws.rest_tail is not None
+        add_edit_bone(eb, ws.weapon_socket, Vector(ws.rest_head), Vector(ws.rest_tail), ws.parent_bone, True)
 
     # LAYER 2: `CTRL-*` & `MCH-*` CONTROL & MECHANISM LAYER (`use_deform = False`)
     for bn, par in (
@@ -379,12 +368,20 @@ def build_dual_layer_biped_armature(spec: dict, finger_bones: dict | None = None
     ):
         add_edit_bone(eb, f"CTRL-{bn}", eb[f"DEF-{bn}"].head, eb[f"DEF-{bn}"].tail, par, False)
 
-    if weapon_enabled:
-        add_edit_bone(eb, ctrl_weapon_bn, eb[w_bone].head, eb[w_bone].tail, "CTRL-root", False)
-        w_ctr = eb[ctrl_weapon_bn].head
-        w_ax = (eb[ctrl_weapon_bn].tail - eb[ctrl_weapon_bn].head).normalized()
-        add_edit_bone(eb, mch_grip_r_bn, w_ctr, w_ctr + w_ax * grip_vis_len, ctrl_weapon_bn, False)
-        add_edit_bone(eb, mch_grip_l_bn, w_ctr + w_ax * grip_l_off, w_ctr + w_ax * (grip_l_off + grip_vis_len), ctrl_weapon_bn, False)
+    if ws.enabled:
+        assert ws.grip_l_rest_offset_y is not None
+        add_edit_bone(eb, ws.ctrl_weapon_bone, eb[ws.weapon_socket].head, eb[ws.weapon_socket].tail, "CTRL-root", False)
+        w_ctr = eb[ws.ctrl_weapon_bone].head
+        w_ax = (eb[ws.ctrl_weapon_bone].tail - eb[ws.ctrl_weapon_bone].head).normalized()
+        add_edit_bone(eb, ws.mch_grip_r_bone, w_ctr, w_ctr + w_ax * grip_vis_len, ws.ctrl_weapon_bone, False)
+        add_edit_bone(
+            eb,
+            ws.mch_grip_l_bone,
+            w_ctr + w_ax * ws.grip_l_rest_offset_y,
+            w_ctr + w_ax * (ws.grip_l_rest_offset_y + grip_vis_len),
+            ws.ctrl_weapon_bone,
+            False,
+        )
 
     for side, sgn in (("L", +1.0), ("R", -1.0)):
         for seg, par in (("thigh", "CTRL-hips"), ("shin", f"CTRL-thigh.{side}"), ("foot", f"CTRL-shin.{side}"), ("toe", f"CTRL-foot.{side}")):
@@ -421,8 +418,12 @@ def build_dual_layer_biped_armature(spec: dict, finger_bones: dict | None = None
 
     bpy.ops.object.mode_set(mode="OBJECT")
     allowed_ctrl_prefixes = ("CTRL-", "MCH-")
-    if weapon_enabled:
-        extra_ctrls = [b for b in (ctrl_weapon_bn, mch_grip_r_bn, mch_grip_l_bn) if not b.startswith(("CTRL-", "MCH-"))]
+    if ws.enabled:
+        extra_ctrls = [
+            b
+            for b in (ws.ctrl_weapon_bone, ws.mch_grip_r_bone, ws.mch_grip_l_bone)
+            if not b.startswith(("CTRL-", "MCH-"))
+        ]
         if extra_ctrls:
             arm_obj["byorig_extra_ctrl_bones"] = json.dumps(extra_ctrls)
             allowed_ctrl_prefixes = (*allowed_ctrl_prefixes, *extra_ctrls)
@@ -444,10 +445,14 @@ def build_dual_layer_biped_armature(spec: dict, finger_bones: dict | None = None
     for bn in ("root", "hips", "spine.001", "spine.002", "spine.003", "neck", "head"):
         copy_transforms(f"DEF-{bn}", f"CTRL-{bn}")
 
-    if weapon_enabled:
-        copy_transforms(w_bone, ctrl_weapon_bn)
-        for side, mch_bn, rest_y_off in (("L", mch_grip_l_bn, grip_l_off), ("R", mch_grip_r_bn, 0.0)):
-            min_y, max_y = rc.compute_grip_local_y_bounds(rail_bounds_y, rest_y_off)
+    if ws.enabled:
+        assert ws.grip_l_rest_offset_y is not None
+        copy_transforms(ws.weapon_socket, ws.ctrl_weapon_bone)
+        for side, mch_bn, rest_y_off in (
+            ("L", ws.mch_grip_l_bone, ws.grip_l_rest_offset_y),
+            ("R", ws.mch_grip_r_bone, 0.0),
+        ):
+            min_y, max_y = ws.grip_local_y_bounds(rest_y_off)
             c_lim = pb[mch_bn].constraints.new("LIMIT_LOCATION")
             c_lim.use_min_x = c_lim.use_max_x = True
             c_lim.min_x = c_lim.max_x = 0.0
@@ -504,7 +509,7 @@ def build_dual_layer_biped_armature(spec: dict, finger_bones: dict | None = None
         c_cl.mix_mode = "REPLACE"
         c_cl.target_space = "WORLD"
         c_cl.owner_space = "WORLD"
-        c_cl.influence = mech["clavicle_auto_influence"]
+        c_cl.influence = mech.clavicle_auto_influence
         c_clim = pb[f"MCH-clavicle_auto.{side}"].constraints.new("LIMIT_ROTATION")
         c_clim.owner_space = "LOCAL"
         c_clim.use_limit_y = True
@@ -512,14 +517,14 @@ def build_dual_layer_biped_armature(spec: dict, finger_bones: dict | None = None
         c_clim.max_y = 0.0
         c_clim.use_limit_x = True
         c_clim.use_limit_z = True
-        c_clim.min_x = math.radians(mech["clavicle_limit_min_x_deg"])
-        c_clim.max_x = math.radians(mech["clavicle_limit_max_x_deg"])
+        c_clim.min_x = math.radians(mech.clavicle_limit_min_x_deg)
+        c_clim.max_x = math.radians(mech.clavicle_limit_max_x_deg)
         if side == "L":
-            c_clim.min_z = math.radians(-mech["clavicle_limit_protract_deg"])
-            c_clim.max_z = math.radians(mech["clavicle_limit_retract_deg"])
+            c_clim.min_z = math.radians(-mech.clavicle_limit_protract_deg)
+            c_clim.max_z = math.radians(mech.clavicle_limit_retract_deg)
         else:
-            c_clim.min_z = math.radians(-mech["clavicle_limit_retract_deg"])
-            c_clim.max_z = math.radians(mech["clavicle_limit_protract_deg"])
+            c_clim.min_z = math.radians(-mech.clavicle_limit_retract_deg)
+            c_clim.max_z = math.radians(mech.clavicle_limit_protract_deg)
 
         # Mechanism 2: Upper-Arm Reverse Twist Isolation
         c_loc = pb[f"DEF-upper_arm_twist.01.{side}"].constraints.new("COPY_LOCATION")
@@ -531,7 +536,7 @@ def build_dual_layer_biped_armature(spec: dict, finger_bones: dict | None = None
         c_dt.track_axis = "TRACK_Y"
 
         # Mechanism 3: Forearm 2-Segment Swing & Y Twist Drivers
-        for seg_idx, factor in zip(FOREARM_TWIST_SEG_IDS, mech["forearm_twist_factors"], strict=True):
+        for seg_idx, factor in zip(FOREARM_TWIST_SEG_IDS, mech.forearm_twist_factors, strict=True):
             t_bone = pb[f"DEF-forearm_twist.{seg_idx}.{side}"]
             drv = t_bone.driver_add("rotation_euler", 1).driver
             drv.type = "SCRIPTED"
@@ -555,7 +560,7 @@ def build_dual_layer_biped_armature(spec: dict, finger_bones: dict | None = None
         c_sh_rot.mix_mode = "REPLACE"
         c_sh_rot.target_space = "WORLD"
         c_sh_rot.owner_space = "WORLD"
-        c_sh_rot.influence = mech["shoulder_bisect_influence"]
+        c_sh_rot.influence = mech.shoulder_bisect_influence
         drv = sh_b.driver_add("location", 0).driver
         drv.type = "SCRIPTED"
         v_el = drv.variables.new()
@@ -569,8 +574,8 @@ def build_dual_layer_biped_armature(spec: dict, finger_bones: dict | None = None
         t_el.transform_space = "LOCAL_SPACE"
         sgn_s = "+1.0" if side == "L" else "-1.0"
         drv.expression = (
-            f"{sgn_s} * max(0.0, min(1.0, (abs(clx) - {mech['shoulder_push_ramp_start_rad']})"
-            f" / {mech['shoulder_push_ramp_span_rad']})) * {shoulder_push_m}"
+            f"{sgn_s} * max(0.0, min(1.0, (abs(clx) - {mech.shoulder_push_ramp_start_rad})"
+            f" / {mech.shoulder_push_ramp_span_rad})) * {shoulder_push_m}"
         )
 
         # Mechanism 4B: Elbow Olecranon Push Helper
@@ -587,8 +592,8 @@ def build_dual_layer_biped_armature(spec: dict, finger_bones: dict | None = None
         t.rotation_mode = "AUTO"
         t.transform_space = "LOCAL_SPACE"
         drv.expression = (
-            f"max(0.0, min(1.0, (abs(el) - {mech['elbow_push_ramp_start_rad']})"
-            f" / {mech['elbow_push_ramp_span_rad']})) * {elbow_push_m}"
+            f"max(0.0, min(1.0, (abs(el) - {mech.elbow_push_ramp_start_rad})"
+            f" / {mech.elbow_push_ramp_span_rad})) * {elbow_push_m}"
         )
 
     for fn in sorted(finger_bones.keys()):
@@ -742,7 +747,10 @@ def audit_rom_gate3a(
 ) -> dict:
     """Run quantitative scale-proportional Gate-3A Pure-LBS & 4-Mechanism ROM audit on a biped armature."""
     reg = registry if registry is not None else rc.create_default_rig_registry()
-    c = reg.resolve_gate3a_contract(contract, default_name="biped")
+    resolved_c = reg.resolve_gate3a_contract(contract, default_name="biped")
+    if not isinstance(resolved_c, cs.BipedGate3AContract):
+        raise ValueError(f"rig_biped_core.py requires a BipedGate3AContract, got {type(resolved_c).__name__}")
+    c = resolved_c
     scene = bpy.context.scene
     prev_frame = scene.frame_current
     prev_fps = scene.render.fps
@@ -779,38 +787,28 @@ def audit_rom_gate3a(
             if o.type == "MESH" and not o.hide_render and (not mesh_prefix or o.name.startswith(mesh_prefix))
             and any(m.type == "ARMATURE" and m.object == arm_obj for m in o.modifiers)
         ]
-        biped_defaults = rc.DEFAULT_GATE3A_CONTRACTS["biped"]
-        max_w = int(c.get("max_weights_per_vert", biped_defaults["max_weights_per_vert"]))
+        max_w = c.max_weights_per_vert
         lbs_res = rc.audit_pure_lbs_meshes(candidate_meshes, arm_obj=arm_obj, max_weights=max_w)
 
         arm_len = max(
             MIN_ARM_LEN_M,
             arm_obj.data.bones["DEF-upper_arm.L"].length + arm_obj.data.bones["DEF-forearm.L"].length,
         )
-        clav_asym_max = float(c.get("max_clavicle_asym_deg", biped_defaults["max_clavicle_asym_deg"]))
-        hand_dz_max_cm = max(
-            GATE3A_HAND_DZ_FLOOR_CM,
-            arm_len * METERS_TO_CM * float(c.get("max_hand_dz_asym_ratio", biped_defaults["max_hand_dz_asym_ratio"])),
-        )
-        elb_tw_max = float(c.get("max_elbow_twist_deg", biped_defaults["max_elbow_twist_deg"]))
-        ov_clav_min = float(c.get("min_overhead_clav_deg", biped_defaults["min_overhead_clav_deg"]))
-        sh_push_min_cm = max(
-            GATE3A_SHOULDER_PUSH_FLOOR_CM,
-            arm_len * METERS_TO_CM * float(c.get("min_shoulder_push_ratio", biped_defaults["min_shoulder_push_ratio"])),
-        )
-        eh_push_min_cm = max(
-            GATE3A_ELBOW_PUSH_FLOOR_CM,
-            arm_len * METERS_TO_CM * float(c.get("min_elbow_push_ratio", biped_defaults["min_elbow_push_ratio"])),
-        )
-        tw01_tgt = float(c.get("twist_target_01_deg", biped_defaults["twist_target_01_deg"]))
-        tw02_tgt = float(c.get("twist_target_02_deg", biped_defaults["twist_target_02_deg"]))
-        tw_tol = float(c.get("twist_tol_deg", biped_defaults["twist_tol_deg"]))
-        ut_drift_max = float(c.get("max_upper_arm_twist_drift_deg", biped_defaults["max_upper_arm_twist_drift_deg"]))
+        clav_asym_max = c.max_clavicle_asym_deg
+        hand_dz_max_cm = max(GATE3A_HAND_DZ_FLOOR_CM, arm_len * METERS_TO_CM * c.max_hand_dz_asym_ratio)
+        elb_tw_max = c.max_elbow_twist_deg
+        ov_clav_min = c.min_overhead_clav_deg
+        sh_push_min_cm = max(GATE3A_SHOULDER_PUSH_FLOOR_CM, arm_len * METERS_TO_CM * c.min_shoulder_push_ratio)
+        eh_push_min_cm = max(GATE3A_ELBOW_PUSH_FLOOR_CM, arm_len * METERS_TO_CM * c.min_elbow_push_ratio)
+        tw01_tgt = c.twist_target_01_deg
+        tw02_tgt = c.twist_target_02_deg
+        tw_tol = c.twist_tol_deg
+        ut_drift_max = c.max_upper_arm_twist_drift_deg
 
         metrics: dict = {
             "gate": "Gate-3A_ROM",
             "archetype": archetype,
-            "contract": c["name"],
+            "contract": c.name,
             "armature": arm_obj.name,
             "def_count": tree_info["def_count"],
             "pure_def_tree_ok": pure_def_ok,
@@ -936,7 +934,7 @@ def audit_rom_gate3a(
         failures.append(
             f"f29 upper-arm reverse-twist isolation drifted: L={f29['upper_arm_twist_L_deg']} R={f29['upper_arm_twist_R_deg']} deg"
         )
-    if bool(c.get("require_preserve_volume_false", biped_defaults["require_preserve_volume_false"])) and not metrics["preserve_volume_all_off"]:
+    if c.require_preserve_volume_false and not metrics["preserve_volume_all_off"]:
         failures.append("Preserve Volume must be OFF on all armature modifiers (Pure-LBS required)")
     if not metrics["max_influences_within_limit"]:
         failures.append(f"Vertex weight influences exceeded {max_w} on at least one skinned mesh")
@@ -997,21 +995,21 @@ def main() -> None:
             armature_name=args.armature_name,
             mesh_prefix=args.mesh_prefix,
         )
-        if not audit_ctx["archetype"].startswith("biped"):
+        if not audit_ctx.archetype.startswith("biped"):
             raise ValueError(
-                f"rig_biped_core.py --audit-rom-only requires a biped archetype, got {audit_ctx['archetype']!r}; "
+                f"rig_biped_core.py --audit-rom-only requires a biped archetype, got {audit_ctx.archetype!r}; "
                 "use rig_quadruped_core.py for quadrupeds."
             )
         bpy.ops.wm.open_mainfile(filepath=args.blend_in)
         arm_obj = (
-            bpy.data.objects.get(audit_ctx["armature_name"])
-            if audit_ctx["armature_name"]
+            bpy.data.objects.get(audit_ctx.armature_name)
+            if audit_ctx.armature_name
             else next((o for o in bpy.data.objects if o.type == "ARMATURE"), None)
         )
         if arm_obj is None:
             raise RuntimeError(
                 f"No armature found in {args.blend_in}"
-                + (f" matching {audit_ctx['armature_name']!r}" if audit_ctx["armature_name"] else "")
+                + (f" matching {audit_ctx.armature_name!r}" if audit_ctx.armature_name else "")
             )
         has_bound_meshes = any(
             o.type == "MESH"
@@ -1019,7 +1017,7 @@ def main() -> None:
             and any(m.type == "ARMATURE" and m.object == arm_obj for m in o.modifiers)
             for o in bpy.data.objects
         )
-        audit_mesh_prefix = audit_ctx["mesh_prefix"] if (args.mesh_prefix or has_bound_meshes) else ""
+        audit_mesh_prefix = audit_ctx.mesh_prefix if (args.mesh_prefix or has_bound_meshes) else ""
         audit_rom_gate3a(
             arm_obj,
             mesh_prefix=audit_mesh_prefix,
@@ -1030,8 +1028,8 @@ def main() -> None:
             require_meshes=bool(args.mesh_prefix or has_bound_meshes),
         )
         if args.profile_out:
-            ws_meta = audit_ctx["weapon_spec"]
-            archetype = audit_ctx["archetype"]
+            ws_meta = audit_ctx.weapon_spec
+            archetype = audit_ctx.archetype
             if ws_meta is None:
                 stored_sock = str(arm_obj.get("byorig_weapon_socket") or "").strip()
                 stored_arch = str(arm_obj.get("byorig_archetype") or "").strip()
@@ -1048,11 +1046,11 @@ def main() -> None:
                 arm_obj,
                 name=Path(args.profile_out).stem,
                 archetype=archetype,
-                character_mesh_prefix=audit_ctx["mesh_prefix"],
-                weapon_mesh_name=audit_ctx["weapon_mesh_name"],
-                footwear_meshes=audit_ctx["footwear_meshes"],
+                character_mesh_prefix=audit_ctx.mesh_prefix,
+                weapon_mesh_name=audit_ctx.weapon_mesh_name,
+                footwear_meshes=audit_ctx.footwear_meshes,
                 weapon_spec=ws_meta,
-                export_names=audit_ctx["export_names"],
+                export_names=audit_ctx.export_names,
             )
             rc.write_rig_profile(prof, args.profile_out)
             print(f"EMITTED_RIG_PROFILE={args.profile_out}", flush=True)

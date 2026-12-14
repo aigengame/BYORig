@@ -15,18 +15,24 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import struct
+import sys
 from pathlib import Path
 
-# Gate-3B glTF 2.0 binary header & policy constants
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+import contract_schemas as cs  # noqa: E402
+
+# Gate-3B glTF 2.0 binary header constants (policy defaults live in contract_schemas.py)
 GLB_HEADER_MIN_BYTES = 20  # 12-byte GLB header + 8-byte first chunk header
 GLB_CHUNK_OFFSET_BYTES = 12  # Byte offset where the first GLB chunk header starts
 GLB_VERSION_2 = 2  # Binary glTF 2.0 format version
 GLB_JSON_CHUNK_TYPE = 0x4E4F534A  # ASCII 'JSON' little-endian chunk tag
-DEFAULT_PURE_LBS_MAX_WEIGHTS = 4  # Standard glTF 2.0 4-bone Pure-LBS influence cap (JOINTS_0/WEIGHTS_0)
-DEFAULT_PROP_EXTENT_TOL_RATIO = 0.10  # Default ±10% bounding-box tolerance around weapon_spec.length_m
-PROP_EXTENT_DECIMALS = 4  # Rounding precision for derived prop extent bounds (m)
+DEFAULT_PURE_LBS_MAX_WEIGHTS = cs.DEFAULT_PURE_LBS_MAX_WEIGHTS
+DEFAULT_PROP_EXTENT_TOL_RATIO = cs.DEFAULT_PROP_EXTENT_TOL_RATIO
+PROP_EXTENT_DECIMALS = cs.PROP_EXTENT_DECIMALS
 
 
 def read_glb_json(path: Path) -> dict:
@@ -434,65 +440,9 @@ def verify_static_prop(
     }
 
 
-def resolve_contract_from_rig_profile(profile_path: str | Path) -> dict:
-    """Derive Gate-3B validation defaults directly from a BYORig/BYOMocap `RigProfile` JSON."""
-    p = Path(profile_path)
-    if not p.is_file():
-        raise FileNotFoundError(f"RigProfile not found: {p}")
-    prof = json.loads(p.read_text(encoding="utf-8"))
-    if not isinstance(prof, dict):
-        raise ValueError(f"RigProfile must be a JSON object: {p}")
-    if "smpl_to_ctrl" in prof:
-        raise ValueError(
-            f"Legacy key 'smpl_to_ctrl' in {p} is no longer supported; use 22-key canonical 'ctrl_bones'."
-        )
-    ws_raw = prof.get("weapon_spec")
-    if ws_raw is not None and not isinstance(ws_raw, dict):
-        raise ValueError(f"weapon_spec in {p} must be a JSON object, got {type(ws_raw).__name__}.")
-    ws = ws_raw or {}
-    if "weapon_bone" in ws:
-        raise ValueError(
-            f"Legacy key 'weapon_spec.weapon_bone' in {p} is no longer supported; use 'weapon_spec.weapon_socket'."
-        )
-    ec_raw = prof.get("engine_contract")
-    if ec_raw is not None and not isinstance(ec_raw, dict):
-        raise ValueError(f"engine_contract in {p} must be a JSON object, got {type(ec_raw).__name__}.")
-    ec = ec_raw or {}
-    ctrl_pre_raw = prof.get("ctrl_prefixes")
-    if ctrl_pre_raw is not None and not isinstance(ctrl_pre_raw, dict):
-        raise ValueError(f"ctrl_prefixes in {p} must be a JSON object, got {type(ctrl_pre_raw).__name__}.")
-    ctrl_pre = ctrl_pre_raw or {}
-    weapon_enabled = bool(ws.get("enabled", False))
-    weapon_socket = str(ws.get("weapon_socket") or ec.get("weapon_socket") or "").strip() if weapon_enabled else ""
-    weapon_parent = str(ws.get("parent_bone") or "").strip() if weapon_enabled else ""
-    def_prefix = str(ec.get("def_prefix") or ctrl_pre.get("finger_def") or "DEF-")
-    max_weights = int(ec.get("pure_lbs_max_weights", DEFAULT_PURE_LBS_MAX_WEIGHTS))
-    allow_anims = str(ec.get("animations_importer", "")).strip() == "scene"
-    expected_joints = prof.get("deform_bone_count")
-
-    min_max_extent_m = None
-    max_max_extent_m = None
-    if weapon_enabled and ws.get("length_m") is not None:
-        raw_len = ws["length_m"]
-        if isinstance(raw_len, bool) or not isinstance(raw_len, (int, float)):
-            raise ValueError(f"weapon_spec.length_m in {p} must be a finite positive number, got {raw_len!r}")
-        length_m = float(raw_len)
-        if not math.isfinite(length_m) or length_m <= 0.0:
-            raise ValueError(f"weapon_spec.length_m in {p} must be a finite positive number, got {length_m}")
-        min_max_extent_m = round(length_m * (1.0 - DEFAULT_PROP_EXTENT_TOL_RATIO), PROP_EXTENT_DECIMALS)
-        max_max_extent_m = round(length_m * (1.0 + DEFAULT_PROP_EXTENT_TOL_RATIO), PROP_EXTENT_DECIMALS)
-
-    return {
-        "def_prefix": def_prefix,
-        "weapon_socket": weapon_socket,
-        "weapon_parent": weapon_parent,
-        "require_weapon_socket_track": bool(weapon_enabled and weapon_socket),
-        "min_max_extent_m": min_max_extent_m,
-        "max_max_extent_m": max_max_extent_m,
-        "require_pure_lbs_4weights": max_weights <= DEFAULT_PURE_LBS_MAX_WEIGHTS,
-        "allow_animations": allow_anims,
-        "expected_joints": int(expected_joints) if expected_joints is not None else None,
-    }
+def resolve_contract_from_rig_profile(profile_path: str | Path) -> cs.Gate3BContract:
+    """Derive typed Gate-3B validation expectations directly from a BYORig/BYOMocap `RigProfile` JSON."""
+    return cs.Gate3BContract.from_rig_profile_file(profile_path)
 
 
 def main() -> None:
@@ -530,28 +480,22 @@ def main() -> None:
     if not (args.model or args.anims or args.prop):
         ap.error("Provide at least one of --model, --anims, or --prop")
 
-    prof_defaults = resolve_contract_from_rig_profile(args.rig_profile) if args.rig_profile else {}
-    def_prefix = args.def_prefix if args.def_prefix is not None else prof_defaults.get("def_prefix", "DEF-")
-    weapon_socket = args.weapon_socket if args.weapon_socket is not None else prof_defaults.get("weapon_socket", "")
-    weapon_parent = args.weapon_parent if args.weapon_parent is not None else prof_defaults.get("weapon_parent", "")
-    expected_joints = args.expected_joints if args.expected_joints is not None else prof_defaults.get("expected_joints")
+    prof_defaults = resolve_contract_from_rig_profile(args.rig_profile) if args.rig_profile else cs.Gate3BContract()
+    def_prefix = args.def_prefix if args.def_prefix is not None else prof_defaults.def_prefix
+    weapon_socket = args.weapon_socket if args.weapon_socket is not None else prof_defaults.weapon_socket
+    weapon_parent = args.weapon_parent if args.weapon_parent is not None else prof_defaults.weapon_parent
+    expected_joints = args.expected_joints if args.expected_joints is not None else prof_defaults.expected_joints
     allow_animations = (
-        bool(args.allow_animations)
-        if args.allow_animations is not None
-        else bool(prof_defaults.get("allow_animations", False))
+        bool(args.allow_animations) if args.allow_animations is not None else prof_defaults.allow_animations
     )
     require_weapon_socket_track = (
         bool(args.require_weapon_socket_track)
         if args.require_weapon_socket_track is not None
-        else bool(prof_defaults.get("require_weapon_socket_track", False))
+        else prof_defaults.require_weapon_socket_track
     )
-    min_max_extent = (
-        args.min_max_extent if args.min_max_extent is not None else prof_defaults.get("min_max_extent_m")
-    )
-    max_max_extent = (
-        args.max_max_extent if args.max_max_extent is not None else prof_defaults.get("max_max_extent_m")
-    )
-    require_pure_lbs_4weights = bool(prof_defaults.get("require_pure_lbs_4weights", True))
+    min_max_extent = args.min_max_extent if args.min_max_extent is not None else prof_defaults.min_max_extent_m
+    max_max_extent = args.max_max_extent if args.max_max_extent is not None else prof_defaults.max_max_extent_m
+    require_pure_lbs_4weights = prof_defaults.require_pure_lbs_4weights
     require_tangents = bool(args.require_tangents)
     exp_a = [s.strip() for s in args.expected_anims.split(",") if s.strip()] or None
 

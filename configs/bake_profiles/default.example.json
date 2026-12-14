@@ -1,0 +1,19 @@
+{
+  "name": "default_bake_profile",
+  "description": "Default Stage 4 Cycles EMIT PBR & ORM BakeProfile (matches contract_schemas.BakeProfile defaults).",
+  "res": 2048,
+  "cage_extrusion": 0.05,
+  "samples": 8,
+  "bake_margin": 16,
+  "color_gain": [1.0, 1.0, 1.0],
+  "color_gamma": 1.0,
+  "uv_v_max": 1.0,
+  "fix_missed_normals": false,
+  "bake_metallic": false,
+  "bake_ao": true,
+  "pack_orm": true,
+  "reunwrap": true,
+  "uv_method": "smart",
+  "uv_margin": 0.008,
+  "keep_materials": false
+}

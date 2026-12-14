@@ -7,7 +7,6 @@ character, creature, garment, weapon, and prop pipelines. Zero hardcoded project
 from __future__ import annotations
 
 import argparse
-import json
 import math
 import sys
 from pathlib import Path
@@ -21,54 +20,13 @@ _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
+import contract_schemas as cs  # noqa: E402
 import pack_pbr_orm as orm_mod  # noqa: E402
 import rig_contract as rc  # noqa: E402
 import unwrap_uv as uv_mod  # noqa: E402
 
-VALID_BAKE_PROFILE_KEYS: frozenset[str] = frozenset(
-    {
-        "res",
-        "cage_extrusion",
-        "samples",
-        "bake_margin",
-        "color_gain",
-        "color_gamma",
-        "dark_fill_rgb",
-        "bright_clamp_luma",
-        "uv_v_max",
-        "roughness_range",
-        "specular_ior",
-        "fix_missed_normals",
-        "bake_metallic",
-        "bake_ao",
-        "pack_orm",
-        "reunwrap",
-        "uv_method",
-        "uv_margin",
-        "keep_materials",
-    }
-)
-
-# Single source of truth for Stage 4 `BakeProfile` policy defaults
-DEFAULT_BAKE_PROFILE: dict = {
-    "res": 2048,
-    "cage_extrusion": 0.05,
-    "samples": 8,
-    "bake_margin": 16,
-    "color_gain": (1.0, 1.0, 1.0),
-    "color_gamma": 1.0,
-    "uv_v_max": 1.0,
-    "fix_missed_normals": False,
-    "bake_metallic": False,
-    "bake_ao": True,
-    "pack_orm": True,
-    "reunwrap": True,
-    "uv_method": "smart",
-    "uv_margin": 0.008,
-    "keep_materials": False,
-}
-MIN_BAKE_RES_PX = 16  # Minimum square texture bake resolution (px)
-MIN_BAKE_SAMPLES = 1  # Minimum Cycles bake sample count
+# Single source of truth for Stage 4 `BakeProfile` policy defaults (immutable dataclass from contract_schemas.py)
+DEFAULT_BAKE_PROFILE = cs.BakeProfile()
 
 # Stage 4 geometry normalization, cage/shrinkwrap, and texture post-processing constants
 NORM_DIM_EPS_M = 1e-4  # Floor denominator (m) preventing divide-by-zero during mesh scaling
@@ -107,75 +65,9 @@ NORMAL_NEUTRAL_XY = 0.5  # Neutral tangent-space normal X/Y channel value (0.5 -
 UINT8_MAX_F = 255.0  # 8-bit unsigned texture channel normalization divisor
 
 
-def load_bake_profile(path: str | Path) -> dict:
-    """Load and validate a declarative Stage 4 `BakeProfile` JSON."""
-    p = Path(path)
-    if not p.is_file():
-        raise FileNotFoundError(f"BakeProfile JSON not found: {p}")
-    raw = json.loads(p.read_text(encoding="utf-8"))
-    if not isinstance(raw, dict):
-        raise ValueError(f"BakeProfile must be a JSON object, got {type(raw).__name__}")
-    unknown = sorted(set(raw.keys()) - VALID_BAKE_PROFILE_KEYS - {"name", "description"})
-    if unknown:
-        raise ValueError(f"Unknown BakeProfile key(s): {unknown}")
-    out = dict(raw)
-    non_null_keys = (
-        "res", "cage_extrusion", "samples", "bake_margin", "color_gain", "color_gamma",
-        "uv_method", "uv_margin", "uv_v_max", "reunwrap", "bake_ao", "bake_metallic",
-        "pack_orm", "keep_materials", "fix_missed_normals",
-    )
-    for k in non_null_keys:
-        if k in out and out[k] is None:
-            raise ValueError(f"BakeProfile key {k!r} cannot be null")
-    if "res" in out and (isinstance(out["res"], bool) or int(out["res"]) < MIN_BAKE_RES_PX):
-        raise ValueError(f"BakeProfile res must be an integer >= {MIN_BAKE_RES_PX}, got {out['res']!r}")
-    if "samples" in out and (isinstance(out["samples"], bool) or int(out["samples"]) < MIN_BAKE_SAMPLES):
-        raise ValueError(f"BakeProfile samples must be an integer >= {MIN_BAKE_SAMPLES}, got {out['samples']!r}")
-    if "bake_margin" in out and (isinstance(out["bake_margin"], bool) or int(out["bake_margin"]) < 0):
-        raise ValueError(f"BakeProfile bake_margin must be an integer >= 0, got {out['bake_margin']!r}")
-    if "cage_extrusion" in out:
-        ce = float(out["cage_extrusion"])
-        if not math.isfinite(ce) or ce < 0.0:
-            raise ValueError(f"BakeProfile cage_extrusion must be finite and >= 0.0, got {out['cage_extrusion']!r}")
-    if "color_gamma" in out:
-        cgam = float(out["color_gamma"])
-        if not math.isfinite(cgam) or cgam <= 0.0:
-            raise ValueError(f"BakeProfile color_gamma must be finite and > 0.0, got {out['color_gamma']!r}")
-    if "color_gain" in out:
-        cg = out["color_gain"]
-        if not isinstance(cg, (list, tuple)) or len(cg) != 3:
-            raise ValueError(f"BakeProfile color_gain must be a list of 3 finite numbers, got {cg!r}")
-        vals = tuple(float(x) for x in cg)
-        if not all(math.isfinite(x) for x in vals):
-            raise ValueError(f"BakeProfile color_gain values must be finite, got {cg!r}")
-        out["color_gain"] = vals
-    if "dark_fill_rgb" in out and out["dark_fill_rgb"] is not None:
-        df = out["dark_fill_rgb"]
-        if not isinstance(df, (list, tuple)) or len(df) != 3:
-            raise ValueError(f"BakeProfile dark_fill_rgb must be a list of 3 finite numbers, got {df!r}")
-        vals = tuple(float(x) for x in df)
-        if not all(math.isfinite(x) for x in vals):
-            raise ValueError(f"BakeProfile dark_fill_rgb values must be finite, got {df!r}")
-        out["dark_fill_rgb"] = vals
-    if "roughness_range" in out and out["roughness_range"] is not None:
-        rr = out["roughness_range"]
-        if not isinstance(rr, (list, tuple)) or len(rr) != 2:
-            raise ValueError(f"BakeProfile roughness_range must be [min, max], got {rr!r}")
-        r0, r1 = float(rr[0]), float(rr[1])
-        if not (math.isfinite(r0) and math.isfinite(r1)) or r0 < 0.0 or r1 > 1.0 or r0 > r1:
-            raise ValueError(f"BakeProfile roughness_range must satisfy 0.0 <= min <= max <= 1.0, got {rr!r}")
-        out["roughness_range"] = (r0, r1)
-    if "bright_clamp_luma" in out and out["bright_clamp_luma"] is not None:
-        bcl = float(out["bright_clamp_luma"])
-        if not math.isfinite(bcl) or bcl <= 0.0:
-            raise ValueError(f"BakeProfile bright_clamp_luma must be finite and > 0.0, got {out['bright_clamp_luma']!r}")
-        out["bright_clamp_luma"] = bcl
-    if "specular_ior" in out and out["specular_ior"] is not None:
-        sior = float(out["specular_ior"])
-        if not math.isfinite(sior) or sior < 0.0 or sior > 1.0:
-            raise ValueError(f"BakeProfile specular_ior must be finite in [0.0, 1.0], got {out['specular_ior']!r}")
-        out["specular_ior"] = sior
-    return out
+def load_bake_profile(path: str | Path) -> cs.BakeProfile:
+    """Load and validate a declarative Stage 4 `BakeProfile` JSON as a typed frozen dataclass."""
+    return cs.BakeProfile.from_json_file(path)
 
 
 def load_raw_glb_normalized(
@@ -480,26 +372,26 @@ def unwrap_and_cycles_bake_pbr(
     high_obj,
     tex_prefix: str,
     tex_dir: str | Path,
-    res: int = DEFAULT_BAKE_PROFILE["res"],
-    cage_extrusion: float = DEFAULT_BAKE_PROFILE["cage_extrusion"],
-    color_gain: tuple[float, float, float] = DEFAULT_BAKE_PROFILE["color_gain"],
-    color_gamma: float = DEFAULT_BAKE_PROFILE["color_gamma"],
+    res: int = DEFAULT_BAKE_PROFILE.res,
+    cage_extrusion: float = DEFAULT_BAKE_PROFILE.cage_extrusion,
+    color_gain: tuple[float, float, float] = DEFAULT_BAKE_PROFILE.color_gain,
+    color_gamma: float = DEFAULT_BAKE_PROFILE.color_gamma,
     dark_fill_rgb: tuple[float, float, float] | None = None,
     bright_clamp_luma: float | None = None,
-    uv_v_max: float = DEFAULT_BAKE_PROFILE["uv_v_max"],
+    uv_v_max: float = DEFAULT_BAKE_PROFILE.uv_v_max,
     roughness_range: tuple[float, float] | None = None,
     specular_ior: float | None = None,
-    fix_missed_normals: bool = DEFAULT_BAKE_PROFILE["fix_missed_normals"],
-    bake_metallic: bool = DEFAULT_BAKE_PROFILE["bake_metallic"],
-    bake_ao: bool = DEFAULT_BAKE_PROFILE["bake_ao"],
-    pack_orm: bool = DEFAULT_BAKE_PROFILE["pack_orm"],
-    reunwrap: bool = DEFAULT_BAKE_PROFILE["reunwrap"],
-    uv_method: str = DEFAULT_BAKE_PROFILE["uv_method"],
-    uv_margin: float = DEFAULT_BAKE_PROFILE["uv_margin"],
+    fix_missed_normals: bool = DEFAULT_BAKE_PROFILE.fix_missed_normals,
+    bake_metallic: bool = DEFAULT_BAKE_PROFILE.bake_metallic,
+    bake_ao: bool = DEFAULT_BAKE_PROFILE.bake_ao,
+    pack_orm: bool = DEFAULT_BAKE_PROFILE.pack_orm,
+    reunwrap: bool = DEFAULT_BAKE_PROFILE.reunwrap,
+    uv_method: str = DEFAULT_BAKE_PROFILE.uv_method,
+    uv_margin: float = DEFAULT_BAKE_PROFILE.uv_margin,
     *,
-    samples: int = DEFAULT_BAKE_PROFILE["samples"],
-    bake_margin: int = DEFAULT_BAKE_PROFILE["bake_margin"],
-    keep_materials: bool = DEFAULT_BAKE_PROFILE["keep_materials"],
+    samples: int = DEFAULT_BAKE_PROFILE.samples,
+    bake_margin: int = DEFAULT_BAKE_PROFILE.bake_margin,
+    keep_materials: bool = DEFAULT_BAKE_PROFILE.keep_materials,
 ):
     """Unwrap `low_obj` (or preserve existing UVs when `reunwrap=False`) and Cycles-bake Albedo (EMIT),
     Normal, Roughness, optional AO & Metallic, plus optional glTF 2.0 ORM packing (RAII scene restore)."""
@@ -610,7 +502,7 @@ def unwrap_and_cycles_bake_pbr(
                 bpy.ops.object.bake(type=btype)
 
                 if ch == "albedo" and (
-                    color_gain != DEFAULT_BAKE_PROFILE["color_gain"]
+                    color_gain != DEFAULT_BAKE_PROFILE.color_gain
                     or abs(color_gamma - 1.0) > COLOR_GAMMA_IDENTITY_EPS
                     or dark_fill_rgb is not None
                     or bright_clamp_luma is not None
@@ -638,7 +530,7 @@ def unwrap_and_cycles_bake_pbr(
                             over = luma > bright_clamp_luma
                             scale_c = np.where(over, bright_clamp_luma / np.maximum(luma, LUMA_DIV_EPS), 1.0)[:, None]
                             px[:, :3] = np.clip(px[:, :3] * scale_c, 0.0, 1.0)
-                    if color_gain != DEFAULT_BAKE_PROFILE["color_gain"] or abs(color_gamma - 1.0) > COLOR_GAMMA_IDENTITY_EPS:
+                    if color_gain != DEFAULT_BAKE_PROFILE.color_gain or abs(color_gamma - 1.0) > COLOR_GAMMA_IDENTITY_EPS:
                         for ci in range(3):
                             px[:, ci] = np.clip((np.maximum(px[:, ci], 0.0) ** color_gamma) * color_gain[ci], 0.0, 1.0)
                     img.pixels.foreach_set(px.ravel())
@@ -806,25 +698,19 @@ def main() -> None:
     ap.add_argument("--keep-materials", action="store_true", help="Replace only active material slot on --low instead of clearing all slots")
     args = ap.parse_args(argv)
 
-    bp = load_bake_profile(args.bake_profile) if args.bake_profile else {}
-    res = int(args.res if args.res is not None else bp.get("res", DEFAULT_BAKE_PROFILE["res"]))
-    cage_extrusion = float(
-        args.cage_extrusion if args.cage_extrusion is not None else bp.get("cage_extrusion", DEFAULT_BAKE_PROFILE["cage_extrusion"])
-    )
-    samples = int(args.samples if args.samples is not None else bp.get("samples", DEFAULT_BAKE_PROFILE["samples"]))
-    bake_margin = int(
-        args.bake_margin if args.bake_margin is not None else bp.get("bake_margin", DEFAULT_BAKE_PROFILE["bake_margin"])
-    )
-    reunwrap = False if args.no_reunwrap else bool(bp.get("reunwrap", DEFAULT_BAKE_PROFILE["reunwrap"]))
-    uv_method = str(args.uv_method if args.uv_method is not None else bp.get("uv_method", DEFAULT_BAKE_PROFILE["uv_method"]))
-    uv_margin = float(
-        args.uv_margin if args.uv_margin is not None else bp.get("uv_margin", DEFAULT_BAKE_PROFILE["uv_margin"])
-    )
-    uv_v_max = float(args.uv_v_max if args.uv_v_max is not None else bp.get("uv_v_max", DEFAULT_BAKE_PROFILE["uv_v_max"]))
-    bake_metallic = bool(args.bake_metallic or bp.get("bake_metallic", DEFAULT_BAKE_PROFILE["bake_metallic"]))
-    bake_ao = False if args.no_ao else bool(bp.get("bake_ao", DEFAULT_BAKE_PROFILE["bake_ao"]))
-    pack_orm = False if args.no_orm else bool(bp.get("pack_orm", DEFAULT_BAKE_PROFILE["pack_orm"]))
-    keep_materials = bool(args.keep_materials or bp.get("keep_materials", DEFAULT_BAKE_PROFILE["keep_materials"]))
+    bp = load_bake_profile(args.bake_profile) if args.bake_profile else DEFAULT_BAKE_PROFILE
+    res = int(args.res if args.res is not None else bp.res)
+    cage_extrusion = float(args.cage_extrusion if args.cage_extrusion is not None else bp.cage_extrusion)
+    samples = int(args.samples if args.samples is not None else bp.samples)
+    bake_margin = int(args.bake_margin if args.bake_margin is not None else bp.bake_margin)
+    reunwrap = False if args.no_reunwrap else bp.reunwrap
+    uv_method = str(args.uv_method if args.uv_method is not None else bp.uv_method)
+    uv_margin = float(args.uv_margin if args.uv_margin is not None else bp.uv_margin)
+    uv_v_max = float(args.uv_v_max if args.uv_v_max is not None else bp.uv_v_max)
+    bake_metallic = bool(args.bake_metallic or bp.bake_metallic)
+    bake_ao = False if args.no_ao else bp.bake_ao
+    pack_orm = False if args.no_orm else bp.pack_orm
+    keep_materials = bool(args.keep_materials or bp.keep_materials)
 
     in_p = Path(args.blend_in)
     if in_p.suffix.lower() != ".blend":
@@ -837,16 +723,31 @@ def main() -> None:
         raise ValueError(f"--high and --low must be distinct objects, both were {args.high!r}")
     if not args.tex_prefix or "/" in args.tex_prefix or "\\" in args.tex_prefix or ".." in args.tex_prefix:
         raise ValueError(f"--tex-prefix must be a clean single filename segment, got {args.tex_prefix!r}")
-    if res < MIN_BAKE_RES_PX:
-        raise ValueError(f"--res must be >= {MIN_BAKE_RES_PX}, got {res}")
-    if samples < MIN_BAKE_SAMPLES:
-        raise ValueError(f"--samples must be >= {MIN_BAKE_SAMPLES}, got {samples}")
-    if bake_margin < 0:
-        raise ValueError(f"--bake-margin must be >= 0, got {bake_margin}")
-    if not math.isfinite(cage_extrusion) or cage_extrusion < 0.0:
-        raise ValueError(f"--cage-extrusion must be finite and >= 0.0, got {cage_extrusion}")
-    if reunwrap:
-        uv_mod.validate_unwrap_params(method=uv_method, margin=uv_margin, uv_v_max=uv_v_max)
+    resolved_bp = cs.BakeProfile(
+        res=res,
+        cage_extrusion=cage_extrusion,
+        samples=samples,
+        bake_margin=bake_margin,
+        color_gain=bp.color_gain,
+        color_gamma=bp.color_gamma,
+        dark_fill_rgb=bp.dark_fill_rgb,
+        bright_clamp_luma=bp.bright_clamp_luma,
+        uv_v_max=uv_v_max,
+        roughness_range=bp.roughness_range,
+        specular_ior=bp.specular_ior,
+        fix_missed_normals=bp.fix_missed_normals,
+        bake_metallic=bake_metallic,
+        bake_ao=bake_ao,
+        pack_orm=pack_orm,
+        reunwrap=reunwrap,
+        uv_method=uv_method,
+        uv_margin=uv_margin,
+        keep_materials=keep_materials,
+    )
+    if resolved_bp.reunwrap:
+        uv_mod.validate_unwrap_params(
+            method=resolved_bp.uv_method, margin=resolved_bp.uv_margin, uv_v_max=resolved_bp.uv_v_max
+        )
 
     bpy.ops.wm.open_mainfile(filepath=str(in_p))
     high_obj = bpy.data.objects.get(args.high)
@@ -861,25 +762,25 @@ def main() -> None:
         low_obj=low_obj,
         tex_prefix=args.tex_prefix,
         tex_dir=args.tex_dir,
-        res=res,
-        cage_extrusion=cage_extrusion,
-        color_gain=bp.get("color_gain", DEFAULT_BAKE_PROFILE["color_gain"]),
-        color_gamma=float(bp.get("color_gamma", DEFAULT_BAKE_PROFILE["color_gamma"])),
-        dark_fill_rgb=bp.get("dark_fill_rgb"),
-        bright_clamp_luma=bp.get("bright_clamp_luma"),
-        uv_v_max=uv_v_max,
-        roughness_range=bp.get("roughness_range"),
-        specular_ior=bp.get("specular_ior"),
-        fix_missed_normals=bool(bp.get("fix_missed_normals", DEFAULT_BAKE_PROFILE["fix_missed_normals"])),
-        bake_metallic=bake_metallic,
-        bake_ao=bake_ao,
-        pack_orm=pack_orm,
-        reunwrap=reunwrap,
-        uv_method=uv_method,
-        uv_margin=uv_margin,
-        samples=samples,
-        bake_margin=bake_margin,
-        keep_materials=keep_materials,
+        res=resolved_bp.res,
+        cage_extrusion=resolved_bp.cage_extrusion,
+        color_gain=resolved_bp.color_gain,
+        color_gamma=resolved_bp.color_gamma,
+        dark_fill_rgb=resolved_bp.dark_fill_rgb,
+        bright_clamp_luma=resolved_bp.bright_clamp_luma,
+        uv_v_max=resolved_bp.uv_v_max,
+        roughness_range=resolved_bp.roughness_range,
+        specular_ior=resolved_bp.specular_ior,
+        fix_missed_normals=resolved_bp.fix_missed_normals,
+        bake_metallic=resolved_bp.bake_metallic,
+        bake_ao=resolved_bp.bake_ao,
+        pack_orm=resolved_bp.pack_orm,
+        reunwrap=resolved_bp.reunwrap,
+        uv_method=resolved_bp.uv_method,
+        uv_margin=resolved_bp.uv_margin,
+        samples=resolved_bp.samples,
+        bake_margin=resolved_bp.bake_margin,
+        keep_materials=resolved_bp.keep_materials,
     )
 
     if args.blend_out:

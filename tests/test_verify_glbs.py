@@ -257,15 +257,15 @@ def test_verify_glbs_pure_lbs_joints1_tangents_org_leaks_and_prop_transforms(tmp
         encoding="utf-8",
     )
     derived = vg.resolve_contract_from_rig_profile(prof_path)
-    assert derived["def_prefix"] == "DEF-"
-    assert derived["weapon_socket"] == "DEF-weapon_root"
-    assert derived["weapon_parent"] == "DEF-spine.001"
-    assert derived["require_weapon_socket_track"] is True
-    assert derived["min_max_extent_m"] == 1.8
-    assert derived["max_max_extent_m"] == 2.2
-    assert derived["expected_joints"] == 64
-    assert derived["allow_animations"] is False
-    assert derived["require_pure_lbs_4weights"] is True
+    assert derived.def_prefix == "DEF-"
+    assert derived.weapon_socket == "DEF-weapon_root"
+    assert derived.weapon_parent == "DEF-spine.001"
+    assert derived.require_weapon_socket_track is True
+    assert derived.min_max_extent_m == 1.8
+    assert derived.max_max_extent_m == 2.2
+    assert derived.expected_joints == 64
+    assert derived.allow_animations is False
+    assert derived.require_pure_lbs_4weights is True
 
     legacy_prof = tmp_path / "legacy_rig_profile.json"
     legacy_prof.write_text(
@@ -489,7 +489,7 @@ def test_verify_glbs_pure_lbs_joints1_tangents_org_leaks_and_prop_transforms(tmp
         ),
         encoding="utf-8",
     )
-    assert vg.resolve_contract_from_rig_profile(custom_prefix_prof)["def_prefix"] == "BONE-"
+    assert vg.resolve_contract_from_rig_profile(custom_prefix_prof).def_prefix == "BONE-"
 
     # Out-of-range prop (2.5m > derived 2.2m from length_m=2.0) must FAIL, explicit --max-max-extent 2.6 must PASS
     big_prop = write_synthetic_glb(
