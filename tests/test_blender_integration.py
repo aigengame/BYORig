@@ -340,6 +340,68 @@ def test_biped_cage_uv_rig_gate3a_and_gate3b_closed_loop(blender_bin: str, tmp_p
     assert gate3b["model"]["pure_lbs_4weights_ok"] is True
     assert gate3b["model"]["weapon_socket"] == "DEF-weapon_root"
 
+    # 7. Empirical weapon-rail LIMIT_LOCATION parity check (Issue #35):
+    #    MCH-grip.L must compensate for grip_l_rest_offset_y so both grips clamp to exact
+    #    symmetric [-rail_slide_limit, +rail_slide_limit] in CTRL-weapon space without clipping s_L = -0.82 m.
+    ws = profile["weapon_spec"]
+    expected_limit = round(max(0.15, max(0.20, float(ws["length_m"])) * 0.45), 4)
+    expected_grip_l_off = float(ws["grip_l_rest_offset_y"])
+    rail_check_script = tmp_path / "check_weapon_rail_bounds.py"
+    rail_check_script.write_text(
+        f"""import math, bpy
+from mathutils import Vector
+
+arm = bpy.data.objects[{profile["armature_name"]!r}]
+pb_w = arm.pose.bones[{ws["ctrl_weapon_bone"]!r}]
+pb_r = arm.pose.bones[{ws["mch_grip_r_bone"]!r}]
+pb_l = arm.pose.bones[{ws["mch_grip_l_bone"]!r}]
+limit = {expected_limit!r}
+grip_l_off = {expected_grip_l_off!r}
+
+# Pose CTRL-weapon non-trivially to verify space-invariant CTRL-weapon local clamping
+pb_w.location = Vector((0.35, -0.20, 0.45))
+pb_w.rotation_euler = (math.radians(32.0), math.radians(-18.0), math.radians(55.0))
+
+for pb_g, rest_off in ((pb_r, 0.0), (pb_l, grip_l_off)):
+    c_lim = next((c for c in pb_g.constraints if c.type == "LIMIT_LOCATION"), None)
+    assert c_lim is not None, f"Missing LIMIT_LOCATION on {{pb_g.name}}"
+    assert c_lim.owner_space == "LOCAL"
+    assert c_lim.use_min_x and c_lim.use_max_x and abs(c_lim.min_x) < 1e-6 and abs(c_lim.max_x) < 1e-6
+    assert c_lim.use_min_z and c_lim.use_max_z and abs(c_lim.min_z) < 1e-6 and abs(c_lim.max_z) < 1e-6
+    assert c_lim.use_min_y and c_lim.use_max_y
+    assert abs(c_lim.min_y - (-limit - rest_off)) < 1e-5, (pb_g.name, c_lim.min_y, -limit - rest_off)
+    assert abs(c_lim.max_y - (+limit - rest_off)) < 1e-5, (pb_g.name, c_lim.max_y, +limit - rest_off)
+
+def _eval_in_weapon_space(pb_g, loc_vec):
+    pb_g.location = Vector(loc_vec)
+    bpy.context.view_layer.update()
+    return (pb_w.matrix.inverted() @ pb_g.matrix).translation
+
+# Rest pose
+p_r0 = _eval_in_weapon_space(pb_r, (0.0, 0.0, 0.0))
+p_l0 = _eval_in_weapon_space(pb_l, (0.0, 0.0, 0.0))
+assert abs(p_r0.x) < 1e-4 and abs(p_r0.z) < 1e-4 and abs(p_r0.y - 0.0) < 1e-4, p_r0
+assert abs(p_l0.x) < 1e-4 and abs(p_l0.z) < 1e-4 and abs(p_l0.y - grip_l_off) < 1e-4, p_l0
+
+# Unclipped deep rear grip (s_L = -0.82 m -> local Y = -0.82 - grip_l_off = -1.10 m)
+p_l_rear = _eval_in_weapon_space(pb_l, (0.15, -0.82 - grip_l_off, -0.20))
+assert abs(p_l_rear.x) < 1e-4 and abs(p_l_rear.z) < 1e-4, p_l_rear
+assert abs(p_l_rear.y - (-0.82)) < 1e-4, f"Rear grip s_L=-0.82 clipped: {{p_l_rear.y}}"
+
+# Symmetric clamping at both ends of [-limit, +limit] in CTRL-weapon space
+for pb_g in (pb_r, pb_l):
+    p_lo = _eval_in_weapon_space(pb_g, (0.25, -2.5, -0.30))
+    p_hi = _eval_in_weapon_space(pb_g, (-0.25, +2.5, +0.30))
+    assert abs(p_lo.x) < 1e-4 and abs(p_lo.z) < 1e-4 and abs(p_lo.y - (-limit)) < 1e-4, (pb_g.name, p_lo)
+    assert abs(p_hi.x) < 1e-4 and abs(p_hi.z) < 1e-4 and abs(p_hi.y - (+limit)) < 1e-4, (pb_g.name, p_hi)
+
+print("WEAPON_RAIL_BOUNDS_OK=1", flush=True)
+""",
+        encoding="utf-8",
+    )
+    rail_proc = _run_blender(blender_bin, [str(rigged_blend), "-P", str(rail_check_script)])
+    assert "WEAPON_RAIL_BOUNDS_OK=1" in rail_proc.stdout
+
 
 def test_quadruped_cage_rig_gate3a_and_gate3b_closed_loop(blender_bin: str, tmp_path: Path) -> None:
     """Slice 2: Quadruped parametric cage -> Gate-2B -> UV -> Quadruped Rig + bundled anims -> Gate-3B."""
