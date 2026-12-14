@@ -340,18 +340,25 @@ def test_biped_cage_uv_rig_gate3a_and_gate3b_closed_loop(blender_bin: str, tmp_p
     assert gate3b["model"]["pure_lbs_4weights_ok"] is True
     assert gate3b["model"]["weapon_socket"] == "DEF-weapon_root"
 
-    # 7. Empirical weapon-rail LIMIT_LOCATION parity check (Issue #35):
-    #    MCH-grip.L must compensate for grip_l_rest_offset_y so both grips clamp to exact
-    #    symmetric [-rail_slide_limit, +rail_slide_limit] in CTRL-weapon space without clipping s_L = -0.82 m.
+    # 7. Empirical weapon-rail LIMIT_LOCATION parity check (Issues #35 & #38):
+    #    Read expected weapon_spec directly from rig_spec JSON (SSOT; zero duplicated staff literals).
     if str(SCRIPTS_LOCAL) not in sys.path:
         sys.path.insert(0, str(SCRIPTS_LOCAL))
     import rig_contract as rc
 
+    spec_data = json.loads(rig_spec.read_text(encoding="utf-8"))
+    spec_ws = spec_data["weapon_spec"]
     ws = profile["weapon_spec"]
-    expected_grip_l_off = float(ws["grip_l_rest_offset_y"])
-    expected_limit, _, _ = rc.compute_weapon_rail_bounds(float(ws["length_m"]), expected_grip_l_off)
-    assert expected_grip_l_off == pytest.approx(0.28)
-    assert expected_limit == pytest.approx(0.963)
+    expected_grip_l_off = float(spec_ws["grip_l_rest_offset_y"])
+    assert abs(expected_grip_l_off) > 0.0, "Example RigSpec must exercise non-zero grip_l_rest_offset_y"
+    rail_min, rail_max = rc.resolve_weapon_rail_bounds(spec_ws)
+    assert ws["grip_l_rest_offset_y"] == pytest.approx(expected_grip_l_off)
+    assert ws["rail_bounds_y"] == [rail_min, rail_max]
+    assert ws["rail_bounds_y"] == spec_ws["rail_bounds_y"]
+    assert "rail_slide_ratio" not in ws
+    assert "rest_head" not in ws and "rest_tail" not in ws
+    exp_r_min_y, exp_r_max_y = rc.compute_grip_local_y_bounds((rail_min, rail_max), 0.0)
+    exp_l_min_y, exp_l_max_y = rc.compute_grip_local_y_bounds((rail_min, rail_max), expected_grip_l_off)
     rail_check_script = tmp_path / "check_weapon_rail_bounds.py"
     rail_check_script.write_text(
         f"""import math, bpy
@@ -361,23 +368,24 @@ arm = bpy.data.objects[{profile["armature_name"]!r}]
 pb_w = arm.pose.bones[{ws["ctrl_weapon_bone"]!r}]
 pb_r = arm.pose.bones[{ws["mch_grip_r_bone"]!r}]
 pb_l = arm.pose.bones[{ws["mch_grip_l_bone"]!r}]
-limit = {expected_limit!r}
+rail_min = {rail_min!r}
+rail_max = {rail_max!r}
 grip_l_off = {expected_grip_l_off!r}
-probe = limit + abs(grip_l_off) + 1.0
+probe = max(abs(rail_min), abs(rail_max)) + abs(grip_l_off) + 1.0
 
 # Pose CTRL-weapon non-trivially to verify space-invariant CTRL-weapon local clamping
 pb_w.location = Vector((0.35, -0.20, 0.45))
 pb_w.rotation_euler = (math.radians(32.0), math.radians(-18.0), math.radians(55.0))
 
-for pb_g, rest_off in ((pb_r, 0.0), (pb_l, grip_l_off)):
+for pb_g, exp_lo, exp_hi in ((pb_r, {exp_r_min_y!r}, {exp_r_max_y!r}), (pb_l, {exp_l_min_y!r}, {exp_l_max_y!r})):
     c_lim = next((c for c in pb_g.constraints if c.type == "LIMIT_LOCATION"), None)
     assert c_lim is not None, f"Missing LIMIT_LOCATION on {{pb_g.name}}"
     assert c_lim.owner_space == "LOCAL"
     assert c_lim.use_min_x and c_lim.use_max_x and abs(c_lim.min_x) < 1e-6 and abs(c_lim.max_x) < 1e-6
     assert c_lim.use_min_z and c_lim.use_max_z and abs(c_lim.min_z) < 1e-6 and abs(c_lim.max_z) < 1e-6
     assert c_lim.use_min_y and c_lim.use_max_y
-    assert abs(c_lim.min_y - (-limit - rest_off)) < 1e-5, (pb_g.name, c_lim.min_y, -limit - rest_off)
-    assert abs(c_lim.max_y - (+limit - rest_off)) < 1e-5, (pb_g.name, c_lim.max_y, +limit - rest_off)
+    assert abs(c_lim.min_y - exp_lo) < 1e-5, (pb_g.name, c_lim.min_y, exp_lo)
+    assert abs(c_lim.max_y - exp_hi) < 1e-5, (pb_g.name, c_lim.max_y, exp_hi)
 
 def _eval_in_weapon_space(pb_g, loc_vec):
     pb_g.location = Vector(loc_vec)
@@ -390,17 +398,18 @@ p_l0 = _eval_in_weapon_space(pb_l, (0.0, 0.0, 0.0))
 assert abs(p_r0.x) < 1e-4 and abs(p_r0.z) < 1e-4 and abs(p_r0.y - 0.0) < 1e-4, p_r0
 assert abs(p_l0.x) < 1e-4 and abs(p_l0.z) < 1e-4 and abs(p_l0.y - grip_l_off) < 1e-4, p_l0
 
-# Unclipped deep rear grip (s_L = -0.82 m -> local Y = -0.82 - grip_l_off = -1.10 m)
-p_l_rear = _eval_in_weapon_space(pb_l, (0.15, -0.82 - grip_l_off, -0.20))
+# Unclipped deep rear grip inside [rail_min, rail_max]
+rear_s = rail_min * 0.85
+p_l_rear = _eval_in_weapon_space(pb_l, (0.15, rear_s - grip_l_off, -0.20))
 assert abs(p_l_rear.x) < 1e-4 and abs(p_l_rear.z) < 1e-4, p_l_rear
-assert abs(p_l_rear.y - (-0.82)) < 1e-4, f"Rear grip s_L=-0.82 clipped: {{p_l_rear.y}}"
+assert abs(p_l_rear.y - rear_s) < 1e-4, f"Rear grip s_L={{rear_s}} clipped: {{p_l_rear.y}}"
 
-# Symmetric clamping at both ends of [-limit, +limit] in CTRL-weapon space
+# Exact clamping at both ends of [rail_min, rail_max] in CTRL-weapon space
 for pb_g in (pb_r, pb_l):
     p_lo = _eval_in_weapon_space(pb_g, (0.25, -probe, -0.30))
     p_hi = _eval_in_weapon_space(pb_g, (-0.25, +probe, +0.30))
-    assert abs(p_lo.x) < 1e-4 and abs(p_lo.z) < 1e-4 and abs(p_lo.y - (-limit)) < 1e-4, (pb_g.name, p_lo)
-    assert abs(p_hi.x) < 1e-4 and abs(p_hi.z) < 1e-4 and abs(p_hi.y - (+limit)) < 1e-4, (pb_g.name, p_hi)
+    assert abs(p_lo.x) < 1e-4 and abs(p_lo.z) < 1e-4 and abs(p_lo.y - rail_min) < 1e-4, (pb_g.name, p_lo)
+    assert abs(p_hi.x) < 1e-4 and abs(p_hi.z) < 1e-4 and abs(p_hi.y - rail_max) < 1e-4, (pb_g.name, p_hi)
 
 print("WEAPON_RAIL_BOUNDS_OK=1", flush=True)
 """,
@@ -408,6 +417,79 @@ print("WEAPON_RAIL_BOUNDS_OK=1", flush=True)
     )
     rail_proc = _run_blender(blender_bin, [str(rigged_blend), "-P", str(rail_check_script)])
     assert "WEAPON_RAIL_BOUNDS_OK=1" in rail_proc.stdout
+
+    # 8. Fail-closed check (Issue #38): armed --audit-rom-only --profile-out without --rig-profile/--rig-spec must fail;
+    #    also verify asymmetric polearm rail_bounds_y + unarmed weapon_spec:null in Blender (REV-2 & REV-4).
+    fail_prof = tmp_path / "should_not_exist.json"
+    fail_proc = _run_blender(
+        blender_bin,
+        [
+            "-P",
+            str(SCRIPTS_LOCAL / "rig_biped_core.py"),
+            "--",
+            "--audit-rom-only",
+            "--blend-in",
+            str(rigged_blend),
+            "--profile-out",
+            str(fail_prof),
+        ],
+        check=False,
+    )
+    assert fail_proc.returncode != 0
+    assert "--rig-profile or --rig-spec" in (fail_proc.stdout + fail_proc.stderr)
+    assert not fail_prof.exists()
+
+    edge_check_script = tmp_path / "check_edge_weapon_specs.py"
+    edge_check_script.write_text(
+        f"""import json, sys, bpy
+from mathutils import Vector
+sys.path.insert(0, {str(SCRIPTS_LOCAL)!r})
+import rig_biped_core as rbc
+
+spec = json.loads(open({str(rig_spec)!r}, encoding="utf-8").read())
+
+# A. Unarmed RigSpec with explicit "weapon_spec": null must build cleanly (REV-2)
+bpy.ops.wm.read_factory_settings(use_empty=True)
+unarmed_spec = dict(spec, archetype="biped_unarmed", weapon_mesh_name="", weapon_spec=None)
+arm_u = rbc.build_dual_layer_biped_armature(unarmed_spec)
+assert "DEF-weapon_root" not in arm_u.data.bones
+
+# B. Armed RigSpec with "weapon_spec": null must fail closed with ValueError (REV-2)
+bpy.ops.wm.read_factory_settings(use_empty=True)
+bad_armed = dict(spec, archetype="biped_weapon", weapon_spec=None)
+try:
+    rbc.build_dual_layer_biped_armature(bad_armed)
+    raise AssertionError("Expected ValueError for armed weapon_spec=None")
+except ValueError:
+    pass
+
+# C. Asymmetric polearm rail_bounds_y [-0.40, 1.50] clamps asymmetrically in CTRL-weapon space (REV-4)
+bpy.ops.wm.read_factory_settings(use_empty=True)
+asym_ws = dict(
+    spec["weapon_spec"],
+    length_m=2.00,
+    grip_l_rest_offset_y=0.55,
+    rail_bounds_y=[-0.40, 1.50],
+)
+asym_spec = dict(spec, weapon_spec=asym_ws)
+arm_a = rbc.build_dual_layer_biped_armature(asym_spec)
+pb_w = arm_a.pose.bones["CTRL-weapon"]
+for bn in ("MCH-grip.R", "MCH-grip.L"):
+    pb_g = arm_a.pose.bones[bn]
+    pb_g.location = Vector((0.0, -3.0, 0.0))
+    bpy.context.view_layer.update()
+    y_lo = (pb_w.matrix.inverted() @ pb_g.matrix).translation.y
+    pb_g.location = Vector((0.0, +3.0, 0.0))
+    bpy.context.view_layer.update()
+    y_hi = (pb_w.matrix.inverted() @ pb_g.matrix).translation.y
+    assert abs(y_lo - (-0.40)) < 1e-4 and abs(y_hi - 1.50) < 1e-4, (bn, y_lo, y_hi)
+
+print("EDGE_WEAPON_SPECS_OK=1", flush=True)
+""",
+        encoding="utf-8",
+    )
+    edge_proc = _run_blender(blender_bin, ["-P", str(edge_check_script)])
+    assert "EDGE_WEAPON_SPECS_OK=1" in edge_proc.stdout
 
 
 def test_quadruped_cage_rig_gate3a_and_gate3b_closed_loop(blender_bin: str, tmp_path: Path) -> None:

@@ -70,13 +70,16 @@ EXPECTED_BIPED_DEF_BONES = {
 
 
 def test_rig_profile_contract_matches_byomocap_schema() -> None:
+    # Load bundled example RigSpec JSON as SSOT (zero duplicated staff literals)
+    example_spec = json.loads((REPO_ROOT / "configs" / "landmarks" / "biped_humanoid.example.json").read_text(encoding="utf-8"))
+    example_ws = example_spec["weapon_spec"]
     prof = rc.build_byomocap_rig_profile(
         name="hero_biped_weapon",
         armature_name="Hero_Rig",
         character_mesh_prefix="Hero_",
         weapon_mesh_name="Weapon_Staff",
         footwear_meshes={"L": "Hero_Footwear_L", "R": "Hero_Footwear_R"},
-        weapon_spec={"length_m": 2.14, "grip_radius_m": 0.019, "grip_l_rest_offset_y": 0.28},
+        weapon_spec=example_ws,
         archetype="biped_weapon",
         export_names={"model": "chr_hero_base.glb", "anims": "anim_hero_combat.glb"},
     )
@@ -106,14 +109,21 @@ def test_rig_profile_contract_matches_byomocap_schema() -> None:
     assert prof["clavicle_auto_bones"] == {"L": "MCH-clavicle_auto.L", "R": "MCH-clavicle_auto.R"}
     assert prof["ctrl_prefixes"] == {"body_ctrl": "CTRL-", "finger_ctrl": "CTRL-", "finger_def": "DEF-"}
     assert prof["export_names"] == {"model": "chr_hero_base.glb", "anims": "anim_hero_combat.glb"}
-    assert prof["weapon_spec"]["weapon_socket"] == "DEF-weapon_root"
+    assert prof["weapon_spec"]["weapon_socket"] == example_ws["weapon_socket"]
+    assert prof["weapon_spec"]["length_m"] == example_ws["length_m"]
+    assert prof["weapon_spec"]["grip_radius_m"] == example_ws["grip_radius_m"]
+    assert prof["weapon_spec"]["grip_l_rest_offset_y"] == example_ws["grip_l_rest_offset_y"]
+    assert prof["weapon_spec"]["rail_bounds_y"] == example_ws["rail_bounds_y"]
+    assert "rail_slide_ratio" not in prof["weapon_spec"]
+    assert "rest_head" not in prof["weapon_spec"]
+    assert "rest_tail" not in prof["weapon_spec"]
     assert "weapon_bone" not in prof["weapon_spec"]
     assert prof["weapon_spec"]["ctrl_weapon_bone"] == "CTRL-weapon"
     assert prof["engine_contract"] == {
         "def_prefix": "DEF-",
         "pure_lbs_preserve_volume": False,
         "pure_lbs_max_weights": rc.DEFAULT_PURE_LBS_MAX_WEIGHTS,
-        "weapon_socket": "DEF-weapon_root",
+        "weapon_socket": example_ws["weapon_socket"],
         "animations_importer": "animation_library",
         "godot_humanoid_retarget": False,
     }
@@ -132,6 +142,7 @@ def test_rig_profile_contract_matches_byomocap_schema() -> None:
         rc.build_byomocap_rig_profile(
             name="bad_export",
             armature_name="Hero_Rig",
+            archetype="biped_unarmed",
             export_names={"model": "../escape.glb"},
         )
 
@@ -146,11 +157,12 @@ def test_rig_profile_contract_matches_byomocap_schema() -> None:
     assert unarmed["engine_contract"]["weapon_socket"] == ""
     assert unarmed["engine_contract"]["animations_importer"] == "animation_library"
 
+    base_ws = {"enabled": True, "length_m": 2.14, "grip_radius_m": 0.019, "grip_l_rest_offset_y": 0.28}
     null_bone = rc.build_byomocap_rig_profile(
         name="guard_null_bone",
         armature_name="Guard_Rig",
         archetype="biped_weapon",
-        weapon_spec={"enabled": True, "weapon_socket": None},
+        weapon_spec={**base_ws, "weapon_socket": None},
     )
     assert null_bone["engine_contract"]["weapon_socket"] == "DEF-weapon_root"
 
@@ -158,7 +170,7 @@ def test_rig_profile_contract_matches_byomocap_schema() -> None:
         name="knight_sword",
         armature_name="Knight_Rig",
         archetype="biped_weapon",
-        weapon_spec={"enabled": True, "weapon_socket": "DEF-weapon_r"},
+        weapon_spec={**base_ws, "weapon_socket": "DEF-weapon_r"},
     )
     assert custom_bone["weapon_spec"]["weapon_socket"] == "DEF-weapon_r"
     assert custom_bone["engine_contract"]["weapon_socket"] == "DEF-weapon_r"
@@ -179,6 +191,7 @@ def test_rig_profile_contract_matches_byomocap_schema() -> None:
         name="manual_clav",
         armature_name="Manual_Rig",
         archetype="biped_weapon",
+        weapon_spec=base_ws,
         clavicle_auto_bones={},
     )
     assert "clavicle_auto_bones" not in no_auto
@@ -196,6 +209,7 @@ def test_rig_profile_contract_matches_byomocap_schema() -> None:
                 name="bad_clav",
                 armature_name="Bad_Rig",
                 archetype="biped_weapon",
+                weapon_spec=base_ws,
                 clavicle_auto_bones=bad_clav,  # type: ignore[arg-type]
             )
 
@@ -376,16 +390,22 @@ def test_extract_armature_rig_profile_quadruped_dynamic_and_bake_profile_validat
             ]
         ),
     )
-    b_prof = rc.extract_armature_rig_profile(biped_with_auto, name="hero_dyn", archetype="biped_weapon")
+    dyn_ws = json.loads((REPO_ROOT / "configs" / "landmarks" / "biped_humanoid.example.json").read_text(encoding="utf-8"))["weapon_spec"]
+    b_prof = rc.extract_armature_rig_profile(
+        biped_with_auto, name="hero_dyn", archetype="biped_weapon", weapon_spec=dyn_ws
+    )
     assert "smpl_to_ctrl" not in b_prof
     assert b_prof["ctrl_bones"] == EXPECTED_BIPED_CTRL_BONES
     assert list(b_prof["ctrl_bones"].keys()) == list(EXPECTED_BIPED_CTRL_BONES.keys())
     assert b_prof["def_bones"] == EXPECTED_BIPED_DEF_BONES
     assert list(b_prof["def_bones"].keys()) == list(EXPECTED_BIPED_DEF_BONES.keys())
     assert b_prof["clavicle_auto_bones"] == {"L": "MCH-clavicle_auto.L", "R": "MCH-clavicle_auto.R"}
+    assert b_prof["weapon_spec"]["rail_bounds_y"] == dyn_ws["rail_bounds_y"]
 
     biped_no_auto = SimpleNamespace(name="TestRig_Arm", data=SimpleNamespace(bones=biped_base_bones))
-    b_no_auto_prof = rc.extract_armature_rig_profile(biped_no_auto, name="test_dyn", archetype="biped_weapon")
+    b_no_auto_prof = rc.extract_armature_rig_profile(
+        biped_no_auto, name="test_dyn", archetype="biped_weapon", weapon_spec=dyn_ws
+    )
     assert "smpl_to_ctrl" not in b_no_auto_prof
     assert b_no_auto_prof["ctrl_bones"] == EXPECTED_BIPED_CTRL_BONES
     assert b_no_auto_prof["def_bones"] == EXPECTED_BIPED_DEF_BONES
@@ -398,7 +418,9 @@ def test_extract_armature_rig_profile_quadruped_dynamic_and_bake_profile_validat
         ),
     )
     with pytest.raises(ValueError, match="both 'L' and 'R'"):
-        rc.extract_armature_rig_profile(biped_partial_auto, name="asym_dyn", archetype="biped_weapon")
+        rc.extract_armature_rig_profile(
+            biped_partial_auto, name="asym_dyn", archetype="biped_weapon", weapon_spec=dyn_ws
+        )
 
     # 1b. resolve_audit_rom_context precedence (CLI > RigProfile > RigSpec) & legacy weapon_bone rejection
     rp_file = tmp_path / "hero_prof.json"
@@ -1207,41 +1229,171 @@ def test_articulated_hand_cage_wrist_weld_and_audit() -> None:
 
 
 def test_weapon_rail_bounds_and_numeric_validation() -> None:
-    # Default 2.14 m staff: symmetric [-0.963, +0.963] in CTRL-weapon space
-    assert rc.compute_weapon_rail_bounds(2.14, 0.0) == (0.963, -0.963, 0.963)
-    assert rc.compute_weapon_rail_bounds(2.14, 0.28) == (0.963, -1.243, 0.683)
-    # Negative rest offset (opposite hand convention)
-    assert rc.compute_weapon_rail_bounds(2.14, -0.35) == (0.963, -0.613, 1.313)
-    # Short weapon floors rail_slide_limit at 0.15 m
-    assert rc.compute_weapon_rail_bounds(0.25, 0.0) == (0.15, -0.15, 0.15)
+    # 0. Bundled example RigSpec JSON SSOT round-trip (zero copied asset literals)
+    ex_ws = json.loads(
+        (REPO_ROOT / "configs" / "landmarks" / "biped_humanoid.example.json").read_text(encoding="utf-8")
+    )["weapon_spec"]
+    assert rc.validate_weapon_rest_axis(ex_ws) == (tuple(ex_ws["rest_head"]), tuple(ex_ws["rest_tail"]))
+    ex_bounds = rc.resolve_weapon_rail_bounds(ex_ws)
+    assert list(ex_bounds) == ex_ws["rail_bounds_y"]
 
-    # Non-finite, bool, None, or non-positive inputs fail closed in compute_weapon_rail_bounds
-    for bad_len in (0.0, -1.0, float("nan"), float("inf"), float("-inf"), True, False, None, "2.14"):
-        with pytest.raises(ValueError, match="length_m"):
-            rc.compute_weapon_rail_bounds(bad_len, 0.28)  # type: ignore[arg-type]
-    for bad_off in (float("nan"), float("inf"), float("-inf"), True, False, None, "0.28"):
-        with pytest.raises(ValueError, match="grip_l_rest_offset_y"):
-            rc.compute_weapon_rail_bounds(2.14, bad_off)  # type: ignore[arg-type]
+    # 1. Clean synthetic math cases: symmetric, tight sword hilt, asymmetric polearm, and exact span == length_m
+    sym_ws = {"length_m": 2.00, "grip_radius_m": 0.02, "grip_l_rest_offset_y": 0.25, "rail_bounds_y": [-0.90, 0.90]}
+    assert rc.resolve_weapon_rail_bounds(sym_ws) == (-0.90, 0.90)
+    assert rc.compute_grip_local_y_bounds((-0.90, 0.90), 0.0) == (-0.90, 0.90)
+    assert rc.compute_grip_local_y_bounds((-0.90, 0.90), 0.25) == (-1.15, 0.65)
+    assert rc.compute_grip_local_y_bounds((-0.90, 0.90), -0.35) == (-0.55, 1.25)
 
-    # build_byomocap_rig_profile enforces identical finite non-bool validation when weapon_enabled
+    # Tight sword hilt inside blade length
+    sword_ws = {"length_m": 1.10, "grip_radius_m": 0.016, "grip_l_rest_offset_y": -0.14, "rail_bounds_y": [-0.18, 0.05]}
+    assert rc.resolve_weapon_rail_bounds(sword_ws) == (-0.18, 0.05)
+    assert rc.compute_grip_local_y_bounds((-0.18, 0.05), -0.14) == (-0.04, 0.19)
+
+    # Asymmetric polearm (front +1.50 m > length_m/2=1.0 m, total span 1.90 <= 2.0 m)
+    spear_ws = {"length_m": 2.00, "grip_radius_m": 0.018, "grip_l_rest_offset_y": 0.55, "rail_bounds_y": [-0.40, 1.50]}
+    assert rc.resolve_weapon_rail_bounds(spear_ws) == (-0.40, 1.50)
+    assert rc.compute_grip_local_y_bounds((-0.40, 1.50), 0.55) == (-0.95, 0.95)
+
+    # Exact span == length_m boundary (float-safe with WEAPON_RAIL_SPAN_EPS_M)
+    assert rc.resolve_weapon_rail_bounds(
+        {"length_m": 0.30, "grip_l_rest_offset_y": 0.10, "rail_bounds_y": [-0.10, 0.20]}
+    ) == (-0.10, 0.20)
+
+    # 2. Ratio-derived rail_bounds_y (floor-quantized to 0.1 mm so 2 * half <= length_m always round-trips; REV-1)
+    assert rc.resolve_weapon_rail_bounds({"length_m": 2.00, "grip_l_rest_offset_y": 0.25}) == (-0.90, 0.90)
+    assert rc.resolve_weapon_rail_bounds(
+        {"length_m": 0.40, "grip_l_rest_offset_y": 0.10, "rail_slide_ratio": 0.30}
+    ) == (-0.12, 0.12)
+    assert rc.resolve_weapon_rail_bounds({"length_m": 0.25, "grip_l_rest_offset_y": 0.05}) == (-0.1125, 0.1125)
+
+    # REV-1 regression guard: rail_slide_ratio=0.50 on odd-4th-decimal lengths must never round up past length_m
+    for odd_len, exp_half in ((0.8507, 0.4253), (0.3503, 0.1751), (0.2503, 0.1251)):
+        prof_rt1 = rc.build_byomocap_rig_profile(
+            name="rt1",
+            armature_name="Rig",
+            archetype="biped_weapon",
+            weapon_spec={
+                "enabled": True,
+                "length_m": odd_len,
+                "grip_radius_m": 0.015,
+                "grip_l_rest_offset_y": 0.0,
+                "rail_slide_ratio": 0.50,
+            },
+        )
+        assert prof_rt1["weapon_spec"]["rail_bounds_y"] == [-exp_half, exp_half]
+        # Re-ingesting BYORig's own emitted RigProfile["weapon_spec"] must round-trip cleanly!
+        prof_rt2 = rc.build_byomocap_rig_profile(
+            name="rt2",
+            armature_name="Rig",
+            archetype="biped_weapon",
+            weapon_spec=prof_rt1["weapon_spec"],
+        )
+        assert prof_rt2["weapon_spec"] == prof_rt1["weapon_spec"]
+
+    # 3. Fail-closed validation: missing required fields, mutual exclusion, null, invalid types/bounds, span > length_m
     for bad_ws in (
-        {"enabled": True, "length_m": float("nan")},
-        {"enabled": True, "length_m": True},
-        {"enabled": True, "grip_radius_m": float("inf")},
-        {"enabled": True, "grip_radius_m": False},
-        {"enabled": True, "grip_l_rest_offset_y": float("nan")},
-        {"enabled": True, "grip_l_rest_offset_y": True},
+        None,
+        "not_a_dict",
+        {"grip_l_rest_offset_y": 0.25},
+        {"length_m": 2.00},
+        {"length_m": None, "grip_l_rest_offset_y": 0.25},
+        {"length_m": 2.00, "grip_l_rest_offset_y": None},
+        {"length_m": 2.00, "grip_l_rest_offset_y": 0.25, "rail_bounds_y": [-0.9, 0.9], "rail_slide_ratio": 0.45},
+        {"length_m": 2.00, "grip_l_rest_offset_y": 0.25, "rail_bounds_y": None, "rail_slide_ratio": None},
+        {"length_m": 2.00, "grip_l_rest_offset_y": 0.25, "rail_bounds_y": None},
+        {"length_m": 2.00, "grip_l_rest_offset_y": 0.25, "rail_slide_ratio": None},
+        {"length_m": 2.00, "grip_l_rest_offset_y": 0.0, "rail_bounds_y": [-0.5]},
+        {"length_m": 2.00, "grip_l_rest_offset_y": 0.0, "rail_bounds_y": [-0.5, 0.0, 0.5]},
+        {"length_m": 2.00, "grip_l_rest_offset_y": 0.0, "rail_bounds_y": [False, True]},
+        {"length_m": 2.00, "grip_l_rest_offset_y": 0.0, "rail_bounds_y": ["-0.5", "0.5"]},
+        {"length_m": 2.00, "grip_l_rest_offset_y": 0.0, "rail_bounds_y": [float("nan"), 0.5]},
+        {"length_m": 2.00, "grip_l_rest_offset_y": 0.0, "rail_bounds_y": [0.0, 0.0]},
+        {"length_m": 2.00, "grip_l_rest_offset_y": 0.0, "rail_bounds_y": [0.5, -0.5]},
+        {"length_m": 2.00, "grip_l_rest_offset_y": 0.25, "rail_bounds_y": [0.1, 0.9]},
+        {"length_m": 2.00, "grip_l_rest_offset_y": 0.95, "rail_bounds_y": [-0.5, 0.5]},
+        {"length_m": 1.00, "grip_l_rest_offset_y": 0.20, "rail_bounds_y": [-0.6, 0.6]},
+        {"length_m": 0.40, "grip_l_rest_offset_y": 0.28},
+        {"length_m": 0.00011, "grip_l_rest_offset_y": 0.0, "rail_slide_ratio": 0.50},
+        {"length_m": 2.00, "grip_l_rest_offset_y": 0.25, "rail_slide_ratio": 0.0},
+        {"length_m": 2.00, "grip_l_rest_offset_y": 0.25, "rail_slide_ratio": 0.55},
+        {"length_m": 2.00, "grip_l_rest_offset_y": 0.25, "rail_slide_ratio": True},
+        {"length_m": 0.0, "grip_l_rest_offset_y": 0.0},
+        {"length_m": float("nan"), "grip_l_rest_offset_y": 0.0},
+        {"length_m": True, "grip_l_rest_offset_y": 0.0},
+        {"length_m": 2.00, "grip_l_rest_offset_y": float("inf")},
+        {"length_m": 2.00, "grip_l_rest_offset_y": False},
+    ):
+        with pytest.raises(ValueError):
+            rc.resolve_weapon_rail_bounds(bad_ws)
+
+    # 3b. compute_grip_local_y_bounds negative & overflow guards (REV-3 & REV-4)
+    for bad_bounds, bad_off in (
+        ([-0.5], 0.0),
+        ([-0.5, 0.0, 0.5], 0.0),
+        ([0.5, -0.5], 0.0),
+        ([0.0, 0.0], 0.0),
+        ([False, 0.5], 0.0),
+        (["-0.5", 0.5], 0.0),
+        ([float("nan"), 0.5], 0.0),
+        ([-0.5, 0.5], float("inf")),
+        ([-0.5, 0.5], True),
+        ([-1e308, 1e308], 1e308),
+    ):
+        with pytest.raises(ValueError):
+            rc.compute_grip_local_y_bounds(bad_bounds, bad_off)  # type: ignore[arg-type]
+
+    # 4. RigSpec-only rest_head / rest_tail validation (including degenerate < 1e-3 m, 1e200 overflow, None; REV-3)
+    h, t = rc.validate_weapon_rest_axis({"rest_head": [0.0, -0.2, 1.0], "rest_tail": [0.0, -0.6, 1.0]})
+    assert h == (0.0, -0.2, 1.0)
+    assert t == (0.0, -0.6, 1.0)
+    for bad_axis in (
+        None,
+        "bad",
+        {"rest_tail": [0.0, 1.0, 0.0]},
+        {"rest_head": [0.0, 0.0, 0.0]},
+        {"rest_head": [0.0, 0.0, 0.0], "rest_tail": [0.0, 0.0, 0.0]},
+        {"rest_head": [0.0, 0.0, 0.0], "rest_tail": [0.0, 0.0, 0.0005]},
+        {"rest_head": [0.0, float("nan"), 0.0], "rest_tail": [0.0, 1.0, 0.0]},
+        {"rest_head": [-1e308, 0.0, 0.0], "rest_tail": [1e308, 0.0, 0.0]},
+        {"rest_head": [True, 0.0, 0.0], "rest_tail": [0.0, 1.0, 0.0]},
+        {"rest_head": [0.0, 0.0], "rest_tail": [0.0, 1.0, 0.0]},
+    ):
+        with pytest.raises(ValueError):
+            rc.validate_weapon_rest_axis(bad_axis)
+
+    # 5. build_byomocap_rig_profile fails closed on missing/bad armed weapon_spec and omits rail_slide_ratio/rest_*
+    valid_ws = {"enabled": True, "length_m": 1.20, "grip_radius_m": 0.016, "grip_l_rest_offset_y": 0.15, "rail_slide_ratio": 0.40}
+    prof_ratio = rc.build_byomocap_rig_profile(
+        name="sword_hero",
+        armature_name="Rig",
+        character_mesh_prefix="Hero_",
+        weapon_spec={**valid_ws, "rest_head": [0.0, 0.0, 1.0], "rest_tail": [0.0, -0.5, 1.0]},
+        archetype="biped_weapon",
+    )
+    assert prof_ratio["weapon_spec"]["rail_bounds_y"] == [-0.48, 0.48]
+    assert "rail_slide_ratio" not in prof_ratio["weapon_spec"]
+    assert "rest_head" not in prof_ratio["weapon_spec"]
+    assert "rest_tail" not in prof_ratio["weapon_spec"]
+
+    for bad_profile_ws in (
+        None,
+        {"enabled": True},
+        {"enabled": True, "length_m": 2.00, "grip_radius_m": 0.02},
+        {"enabled": True, "length_m": 2.00, "grip_l_rest_offset_y": 0.25},
+        {"enabled": True, "length_m": float("nan"), "grip_radius_m": 0.02, "grip_l_rest_offset_y": 0.25},
+        {"enabled": True, "length_m": 2.00, "grip_radius_m": float("inf"), "grip_l_rest_offset_y": 0.25},
+        {"enabled": True, "length_m": 2.00, "grip_radius_m": False, "grip_l_rest_offset_y": 0.25},
     ):
         with pytest.raises(ValueError):
             rc.build_byomocap_rig_profile(
                 name="bad_w",
                 armature_name="Rig",
                 character_mesh_prefix="Hero_",
-                weapon_spec=bad_ws,
+                weapon_spec=bad_profile_ws,
                 archetype="biped_weapon",
             )
 
-    # Disabled weapon_spec ignores null numeric fields cleanly (REV-2 regression guard)
+    # Disabled weapon_spec ignores null numeric fields cleanly
     unarmed = rc.build_byomocap_rig_profile(
         name="unarmed_hero",
         armature_name="Rig",
