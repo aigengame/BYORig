@@ -28,36 +28,40 @@ VALID_ASSET_ROLES: tuple[str, ...] = ("body", "garment", "prop", "creature")
 VALID_ARCHETYPES: tuple[str, ...] = ("biped_weapon", "biped_unarmed", "quadruped")
 BUILTIN_SKINNING_STRATEGIES: tuple[str, ...] = ("auto_heat", "surface_transfer", "rigid_bone")
 
-DEFAULT_SMPL_TO_CTRL = {
-    "0": "CTRL-hips",
-    "3": "CTRL-spine.001",
-    "6": "CTRL-spine.002",
-    "9": "CTRL-spine.003",
-    "12": "CTRL-neck",
-    "15": "CTRL-head",
-    "1": "CTRL-thigh.L",
-    "4": "CTRL-shin.L",
-    "7": "CTRL-foot.L",
-    "10": "CTRL-toe.L",
-    "2": "CTRL-thigh.R",
-    "5": "CTRL-shin.R",
-    "8": "CTRL-foot.R",
-    "11": "CTRL-toe.R",
-    "16": "CTRL-upper_arm.L",
-    "18": "CTRL-forearm.L",
-    "20": "CTRL-hand.L",
-    "17": "CTRL-upper_arm.R",
-    "19": "CTRL-forearm.R",
-    "21": "CTRL-hand.R",
+DEFAULT_BIPED_CTRL_BONES = {
+    "hips": "CTRL-hips",
+    "spine.001": "CTRL-spine.001",
+    "spine.002": "CTRL-spine.002",
+    "spine.003": "CTRL-spine.003",
+    "neck": "CTRL-neck",
+    "head": "CTRL-head",
+    "clavicle.L": "CTRL-clavicle.L",
+    "upper_arm.L": "CTRL-upper_arm.L",
+    "forearm.L": "CTRL-forearm.L",
+    "hand.L": "CTRL-hand.L",
+    "clavicle.R": "CTRL-clavicle.R",
+    "upper_arm.R": "CTRL-upper_arm.R",
+    "forearm.R": "CTRL-forearm.R",
+    "hand.R": "CTRL-hand.R",
+    "thigh.L": "CTRL-thigh.L",
+    "shin.L": "CTRL-shin.L",
+    "foot.L": "CTRL-foot.L",
+    "toe.L": "CTRL-toe.L",
+    "thigh.R": "CTRL-thigh.R",
+    "shin.R": "CTRL-shin.R",
+    "foot.R": "CTRL-foot.R",
+    "toe.R": "CTRL-toe.R",
 }
 
 DEFAULT_BIPED_DEF_BONES = {
     "root": "DEF-root",
     "hips": "DEF-hips",
     "chest": "DEF-spine.002",
+    "clavicle.L": "DEF-clavicle.L",
     "upper_arm.L": "DEF-upper_arm.L",
     "forearm.L": "DEF-forearm.L",
     "hand.L": "DEF-hand.L",
+    "clavicle.R": "DEF-clavicle.R",
     "upper_arm.R": "DEF-upper_arm.R",
     "forearm.R": "DEF-forearm.R",
     "hand.R": "DEF-hand.R",
@@ -67,6 +71,11 @@ DEFAULT_BIPED_DEF_BONES = {
     "thigh.R": "DEF-thigh.R",
     "shin.R": "DEF-shin.R",
     "foot.R": "DEF-foot.R",
+}
+
+DEFAULT_BIPED_CLAVICLE_AUTO_BONES = {
+    "L": "MCH-clavicle_auto.L",
+    "R": "MCH-clavicle_auto.R",
 }
 
 DEFAULT_QUADRUPED_DEF_BONES = {
@@ -209,6 +218,7 @@ def build_byomocap_rig_profile(
     export_names: dict[str, str] | None = None,
     def_bones: dict[str, str] | None = None,
     ctrl_bones: dict[str, str] | None = None,
+    clavicle_auto_bones: dict[str, str] | None = None,
     root_ctrl: str | None = None,
     stance: str | None = None,
     tail_segments: int | None = None,
@@ -217,11 +227,12 @@ def build_byomocap_rig_profile(
 
     Emits the full cross-pipeline SSOT contract:
       - Biped (`biped_*`): `root_ctrl`, `footwear_meshes`, `ctrl_prefixes` (incl. `body_ctrl`),
-        `smpl_to_ctrl`, 15-key `def_bones` (incl. `root`), `weapon_spec`, optional `export_names`,
+        22-key canonical `ctrl_bones` (incl. `clavicle.L/R`), 17-key `def_bones` (incl. `root`
+        and `clavicle.L/R`), optional `clavicle_auto_bones`, `weapon_spec`, optional `export_names`,
         and `engine_contract`.
       - Quadruped (`quadruped`): `root_ctrl`, dynamic or default `def_bones` & `ctrl_bones`,
         optional `stance` / `tail_segments`, optional `export_names`, and `engine_contract`
-        without leaking humanoid `footwear_meshes` or `finger_ctrl`.
+        without leaking humanoid `footwear_meshes`, `ctrl_prefixes`, or `clavicle_auto_bones`.
     """
     ws = validate_weapon_spec_keys(weapon_spec, source=name)
     weapon_enabled = ws.get("enabled")
@@ -284,11 +295,33 @@ def build_byomocap_rig_profile(
         "weapon_socket": weapon_socket,
     }
 
+    if clavicle_auto_bones is not None:
+        if not isinstance(clavicle_auto_bones, dict):
+            raise ValueError(f"clavicle_auto_bones must be a dict, got {type(clavicle_auto_bones).__name__}")
+        clean_clav_auto: dict[str, str] = {}
+        for side_k, bone_v in clavicle_auto_bones.items():
+            if side_k not in ("L", "R"):
+                raise ValueError(f"clavicle_auto_bones keys must be 'L' or 'R', got {side_k!r}")
+            if not isinstance(bone_v, str) or not bone_v.strip():
+                raise ValueError(f"clavicle_auto_bones[{side_k!r}] must be a non-empty bone name, got {bone_v!r}")
+            clean_clav_auto[side_k] = bone_v.strip()
+        if clean_clav_auto:
+            if not is_biped:
+                raise ValueError(
+                    f"clavicle_auto_bones is only supported for biped archetypes, got archetype={archetype!r}"
+                )
+            if set(clean_clav_auto) != {"L", "R"}:
+                raise ValueError(
+                    f"clavicle_auto_bones must specify both 'L' and 'R' when non-empty, got {sorted(clean_clav_auto)}"
+                )
+    else:
+        clean_clav_auto = dict(DEFAULT_BIPED_CLAVICLE_AUTO_BONES) if is_biped else {}
+
     if is_biped:
-        profile["smpl_to_ctrl"] = dict(DEFAULT_SMPL_TO_CTRL)
+        profile["ctrl_bones"] = dict(ctrl_bones) if ctrl_bones else dict(DEFAULT_BIPED_CTRL_BONES)
         profile["def_bones"] = dict(def_bones) if def_bones else dict(DEFAULT_BIPED_DEF_BONES)
-        if ctrl_bones:
-            profile["ctrl_bones"] = dict(ctrl_bones)
+        if clean_clav_auto:
+            profile["clavicle_auto_bones"] = clean_clav_auto
         engine_contract["animations_importer"] = "animation_library"
         engine_contract["godot_humanoid_retarget"] = False
     elif archetype == "quadruped":
@@ -329,12 +362,16 @@ def extract_armature_rig_profile(
     deform_names = sorted(b.name for b in arm_obj.data.bones if b.use_deform)
     is_biped = archetype.startswith("biped")
 
+    clav_auto_map: dict[str, str] | None = None
     if is_biped:
         def_map = {k: v for k, v in DEFAULT_BIPED_DEF_BONES.items() if v in all_bones}
         if not def_map:
             def_map = dict(DEFAULT_BIPED_DEF_BONES)
+        ctrl_map = {k: v for k, v in DEFAULT_BIPED_CTRL_BONES.items() if v in all_bones}
+        if not ctrl_map:
+            ctrl_map = dict(DEFAULT_BIPED_CTRL_BONES)
+        clav_auto_map = {k: v for k, v in DEFAULT_BIPED_CLAVICLE_AUTO_BONES.items() if v in all_bones}
         root_ctrl = "CTRL-root" if "CTRL-root" in all_bones else "root"
-        ctrl_map = None
     elif archetype == "quadruped":
         def_map = {k: v for k, v in DEFAULT_QUADRUPED_DEF_BONES.items() if v in all_bones}
         # Include all actual dynamic DEF-* bones (split .001 limbs, spine.005/006, tail.001..N, jaw, ear, helpers)
@@ -368,6 +405,7 @@ def extract_armature_rig_profile(
         export_names=export_names,
         def_bones=def_map,
         ctrl_bones=ctrl_map,
+        clavicle_auto_bones=clav_auto_map,
         root_ctrl=root_ctrl or None,
         stance=stance,
         tail_segments=tail_segments,
@@ -384,13 +422,17 @@ def write_rig_profile(profile: dict, out_path: str | Path) -> Path:
 
 
 def load_rig_profile(profile_path: str | Path) -> dict[str, Any]:
-    """Load a `RigProfile` JSON and reject legacy `weapon_spec.weapon_bone` keys fail-closed."""
+    """Load a `RigProfile` JSON and reject legacy `smpl_to_ctrl` / `weapon_spec.weapon_bone` keys fail-closed."""
     p = Path(profile_path)
     if not p.is_file():
         raise FileNotFoundError(f"RigProfile not found: {p}")
     data = json.loads(p.read_text(encoding="utf-8"))
     if not isinstance(data, dict):
         raise ValueError(f"RigProfile must be a JSON object: {p}")
+    if "smpl_to_ctrl" in data:
+        raise ValueError(
+            f"Legacy key 'smpl_to_ctrl' in {p} is no longer supported; use 22-key canonical 'ctrl_bones'."
+        )
     validate_weapon_spec_keys(data.get("weapon_spec"), source=str(p))
     return data
 

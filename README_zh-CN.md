@@ -316,7 +316,7 @@ uv run --no-sync python scripts/local/verify_glbs.py \
 
 **BYORig** 是无状态、项目无关的上游资产管线，全部领域术语与门禁定义均以根目录 **[`CONTEXT.md`](CONTEXT.md)** 为唯一事实来源（SSOT）。下游游戏仓库通过与 **[BYOMocap](https://github.com/aigengame/BYOMocap)** 对称的**三层复用模型**接入：
 
-1. **Tier 1 — 声明式 CLI 与契约文件（默认推荐）**：下游项目仅维护纯数据配置（`AssetManifest`、`RigSpec`、`BakeProfile`），将 BYORig CLI 作为无状态构建步骤调用；Stage 5 自动发射完整 `RigProfile`（含 `root_ctrl`、`def_bones`、`ctrl_bones`/`ctrl_prefixes`、`weapon_spec`、`engine_contract`，以及 `RigSpec` 声明时的可选 `export_names`），由 `verify_glbs.py --rig-profile` 与 BYOMocap 直接消费，无需手工维护副本。
+1. **Tier 1 — 声明式 CLI 与契约文件（默认推荐）**：下游项目仅维护纯数据配置（`AssetManifest`、`RigSpec`、`BakeProfile`），将 BYORig CLI 作为无状态构建步骤调用。Stage 5 自动发射完整 `RigProfile`（含 `root_ctrl`、`def_bones`〔17 键人形或动态四足〕、`ctrl_bones`〔22 键规范人形或动态四足〕、仅人形发射的 `ctrl_prefixes` 与可选 `clavicle_auto_bones`、`weapon_spec`、`engine_contract`，以及 `RigSpec` 声明时的可选 `export_names`）。`verify_glbs.py --rig-profile` 与 BYOMocap 均直接消费该文件，无需手工维护副本。
 2. **Tier 2 — Stage 5 策略插件（`--plugin <module.py>`）**：无需修改 BYORig 源码，导出 `register(registry)` 即可注入自定义 `SkinningStrategy` 或 `Gate3AContract`：
    ```python
    import rig_contract as rc
