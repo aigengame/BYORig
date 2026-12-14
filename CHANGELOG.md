@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.4.0](https://github.com/aigengame/BYORig/compare/v0.3.1...v0.4.0) (2026-12-14)
+
+
+### ⚠ BREAKING CHANGES
+
+* **contracts:** upgrade biped RigProfile to 22-bone canonical ctrl_bones and clavicle_auto_bones ([#32](https://github.com/aigengame/BYORig/issues/32)) (#33)
+
+### Features
+
+* **contracts:** upgrade biped RigProfile to 22-bone canonical ctrl_bones and clavicle_auto_bones ([#32](https://github.com/aigengame/BYORig/issues/32)) ([#33](https://github.com/aigengame/BYORig/issues/33)) ([4e3081e](https://github.com/aigengame/BYORig/commit/4e3081e42360cff2246169aa4a6146c5966738ea))
+
 ## [0.3.1](https://github.com/aigengame/BYORig/compare/v0.3.0...v0.3.1) (2026-12-10)
 
 
