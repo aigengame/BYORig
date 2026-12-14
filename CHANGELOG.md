@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.5.0](https://github.com/aigengame/BYORig/compare/v0.4.0...v0.5.0) (2026-12-14)
+
+
+### ⚠ BREAKING CHANGES
+
+* **contracts:** enforce numeric boundaries and pure-stdlib dataclass contracts (#38 Slice 2) ([#40](https://github.com/aigengame/BYORig/issues/40))
+* **contracts:** remove hardcoded weapon_spec magic numbers and make rail_bounds_y data-driven (#38 Slice 1) ([#39](https://github.com/aigengame/BYORig/issues/39))
+
+### Bug Fixes
+
+* **rig:** compensate MCH-grip.L LOCAL LIMIT_LOCATION bounds for grip_l_rest_offset_y ([#35](https://github.com/aigengame/BYORig/issues/35)) ([#36](https://github.com/aigengame/BYORig/issues/36)) ([4f3fbc9](https://github.com/aigengame/BYORig/commit/4f3fbc9fc9c7fd4eee32245ce219f7c1677f7af4))
+
+
+### Code Refactoring
+
+* **contracts:** enforce numeric boundaries and pure-stdlib dataclass contracts ([#38](https://github.com/aigengame/BYORig/issues/38) Slice 2) ([#40](https://github.com/aigengame/BYORig/issues/40)) ([68fe45d](https://github.com/aigengame/BYORig/commit/68fe45d8fb6c541e0c39448b989dbe277e3c6e5e))
+* **contracts:** remove hardcoded weapon_spec magic numbers and make rail_bounds_y data-driven ([#38](https://github.com/aigengame/BYORig/issues/38) Slice 1) ([#39](https://github.com/aigengame/BYORig/issues/39)) ([cb736e9](https://github.com/aigengame/BYORig/commit/cb736e9e6a1578a5b8dd260c3e83ce28f7381379))
+
 ## [0.4.0](https://github.com/aigengame/BYORig/compare/v0.3.1...v0.4.0) (2026-12-14)
 
 
