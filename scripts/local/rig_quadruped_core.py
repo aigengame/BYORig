@@ -40,16 +40,12 @@ import audit_topology as topo_mod  # noqa: E402
 import rig_contract as rc  # noqa: E402
 from build_quadruped_cage import _sample_polyline  # noqa: E402
 
-# Quadruped metarig, Pure-LBS anti-collapse helper, and Gate-3A `ROM_Test` constants (asset-independent)
+# Quadruped metarig & Pure-LBS structural constants (policy defaults live in `rig_contract.py`)
 MIN_EDIT_BONE_LEN_M = 1e-4  # Minimum non-degenerate Blender EditBone length (m)
 FALLBACK_EDIT_BONE_LEN_M = 0.05  # Fallback -Y tail offset (m) if head == tail
-PELVIS_HEAD_X_RATIO = 0.45  # Medial pelvis bone head X fraction of hip_l.x
 MIN_TORSO_LEN_M = 0.2  # Lower bound (m) on torso span for fallback DEF-root sizing
 FALLBACK_ROOT_LEN_RATIO = 0.22  # Fallback DEF-root length relative to torso span when Rigify root is absent
 MIN_LIMB_SEG_LEN_M = 0.05  # Lower bound (m) on limb segment length for helper sizing
-JOINT_HELPER_OFF_RATIO = 0.14  # Anti-collapse joint helper apex offset relative to limb segment length
-JOINT_HELPER_LEN_RATIO = 0.18  # Anti-collapse joint helper display length relative to limb segment length
-JOINT_HELPER_PUSH_GAIN_RATIO = 0.085  # Helper push gain (m/rad) relative to segment length (~2.5 cm/rad on 0.30 m)
 
 # Standardized 120-frame Gate-3A Quadruped `ROM_Test` timeline, pose deltas, and metric floors
 METERS_TO_CM = 100.0  # Metric unit conversion (m -> cm)
@@ -106,6 +102,7 @@ def _mir_x(v: Vector, sgn: float) -> Vector:
 def build_quadruped_metarig(spec: dict):
     """Build a clean procedural Rigify Meta-Rig directly from a validated quadruped spec dict."""
     lm = {k: Vector(v) for k, v in spec["landmarks"].items()}
+    mech = rc.resolve_quadruped_rig_mechanics(spec.get("rig_mechanics"), source="RigSpec")
     tail_segs = int(spec["tail_segments"])
 
     arm_data = bpy.data.armatures.new("BYORig_QuadMeta")
@@ -178,7 +175,7 @@ def build_quadruped_metarig(spec: dict):
         mk(f"f_toe.{side}", fp, ft, "Front Legs", f"hand.{side}", True)
 
         hp, st, hk, rp, rt = (_mir_x(lm[k], sgn) for k in ("hip_l", "stifle_l", "hock_l", "hind_paw_l", "hind_toe_l"))
-        pv_head = Vector((hp.x * PELVIS_HEAD_X_RATIO, lm["hips"].y, lm["hips"].z))
+        pv_head = Vector((hp.x * mech["pelvis_head_x_ratio"], lm["hips"].y, lm["hips"].z))
         mk(f"pelvis.{side}", pv_head, hp, "Rear Legs", "spine", False)
         mk(f"thigh.{side}", hp, st, "Rear Legs", f"pelvis.{side}", False)
         mk(f"shin.{side}", st, hk, "Rear Legs", f"thigh.{side}", True)
@@ -281,6 +278,7 @@ def _add_rot_diff_push_driver(
 def postprocess_quadruped_rig(rig, spec: dict) -> dict:
     """Convert raw Rigify output into a 100% Pure-DEF, Pure-LBS game-ready quadruped armature."""
     lm = {k: Vector(v) for k, v in spec["landmarks"].items()}
+    mech = rc.resolve_quadruped_rig_mechanics(spec.get("rig_mechanics"), source="RigSpec")
     stance = spec["stance"]
     torso_len = max(MIN_TORSO_LEN_M, (lm["hips"] - lm["chest_front"]).length)
     root_z = lm.get("root_head", Vector((0.0, 0.0, 0.0))).z
@@ -343,7 +341,7 @@ def postprocess_quadruped_rig(rig, spec: dict) -> dict:
             el_dist,
             el_prox,
             el_dist,
-            el + Vector((0.0, fore_seg * JOINT_HELPER_OFF_RATIO, 0.0)),
+            el + Vector((0.0, fore_seg * mech["joint_helper_off_ratio"], 0.0)),
             Vector((0.0, 1.0, 0.0)),
             fore_seg,
         ))
@@ -356,7 +354,7 @@ def postprocess_quadruped_rig(rig, spec: dict) -> dict:
             st_dist,
             st_prox,
             st_dist,
-            st + Vector((0.0, -hind_seg * JOINT_HELPER_OFF_RATIO, 0.0)),
+            st + Vector((0.0, -hind_seg * mech["joint_helper_off_ratio"], 0.0)),
             Vector((0.0, -1.0, 0.0)),
             hind_seg,
         ))
@@ -370,7 +368,7 @@ def postprocess_quadruped_rig(rig, spec: dict) -> dict:
                 hk_dist,
                 hk_prox,
                 hk_dist,
-                hk + Vector((0.0, hock_seg * JOINT_HELPER_OFF_RATIO, 0.0)),
+                hk + Vector((0.0, hock_seg * mech["joint_helper_off_ratio"], 0.0)),
                 Vector((0.0, 1.0, 0.0)),
                 hock_seg,
             ))
@@ -378,7 +376,7 @@ def postprocess_quadruped_rig(rig, spec: dict) -> dict:
     for hname, par_name, _, _, head_pt, push_dir, seg_len in helper_specs:
         hb = eb.new(hname)
         hb.head = head_pt.copy()
-        hb.tail = head_pt + push_dir.normalized() * (seg_len * JOINT_HELPER_LEN_RATIO)
+        hb.tail = head_pt + push_dir.normalized() * (seg_len * mech["joint_helper_len_ratio"])
         hb.use_deform = True
         hb.parent = eb[par_name]
         hb.use_connect = False
@@ -425,7 +423,7 @@ def postprocess_quadruped_rig(rig, spec: dict) -> dict:
         q1 = pb[prox_bn].matrix.to_3x3().normalized().to_quaternion()
         q2 = pb[dist_bn].matrix.to_3x3().normalized().to_quaternion()
         rest_ang = q1.rotation_difference(q2).angle
-        push_gain = seg_len * JOINT_HELPER_PUSH_GAIN_RATIO
+        push_gain = seg_len * mech["joint_helper_push_gain_ratio"]
         _add_rot_diff_push_driver(rig, hname, prox_bn, dist_bn, rest_ang, push_gain)
         helper_names.append(hname)
 
@@ -1048,6 +1046,8 @@ def main() -> None:
         if not args.blend_in:
             ap.error("--audit-rom-only requires --blend-in")
         spec_for_audit = topo_mod.load_quadruped_spec(args.rig_spec) if args.rig_spec else None
+        if spec_for_audit is not None:
+            rc.resolve_quadruped_rig_mechanics(spec_for_audit.get("rig_mechanics"), source=str(args.rig_spec))
         audit_ctx = rc.resolve_audit_rom_context(
             default_archetype="quadruped",
             rig_profile_path=args.rig_profile or None,
@@ -1123,6 +1123,7 @@ def main() -> None:
         raise ValueError(f"--glb-out must end with .glb, got {Path(args.glb_out).suffix!r}")
 
     spec = topo_mod.load_quadruped_spec(args.rig_spec)
+    rc.resolve_quadruped_rig_mechanics(spec.get("rig_mechanics"), source=str(args.rig_spec))
     if args.blend_in:
         bpy.ops.wm.open_mainfile(filepath=args.blend_in)
     else:

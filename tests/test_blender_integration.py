@@ -484,6 +484,32 @@ for bn in ("MCH-grip.R", "MCH-grip.L"):
     y_hi = (pb_w.matrix.inverted() @ pb_g.matrix).translation.y
     assert abs(y_lo - (-0.40)) < 1e-4 and abs(y_hi - 1.50) < 1e-4, (bn, y_lo, y_hi)
 
+# D. Custom data-driven rig_mechanics overrides apply directly to Blender constraints, drivers, and elbow pole
+bpy.ops.wm.read_factory_settings(use_empty=True)
+custom_mech = {{
+    "clavicle_auto_influence": 0.22,
+    "clavicle_limit_max_x_deg": 24.0,
+    "forearm_twist_factors": [0.35, 0.75],
+    "shoulder_push_ratio": 0.032,
+    "elbow_pole_offset_ratio": [0.20, 0.90, -0.08],
+}}
+mech_spec = dict(spec, archetype="biped_unarmed", weapon_mesh_name="", weapon_spec={{"enabled": False}}, rig_mechanics=custom_mech)
+arm_m = rbc.build_dual_layer_biped_armature(mech_spec)
+pb_cl = arm_m.pose.bones["MCH-clavicle_auto.L"]
+c_follow = next(c for c in pb_cl.constraints if c.type == "COPY_ROTATION")
+c_lim_cl = next(c for c in pb_cl.constraints if c.type == "LIMIT_ROTATION")
+assert abs(c_follow.influence - 0.22) < 1e-5, c_follow.influence
+assert abs(c_lim_cl.max_x - __import__("math").radians(24.0)) < 1e-5, c_lim_cl.max_x
+fcurves = arm_m.animation_data.drivers
+tw1_expr = next(fc.driver.expression for fc in fcurves if fc.data_path == 'pose.bones["DEF-forearm_twist.01.L"].rotation_euler')
+tw2_expr = next(fc.driver.expression for fc in fcurves if fc.data_path == 'pose.bones["DEF-forearm_twist.02.L"].rotation_euler')
+assert tw1_expr == "tw * 0.35" and tw2_expr == "tw * 0.75", (tw1_expr, tw2_expr)
+arm_len = (Vector(spec["landmarks"]["elbow_l"]) - Vector(spec["landmarks"]["shoulder_l"])).length + (
+    Vector(spec["landmarks"]["wrist_l"]) - Vector(spec["landmarks"]["elbow_l"])
+).length
+exp_pole = Vector(spec["landmarks"]["elbow_l"]) + Vector((arm_len * 0.20, arm_len * 0.90, arm_len * -0.08))
+assert (arm_m.data.bones["CTRL-elbow_pole.L"].head_local - exp_pole).length < 1e-4
+
 print("EDGE_WEAPON_SPECS_OK=1", flush=True)
 """,
         encoding="utf-8",
@@ -605,6 +631,38 @@ def test_quadruped_cage_rig_gate3a_and_gate3b_closed_loop(blender_bin: str, tmp_
     q_gate3b = json.loads(gate3b_json.read_text(encoding="utf-8"))
     assert q_gate3b["model"]["joints"] == q_profile["deform_bone_count"]
     assert q_gate3b["model"]["pure_lbs_4weights_ok"] is True
+
+    # Empirical check: custom quadruped RigSpec['rig_mechanics'] overrides pelvis head ratio & helper push gain
+    quad_mech_script = tmp_path / "check_quad_rig_mechanics.py"
+    quad_mech_script.write_text(
+        f"""import sys, bpy
+from mathutils import Vector
+sys.path.insert(0, {str(SCRIPTS_LOCAL)!r})
+import audit_topology as topo_mod
+import rig_quadruped_core as rqc
+
+spec = topo_mod.load_quadruped_spec({str(rig_spec)!r})
+spec["rig_mechanics"] = {{"pelvis_head_x_ratio": 0.30, "joint_helper_push_gain_ratio": 0.12}}
+bpy.ops.wm.read_factory_settings(use_empty=True)
+rig, _ = rqc.build_hybrid_quadruped_rig(spec)
+exp_pelvis_x = spec["landmarks"]["hip_l"][0] * 0.30
+assert abs(rig.data.bones["DEF-pelvis.L"].head_local.x - exp_pelvis_x) < 1e-4, (
+    rig.data.bones["DEF-pelvis.L"].head_local.x, exp_pelvis_x
+)
+fore_seg = (Vector(spec["landmarks"]["elbow_l"]) - Vector(spec["landmarks"]["shoulder_l"])).length
+exp_gain = f"{{fore_seg * 0.12:.6f}}"
+el_expr = next(
+    fc.driver.expression
+    for fc in rig.animation_data.drivers
+    if fc.data_path == 'pose.bones["DEF-elbow_helper.L"].location'
+)
+assert el_expr.endswith(f"* {{exp_gain}}"), (el_expr, exp_gain)
+print("QUAD_RIG_MECHANICS_OK=1", flush=True)
+""",
+        encoding="utf-8",
+    )
+    qm_proc = _run_blender(blender_bin, ["-P", str(quad_mech_script)])
+    assert "QUAD_RIG_MECHANICS_OK=1" in qm_proc.stdout
 
 
 def test_articulated_hand_cage_and_watertight_wrist_weld(blender_bin: str, tmp_path: Path) -> None:

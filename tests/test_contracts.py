@@ -1468,3 +1468,86 @@ def test_stage3_manifest_target_height_and_quadruped_gate3a_defaults(tmp_path: P
     derived = vg.resolve_contract_from_rig_profile(prof_p)
     assert derived["min_max_extent_m"] == round(2.0 * (1.0 - vg.DEFAULT_PROP_EXTENT_TOL_RATIO), vg.PROP_EXTENT_DECIMALS)
     assert derived["max_max_extent_m"] == round(2.0 * (1.0 + vg.DEFAULT_PROP_EXTENT_TOL_RATIO), vg.PROP_EXTENT_DECIMALS)
+
+
+def test_rig_mechanics_contract_resolution_and_fail_closed() -> None:
+    """Issue #38 Slice 2 (Option B): optional RigSpec['rig_mechanics'] data-driven overrides & fail-closed validation."""
+    # 1. Omitted / empty resolves to exact SSOT defaults (fresh copies)
+    assert rc.resolve_biped_rig_mechanics(None) == rc.DEFAULT_BIPED_RIG_MECHANICS
+    assert rc.resolve_biped_rig_mechanics({}) == rc.DEFAULT_BIPED_RIG_MECHANICS
+    assert rc.resolve_quadruped_rig_mechanics(None) == rc.DEFAULT_QUADRUPED_RIG_MECHANICS
+    assert rc.resolve_quadruped_rig_mechanics({}) == rc.DEFAULT_QUADRUPED_RIG_MECHANICS
+
+    # 2. Partial data-driven overrides preserve untouched defaults
+    biped_ovr = rc.resolve_biped_rig_mechanics(
+        {
+            "clavicle_auto_influence": 0.22,
+            "clavicle_limit_max_x_deg": 24.0,
+            "forearm_twist_factors": [0.35, 0.75],
+            "shoulder_push_ratio": 0.032,
+            "elbow_pole_offset_ratio": [0.20, 0.90, -0.08],
+        }
+    )
+    assert biped_ovr["clavicle_auto_influence"] == 0.22
+    assert biped_ovr["clavicle_limit_max_x_deg"] == 24.0
+    assert biped_ovr["forearm_twist_factors"] == (0.35, 0.75)
+    assert biped_ovr["shoulder_push_ratio"] == 0.032
+    assert biped_ovr["elbow_pole_offset_ratio"] == (0.20, 0.90, -0.08)
+    assert biped_ovr["elbow_push_ratio"] == rc.DEFAULT_BIPED_RIG_MECHANICS["elbow_push_ratio"]
+
+    quad_ovr = rc.resolve_quadruped_rig_mechanics(
+        {
+            "pelvis_head_x_ratio": 0.30,
+            "joint_helper_push_gain_ratio": 0.12,
+        }
+    )
+    assert quad_ovr["pelvis_head_x_ratio"] == 0.30
+    assert quad_ovr["joint_helper_push_gain_ratio"] == 0.12
+    assert quad_ovr["joint_helper_len_ratio"] == rc.DEFAULT_QUADRUPED_RIG_MECHANICS["joint_helper_len_ratio"]
+
+    # 3. Fail-closed on unknown keys, null values, wrong types, bools, NaN/Inf, out-of-range values
+    for bad_biped in (
+        "bad",
+        [],
+        {"unknown_knob": 1.0},
+        {"clavicle_auto_influence": None},
+        {"clavicle_auto_influence": True},
+        {"clavicle_auto_influence": -0.01},
+        {"clavicle_auto_influence": 1.05},
+        {"shoulder_bisect_influence": 1.5},
+        {"clavicle_limit_min_x_deg": 5.0},
+        {"clavicle_limit_min_x_deg": -95.0},
+        {"clavicle_limit_max_x_deg": -1.0},
+        {"clavicle_limit_max_x_deg": 95.0},
+        {"clavicle_limit_protract_deg": -2.0},
+        {"clavicle_limit_retract_deg": 91.0},
+        {"forearm_twist_factors": [0.45]},
+        {"forearm_twist_factors": [0.45, 1.2]},
+        {"forearm_twist_factors": [False, 0.85]},
+        {"elbow_pole_offset_ratio": [0.1, 0.2]},
+        {"elbow_pole_offset_ratio": [0.1, float("nan"), 0.0]},
+        {"shoulder_push_ratio": -0.001},
+        {"elbow_push_ratio": float("inf")},
+        {"shoulder_push_ramp_span_rad": 0.0},
+        {"elbow_push_ramp_span_rad": -0.5},
+        {"hand_tip_len_ratio": 0.0},
+        {"elbow_helper_len_ratio": 0.0},
+    ):
+        with pytest.raises(ValueError):
+            rc.resolve_biped_rig_mechanics(bad_biped)
+
+    for bad_quad in (
+        "bad",
+        [],
+        {"unknown_knob": 0.5},
+        {"pelvis_head_x_ratio": None},
+        {"pelvis_head_x_ratio": -0.1},
+        {"pelvis_head_x_ratio": 1.0},
+        {"pelvis_head_x_ratio": True},
+        {"joint_helper_off_ratio": -0.05},
+        {"joint_helper_len_ratio": 0.0},
+        {"joint_helper_push_gain_ratio": -0.01},
+        {"joint_helper_push_gain_ratio": float("nan")},
+    ):
+        with pytest.raises(ValueError):
+            rc.resolve_quadruped_rig_mechanics(bad_quad)

@@ -175,6 +175,34 @@ DEFAULT_GATE3A_CONTRACTS: dict[str, dict[str, Any]] = {
 
 BUILTIN_GATE3A_CONTRACTS: tuple[str, ...] = tuple(DEFAULT_GATE3A_CONTRACTS.keys())
 
+# Single source of truth for optional `RigSpec["rig_mechanics"]` deformation policy defaults
+DEFAULT_BIPED_RIG_MECHANICS: dict[str, Any] = {
+    "clavicle_auto_influence": 0.36,  # Scapulohumeral Copy Rotation influence in [0.0, 1.0]
+    "clavicle_limit_min_x_deg": -6.0,  # Max clavicle depression limit (deg) in [-90.0, 0.0]
+    "clavicle_limit_max_x_deg": 42.0,  # Max clavicle elevation limit (deg) in [0.0, 90.0]
+    "clavicle_limit_protract_deg": 26.0,  # Max clavicle forward protraction limit (deg) in [0.0, 90.0]
+    "clavicle_limit_retract_deg": 14.0,  # Max clavicle backward retraction limit (deg) in [0.0, 90.0]
+    "forearm_twist_factors": (0.45, 0.85),  # 2-segment forearm Swing & Y Twist shares (seg .01, seg .02)
+    "shoulder_bisect_influence": 0.50,  # Midpoint rotation bisect share between clavicle and upper_arm_twist.01
+    "shoulder_push_ratio": 0.0215,  # Max shoulder bisect helper push amplitude relative to arm_len
+    "shoulder_push_ramp_start_rad": 0.28,  # Clavicle |ROT_X| (rad) where shoulder helper push activates
+    "shoulder_push_ramp_span_rad": 0.42,  # Clavicle |ROT_X| ramp span (rad) to reach full shoulder push
+    "elbow_push_ratio": 0.0268,  # Max elbow olecranon helper push amplitude relative to arm_len
+    "elbow_push_ramp_start_rad": 0.85,  # Forearm |ROT_X| (rad) where elbow olecranon push activates
+    "elbow_push_ramp_span_rad": 1.45,  # Forearm |ROT_X| ramp span (rad) to reach full elbow push
+    "hand_tip_len_ratio": 0.21,  # DEF-hand length relative to arm_len
+    "elbow_helper_off_ratio": 0.057,  # Posterior elbow olecranon helper offset relative to arm_len
+    "elbow_helper_len_ratio": 0.080,  # Elbow olecranon helper display length relative to arm_len
+    "elbow_pole_offset_ratio": (0.16, 0.82, -0.10),  # (lateral, posterior, vertical) IK pole offset / arm_len
+}
+DEFAULT_QUADRUPED_RIG_MECHANICS: dict[str, Any] = {
+    "pelvis_head_x_ratio": 0.45,  # Medial pelvis bone head X fraction of hip_l.x in [0.0, 1.0)
+    "joint_helper_off_ratio": 0.14,  # Anti-collapse joint helper apex offset relative to limb segment length
+    "joint_helper_len_ratio": 0.18,  # Anti-collapse joint helper display length relative to limb segment length
+    "joint_helper_push_gain_ratio": 0.085,  # Helper push gain (m/rad) relative to segment length
+}
+RIG_MECH_MAX_CLAVICLE_DEG = 90.0  # Physical upper bound (deg) on clavicle angular limits
+
 SkinningStrategyFn = Callable[[Any, list[Any], dict[str, Any], dict[str, Any]], dict[str, Any]]
 
 
@@ -388,6 +416,96 @@ def validate_weapon_spec_keys(ws: Any, *, source: str = "") -> dict[str, Any]:
             f"Legacy key 'weapon_spec.weapon_bone'{ctx} is no longer supported; use 'weapon_spec.weapon_socket'."
         )
     return ws
+
+
+def _validate_unit_interval(val: Any, field_name: str) -> float:
+    out = validate_finite_float(val, field_name)
+    if not (0.0 <= out <= 1.0):
+        raise ValueError(f"{field_name} must lie in [0.0, 1.0], got {out}.")
+    return out
+
+
+def _validate_non_negative_float(val: Any, field_name: str) -> float:
+    out = validate_finite_float(val, field_name)
+    if out < 0.0:
+        raise ValueError(f"{field_name} must be finite and >= 0.0, got {out}.")
+    return out
+
+
+def resolve_biped_rig_mechanics(raw: Any, *, source: str = "RigSpec") -> dict[str, Any]:
+    """Resolve optional `RigSpec['rig_mechanics']` overrides onto `DEFAULT_BIPED_RIG_MECHANICS` (fail-closed)."""
+    out = dict(DEFAULT_BIPED_RIG_MECHANICS)
+    if raw is None:
+        return out
+    if not isinstance(raw, dict):
+        raise ValueError(f"rig_mechanics in {source} must be a JSON object, got {type(raw).__name__}.")
+    unknown = sorted(set(raw.keys()) - set(DEFAULT_BIPED_RIG_MECHANICS.keys()))
+    if unknown:
+        raise ValueError(f"Unknown biped rig_mechanics key(s) in {source}: {unknown}")
+
+    for k, v in raw.items():
+        field = f"rig_mechanics.{k}"
+        if v is None:
+            raise ValueError(f"{field} in {source} cannot be null.")
+        if k in ("clavicle_auto_influence", "shoulder_bisect_influence"):
+            out[k] = _validate_unit_interval(v, field)
+        elif k == "clavicle_limit_min_x_deg":
+            deg = validate_finite_float(v, field)
+            if not (-RIG_MECH_MAX_CLAVICLE_DEG <= deg <= 0.0):
+                raise ValueError(f"{field} must lie in [{-RIG_MECH_MAX_CLAVICLE_DEG}, 0.0], got {deg}.")
+            out[k] = deg
+        elif k in ("clavicle_limit_max_x_deg", "clavicle_limit_protract_deg", "clavicle_limit_retract_deg"):
+            deg = validate_finite_float(v, field)
+            if not (0.0 <= deg <= RIG_MECH_MAX_CLAVICLE_DEG):
+                raise ValueError(f"{field} must lie in [0.0, {RIG_MECH_MAX_CLAVICLE_DEG}], got {deg}.")
+            out[k] = deg
+        elif k == "forearm_twist_factors":
+            if not isinstance(v, (list, tuple)) or len(v) != 2:
+                raise ValueError(f"{field} must be a 2-element [seg01, seg02] list in [0.0, 1.0], got {v!r}")
+            out[k] = (
+                _validate_unit_interval(v[0], f"{field}[0]"),
+                _validate_unit_interval(v[1], f"{field}[1]"),
+            )
+        elif k == "elbow_pole_offset_ratio":
+            out[k] = _validate_vec3_finite(v, field)
+        elif k in (
+            "shoulder_push_ratio",
+            "shoulder_push_ramp_start_rad",
+            "elbow_push_ratio",
+            "elbow_push_ramp_start_rad",
+            "elbow_helper_off_ratio",
+        ):
+            out[k] = _validate_non_negative_float(v, field)
+        else:
+            out[k] = validate_finite_float(v, field, positive=True)
+    return out
+
+
+def resolve_quadruped_rig_mechanics(raw: Any, *, source: str = "RigSpec") -> dict[str, Any]:
+    """Resolve optional `RigSpec['rig_mechanics']` overrides onto `DEFAULT_QUADRUPED_RIG_MECHANICS` (fail-closed)."""
+    out = dict(DEFAULT_QUADRUPED_RIG_MECHANICS)
+    if raw is None:
+        return out
+    if not isinstance(raw, dict):
+        raise ValueError(f"rig_mechanics in {source} must be a JSON object, got {type(raw).__name__}.")
+    unknown = sorted(set(raw.keys()) - set(DEFAULT_QUADRUPED_RIG_MECHANICS.keys()))
+    if unknown:
+        raise ValueError(f"Unknown quadruped rig_mechanics key(s) in {source}: {unknown}")
+
+    for k, v in raw.items():
+        field = f"rig_mechanics.{k}"
+        if v is None:
+            raise ValueError(f"{field} in {source} cannot be null.")
+        if k == "pelvis_head_x_ratio":
+            val = validate_finite_float(v, field)
+            if not (0.0 <= val < 1.0):
+                raise ValueError(f"{field} must lie in [0.0, 1.0), got {val}.")
+            out[k] = val
+        elif k in ("joint_helper_off_ratio", "joint_helper_push_gain_ratio"):
+            out[k] = _validate_non_negative_float(v, field)
+        else:
+            out[k] = validate_finite_float(v, field, positive=True)
+    return out
 
 
 def build_byomocap_rig_profile(

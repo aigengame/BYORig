@@ -35,42 +35,21 @@ MCH_GRIP_DISPLAY_LEN_MAX_M = 0.12  # Maximum helper bone display length (m)
 MCH_GRIP_DISPLAY_LEN_RATIO = 0.08  # Helper bone display length relative to weapon_spec.length_m
 MCH_GRIP_DISPLAY_LEN_DECIMALS = 4  # Rounding precision for viewport helper bone length
 
-# Biped edit-bone, anatomical ratio, and 4-mechanism deformation constants (asset-independent)
+# Biped edit-bone, IK geometry, and mechanical helper layout constants (policy defaults live in `rig_contract.py`)
 MIN_EDIT_BONE_LEN_M = 1e-4  # Minimum non-degenerate Blender EditBone length (m)
 FALLBACK_EDIT_BONE_LEN_M = 0.05  # Fallback +Z tail offset (m) if head == tail
 EXPECTED_FINGER_BONE_COUNT = 30  # Canonical 15-per-hand (5 fingers x 3 phalanges x L/R) DEF finger count
 MIN_ARM_LEN_M = 0.15  # Lower bound (m) on arm span for proportional helper sizing & Gate-3A floors
-HAND_TIP_LEN_RATIO = 0.21  # Hand bone length relative to total arm span
-ELBOW_HELPER_OFF_RATIO = 0.057  # Posterior elbow olecranon helper offset relative to arm span
-ELBOW_HELPER_LEN_RATIO = 0.080  # Elbow olecranon helper display length relative to arm span
-SHOULDER_PUSH_RATIO = 0.0215  # Max shoulder bisect helper push amplitude relative to arm span
-ELBOW_PUSH_RATIO = 0.0268  # Max elbow olecranon helper push amplitude relative to arm span
 HELPER_PUSH_DECIMALS = 4  # Rounding precision (m) for helper push driver amplitudes
 ELBOW_BEND_VEC_EPS_M = 1e-5  # Minimum bend-plane vector norm before falling back to +Y
 SHOULDER_HELPER_LEN_FRAC = 0.35  # Shoulder helper tail fraction along shoulder->elbow
 UPPER_ARM_TWIST_LEN_FRAC = 0.50  # Upper-arm reverse-twist tail fraction along shoulder->elbow
 FOREARM_TWIST_01_START_FRAC = 0.33  # Start fraction of DEF-forearm_twist.01 along elbow->wrist
 FOREARM_TWIST_01_END_FRAC = 0.67  # Split fraction between forearm_twist.01 and forearm_twist.02
-ELBOW_POLE_OFFSET_X_M = 0.08  # Lateral offset (m) for IK elbow pole target
-ELBOW_POLE_OFFSET_Y_M = 0.42  # Posterior offset (m) for IK elbow pole target
-ELBOW_POLE_OFFSET_Z_M = -0.05  # Vertical offset (m) for IK elbow pole target
-ELBOW_POLE_DISPLAY_LEN_M = 0.08  # Viewport display length (m) of IK elbow pole control bone
+ELBOW_POLE_DISPLAY_LEN_RATIO = 0.16  # Viewport display length of IK elbow pole control bone relative to arm_len
 ARM_IK_POLE_ANGLE_DEG = 90.0  # Pole angle (deg) aligning local +Z with posterior +Y pole target on L & R
 ARM_IK_CHAIN_COUNT = 2  # 2-bone IK chain (upper_arm + forearm)
-CLAVICLE_AUTO_INFLUENCE = 0.36  # Clavicle auto-follow Copy Rotation influence
-CLAVICLE_LIMIT_MIN_X_DEG = -6.0  # Max clavicle depression limit (deg)
-CLAVICLE_LIMIT_MAX_X_DEG = 42.0  # Max clavicle elevation limit (deg)
-CLAVICLE_LIMIT_PROTRACT_DEG = 26.0  # Max clavicle forward protraction limit (deg)
-CLAVICLE_LIMIT_RETRACT_DEG = 14.0  # Max clavicle backward retraction limit (deg)
-FOREARM_TWIST_DRIVER_FACTORS: tuple[tuple[str, float], ...] = (
-    ("01", 0.45),  # Mid-forearm twist share (45% of wrist Y twist)
-    ("02", 0.85),  # Distal-forearm twist share (85% of wrist Y twist)
-)
-SHOULDER_BISECT_INFLUENCE = 0.50  # 50% midpoint bisect rotation between clavicle and upper_arm_twist.01
-SHOULDER_PUSH_RAMP_START_RAD = 0.28  # Clavicle |ROT_X| (rad) where shoulder helper push activates
-SHOULDER_PUSH_RAMP_SPAN_RAD = 0.42  # Clavicle |ROT_X| ramp span (rad) to full shoulder push
-ELBOW_PUSH_RAMP_START_RAD = 0.85  # Forearm |ROT_X| (rad) where elbow olecranon push activates
-ELBOW_PUSH_RAMP_SPAN_RAD = 1.45  # Forearm |ROT_X| ramp span (rad) to full elbow push
+FOREARM_TWIST_SEG_IDS: tuple[str, str] = ("01", "02")  # Canonical 2-segment forearm twist bone suffixes
 
 # Standardized 120-frame Gate-3A Biped `ROM_Test` timeline, stress pose angles, and metric floors
 METERS_TO_CM = 100.0  # Metric unit conversion (m -> cm)
@@ -147,6 +126,7 @@ def load_biped_rig_spec(path: str | Path) -> dict:
     if raw.get("archetype") == "quadruped":
         raise ValueError("rig_biped_core.py received archetype='quadruped'; use rig_quadruped_core.py instead.")
     rc.validate_weapon_spec_keys(raw.get("weapon_spec"), source=str(p))
+    rc.resolve_biped_rig_mechanics(raw.get("rig_mechanics"), source=str(p))
     # Enforce canonical coordinate & ordering invariants via shared validator
     topo_mod.load_biped_landmarks(p)
     lm = raw.get("landmarks") or {}
@@ -238,6 +218,7 @@ def build_dual_layer_biped_armature(spec: dict, finger_bones: dict | None = None
     """Build landmark-driven Dual-Layer Biped Armature (`DEF-*` pure tree + `CTRL/MCH` control/IK layer)."""
     lm = {k: Vector(v) for k, v in spec["landmarks"].items()}
     ws = rc.validate_weapon_spec_keys(spec.get("weapon_spec"), source="RigSpec")
+    mech = rc.resolve_biped_rig_mechanics(spec.get("rig_mechanics"), source="RigSpec")
     archetype = spec.get("archetype", "biped_weapon")
     weapon_enabled = ws.get("enabled")
     if weapon_enabled is None:
@@ -250,11 +231,13 @@ def build_dual_layer_biped_armature(spec: dict, finger_bones: dict | None = None
     elbow_l = lm["elbow_l"]
     wrist_l = lm["wrist_l"]
     arm_len = max(MIN_ARM_LEN_M, (elbow_l - shoulder_l).length + (wrist_l - elbow_l).length)
-    hand_tip_len = arm_len * HAND_TIP_LEN_RATIO
-    elbow_helper_off = arm_len * ELBOW_HELPER_OFF_RATIO
-    elbow_helper_len = arm_len * ELBOW_HELPER_LEN_RATIO
-    shoulder_push_m = round(arm_len * SHOULDER_PUSH_RATIO, HELPER_PUSH_DECIMALS)
-    elbow_push_m = round(arm_len * ELBOW_PUSH_RATIO, HELPER_PUSH_DECIMALS)
+    hand_tip_len = arm_len * mech["hand_tip_len_ratio"]
+    elbow_helper_off = arm_len * mech["elbow_helper_off_ratio"]
+    elbow_helper_len = arm_len * mech["elbow_helper_len_ratio"]
+    shoulder_push_m = round(arm_len * mech["shoulder_push_ratio"], HELPER_PUSH_DECIMALS)
+    elbow_push_m = round(arm_len * mech["elbow_push_ratio"], HELPER_PUSH_DECIMALS)
+    pole_off_x, pole_off_y, pole_off_z = mech["elbow_pole_offset_ratio"]
+    pole_vis_len = arm_len * ELBOW_POLE_DISPLAY_LEN_RATIO
 
     w_bone = str(ws.get("weapon_socket") or "DEF-weapon_root")
     w_parent = str(ws.get("parent_bone") or "DEF-spine.001")
@@ -421,12 +404,12 @@ def build_dual_layer_biped_armature(spec: dict, finger_bones: dict | None = None
         add_edit_bone(eb, f"CTRL-hand.{side}", dhd.head, dhd.tail, f"CTRL-forearm.{side}", False, roll=dhd.roll)
 
         add_edit_bone(eb, f"CTRL-hand_IK.{side}", dhd.head, dhd.tail, "CTRL-root", False, roll=dhd.roll)
-        pole_p = dfa.head + Vector((ELBOW_POLE_OFFSET_X_M * sgn, ELBOW_POLE_OFFSET_Y_M, ELBOW_POLE_OFFSET_Z_M))
+        pole_p = dfa.head + Vector((arm_len * pole_off_x * sgn, arm_len * pole_off_y, arm_len * pole_off_z))
         add_edit_bone(
             eb,
             f"CTRL-elbow_pole.{side}",
             pole_p,
-            pole_p + Vector((0.0, ELBOW_POLE_DISPLAY_LEN_M, 0.0)),
+            pole_p + Vector((0.0, pole_vis_len, 0.0)),
             "CTRL-spine.001",
             False,
         )
@@ -521,7 +504,7 @@ def build_dual_layer_biped_armature(spec: dict, finger_bones: dict | None = None
         c_cl.mix_mode = "REPLACE"
         c_cl.target_space = "WORLD"
         c_cl.owner_space = "WORLD"
-        c_cl.influence = CLAVICLE_AUTO_INFLUENCE
+        c_cl.influence = mech["clavicle_auto_influence"]
         c_clim = pb[f"MCH-clavicle_auto.{side}"].constraints.new("LIMIT_ROTATION")
         c_clim.owner_space = "LOCAL"
         c_clim.use_limit_y = True
@@ -529,14 +512,14 @@ def build_dual_layer_biped_armature(spec: dict, finger_bones: dict | None = None
         c_clim.max_y = 0.0
         c_clim.use_limit_x = True
         c_clim.use_limit_z = True
-        c_clim.min_x = math.radians(CLAVICLE_LIMIT_MIN_X_DEG)
-        c_clim.max_x = math.radians(CLAVICLE_LIMIT_MAX_X_DEG)
+        c_clim.min_x = math.radians(mech["clavicle_limit_min_x_deg"])
+        c_clim.max_x = math.radians(mech["clavicle_limit_max_x_deg"])
         if side == "L":
-            c_clim.min_z = math.radians(-CLAVICLE_LIMIT_PROTRACT_DEG)
-            c_clim.max_z = math.radians(CLAVICLE_LIMIT_RETRACT_DEG)
+            c_clim.min_z = math.radians(-mech["clavicle_limit_protract_deg"])
+            c_clim.max_z = math.radians(mech["clavicle_limit_retract_deg"])
         else:
-            c_clim.min_z = math.radians(-CLAVICLE_LIMIT_RETRACT_DEG)
-            c_clim.max_z = math.radians(CLAVICLE_LIMIT_PROTRACT_DEG)
+            c_clim.min_z = math.radians(-mech["clavicle_limit_retract_deg"])
+            c_clim.max_z = math.radians(mech["clavicle_limit_protract_deg"])
 
         # Mechanism 2: Upper-Arm Reverse Twist Isolation
         c_loc = pb[f"DEF-upper_arm_twist.01.{side}"].constraints.new("COPY_LOCATION")
@@ -548,7 +531,7 @@ def build_dual_layer_biped_armature(spec: dict, finger_bones: dict | None = None
         c_dt.track_axis = "TRACK_Y"
 
         # Mechanism 3: Forearm 2-Segment Swing & Y Twist Drivers
-        for seg_idx, factor in FOREARM_TWIST_DRIVER_FACTORS:
+        for seg_idx, factor in zip(FOREARM_TWIST_SEG_IDS, mech["forearm_twist_factors"], strict=True):
             t_bone = pb[f"DEF-forearm_twist.{seg_idx}.{side}"]
             drv = t_bone.driver_add("rotation_euler", 1).driver
             drv.type = "SCRIPTED"
@@ -572,7 +555,7 @@ def build_dual_layer_biped_armature(spec: dict, finger_bones: dict | None = None
         c_sh_rot.mix_mode = "REPLACE"
         c_sh_rot.target_space = "WORLD"
         c_sh_rot.owner_space = "WORLD"
-        c_sh_rot.influence = SHOULDER_BISECT_INFLUENCE
+        c_sh_rot.influence = mech["shoulder_bisect_influence"]
         drv = sh_b.driver_add("location", 0).driver
         drv.type = "SCRIPTED"
         v_el = drv.variables.new()
@@ -586,8 +569,8 @@ def build_dual_layer_biped_armature(spec: dict, finger_bones: dict | None = None
         t_el.transform_space = "LOCAL_SPACE"
         sgn_s = "+1.0" if side == "L" else "-1.0"
         drv.expression = (
-            f"{sgn_s} * max(0.0, min(1.0, (abs(clx) - {SHOULDER_PUSH_RAMP_START_RAD}) / {SHOULDER_PUSH_RAMP_SPAN_RAD}))"
-            f" * {shoulder_push_m}"
+            f"{sgn_s} * max(0.0, min(1.0, (abs(clx) - {mech['shoulder_push_ramp_start_rad']})"
+            f" / {mech['shoulder_push_ramp_span_rad']})) * {shoulder_push_m}"
         )
 
         # Mechanism 4B: Elbow Olecranon Push Helper
@@ -604,7 +587,8 @@ def build_dual_layer_biped_armature(spec: dict, finger_bones: dict | None = None
         t.rotation_mode = "AUTO"
         t.transform_space = "LOCAL_SPACE"
         drv.expression = (
-            f"max(0.0, min(1.0, (abs(el) - {ELBOW_PUSH_RAMP_START_RAD}) / {ELBOW_PUSH_RAMP_SPAN_RAD})) * {elbow_push_m}"
+            f"max(0.0, min(1.0, (abs(el) - {mech['elbow_push_ramp_start_rad']})"
+            f" / {mech['elbow_push_ramp_span_rad']})) * {elbow_push_m}"
         )
 
     for fn in sorted(finger_bones.keys()):
