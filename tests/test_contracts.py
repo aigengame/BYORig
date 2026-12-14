@@ -1204,3 +1204,49 @@ def test_articulated_hand_cage_wrist_weld_and_audit() -> None:
         hand_mod.build_hand_cage_mesh_data(lm, wrist_mode="invalid")
     with pytest.raises(ValueError):
         topo_mod.compute_biped_finger_layout(lm["wrist_l"], lm["elbow_l"], hand_scale=-1.0)
+
+
+def test_weapon_rail_bounds_and_numeric_validation() -> None:
+    # Default 2.14 m staff: symmetric [-0.963, +0.963] in CTRL-weapon space
+    assert rc.compute_weapon_rail_bounds(2.14, 0.0) == (0.963, -0.963, 0.963)
+    assert rc.compute_weapon_rail_bounds(2.14, 0.28) == (0.963, -1.243, 0.683)
+    # Negative rest offset (opposite hand convention)
+    assert rc.compute_weapon_rail_bounds(2.14, -0.35) == (0.963, -0.613, 1.313)
+    # Short weapon floors rail_slide_limit at 0.15 m
+    assert rc.compute_weapon_rail_bounds(0.25, 0.0) == (0.15, -0.15, 0.15)
+
+    # Non-finite, bool, None, or non-positive inputs fail closed in compute_weapon_rail_bounds
+    for bad_len in (0.0, -1.0, float("nan"), float("inf"), float("-inf"), True, False, None, "2.14"):
+        with pytest.raises(ValueError, match="length_m"):
+            rc.compute_weapon_rail_bounds(bad_len, 0.28)  # type: ignore[arg-type]
+    for bad_off in (float("nan"), float("inf"), float("-inf"), True, False, None, "0.28"):
+        with pytest.raises(ValueError, match="grip_l_rest_offset_y"):
+            rc.compute_weapon_rail_bounds(2.14, bad_off)  # type: ignore[arg-type]
+
+    # build_byomocap_rig_profile enforces identical finite non-bool validation when weapon_enabled
+    for bad_ws in (
+        {"enabled": True, "length_m": float("nan")},
+        {"enabled": True, "length_m": True},
+        {"enabled": True, "grip_radius_m": float("inf")},
+        {"enabled": True, "grip_radius_m": False},
+        {"enabled": True, "grip_l_rest_offset_y": float("nan")},
+        {"enabled": True, "grip_l_rest_offset_y": True},
+    ):
+        with pytest.raises(ValueError):
+            rc.build_byomocap_rig_profile(
+                name="bad_w",
+                armature_name="Rig",
+                character_mesh_prefix="Hero_",
+                weapon_spec=bad_ws,
+                archetype="biped_weapon",
+            )
+
+    # Disabled weapon_spec ignores null numeric fields cleanly (REV-2 regression guard)
+    unarmed = rc.build_byomocap_rig_profile(
+        name="unarmed_hero",
+        armature_name="Rig",
+        character_mesh_prefix="Hero_",
+        weapon_spec={"enabled": False, "length_m": None, "grip_l_rest_offset_y": None},
+        archetype="biped_unarmed",
+    )
+    assert unarmed["weapon_spec"] == {"enabled": False}

@@ -181,10 +181,15 @@ def build_dual_layer_biped_armature(spec: dict, finger_bones: dict | None = None
     ctrl_weapon_bn = str(ws.get("ctrl_weapon_bone") or "CTRL-weapon")
     mch_grip_r_bn = str(ws.get("mch_grip_r_bone") or "MCH-grip.R")
     mch_grip_l_bn = str(ws.get("mch_grip_l_bone") or "MCH-grip.L")
-    weapon_len_m = max(0.20, float(ws.get("length_m", 2.14)))
-    rail_slide_limit = round(max(0.15, weapon_len_m * 0.45), 4)
-    grip_l_off = float(ws.get("grip_l_rest_offset_y", 0.28))
-    grip_vis_len = round(min(0.12, max(0.05, weapon_len_m * 0.08)), 4)
+    weapon_len_m = 0.0
+    grip_l_off = 0.0
+    grip_vis_len = 0.0
+    if weapon_enabled:
+        weapon_len_m = rc._validate_finite_float(ws.get("length_m", 2.14), "weapon_spec.length_m", positive=True)
+        grip_l_off = rc._validate_finite_float(
+            ws.get("grip_l_rest_offset_y", 0.28), "weapon_spec.grip_l_rest_offset_y", positive=False
+        )
+        grip_vis_len = round(min(0.12, max(0.05, max(0.20, weapon_len_m) * 0.08)), 4)
 
     if finger_bones is None:
         finger_bones = build_procedural_finger_bones(wrist_l, elbow_l, hand_scale=float(spec.get("hand_scale", 1.0)))
@@ -345,14 +350,15 @@ def build_dual_layer_biped_armature(spec: dict, finger_bones: dict | None = None
     if weapon_enabled:
         copy_transforms(w_bone, ctrl_weapon_bn)
         for side, mch_bn, rest_y_off in (("L", mch_grip_l_bn, grip_l_off), ("R", mch_grip_r_bn, 0.0)):
+            _, min_y, max_y = rc.compute_weapon_rail_bounds(weapon_len_m, rest_y_off)
             c_lim = pb[mch_bn].constraints.new("LIMIT_LOCATION")
             c_lim.use_min_x = c_lim.use_max_x = True
             c_lim.min_x = c_lim.max_x = 0.0
             c_lim.use_min_z = c_lim.use_max_z = True
             c_lim.min_z = c_lim.max_z = 0.0
             c_lim.use_min_y = c_lim.use_max_y = True
-            c_lim.min_y = round(-rail_slide_limit - rest_y_off, 6)
-            c_lim.max_y = round(+rail_slide_limit - rest_y_off, 6)
+            c_lim.min_y = min_y
+            c_lim.max_y = max_y
             c_lim.owner_space = "LOCAL"
             c_co = pb[f"CTRL-hand_IK.{side}"].constraints.new("CHILD_OF")
             c_co.name = "WeaponGripAttach"

@@ -343,9 +343,15 @@ def test_biped_cage_uv_rig_gate3a_and_gate3b_closed_loop(blender_bin: str, tmp_p
     # 7. Empirical weapon-rail LIMIT_LOCATION parity check (Issue #35):
     #    MCH-grip.L must compensate for grip_l_rest_offset_y so both grips clamp to exact
     #    symmetric [-rail_slide_limit, +rail_slide_limit] in CTRL-weapon space without clipping s_L = -0.82 m.
+    if str(SCRIPTS_LOCAL) not in sys.path:
+        sys.path.insert(0, str(SCRIPTS_LOCAL))
+    import rig_contract as rc
+
     ws = profile["weapon_spec"]
-    expected_limit = round(max(0.15, max(0.20, float(ws["length_m"])) * 0.45), 4)
     expected_grip_l_off = float(ws["grip_l_rest_offset_y"])
+    expected_limit, _, _ = rc.compute_weapon_rail_bounds(float(ws["length_m"]), expected_grip_l_off)
+    assert expected_grip_l_off == pytest.approx(0.28)
+    assert expected_limit == pytest.approx(0.963)
     rail_check_script = tmp_path / "check_weapon_rail_bounds.py"
     rail_check_script.write_text(
         f"""import math, bpy
@@ -357,6 +363,7 @@ pb_r = arm.pose.bones[{ws["mch_grip_r_bone"]!r}]
 pb_l = arm.pose.bones[{ws["mch_grip_l_bone"]!r}]
 limit = {expected_limit!r}
 grip_l_off = {expected_grip_l_off!r}
+probe = limit + abs(grip_l_off) + 1.0
 
 # Pose CTRL-weapon non-trivially to verify space-invariant CTRL-weapon local clamping
 pb_w.location = Vector((0.35, -0.20, 0.45))
@@ -390,8 +397,8 @@ assert abs(p_l_rear.y - (-0.82)) < 1e-4, f"Rear grip s_L=-0.82 clipped: {{p_l_re
 
 # Symmetric clamping at both ends of [-limit, +limit] in CTRL-weapon space
 for pb_g in (pb_r, pb_l):
-    p_lo = _eval_in_weapon_space(pb_g, (0.25, -2.5, -0.30))
-    p_hi = _eval_in_weapon_space(pb_g, (-0.25, +2.5, +0.30))
+    p_lo = _eval_in_weapon_space(pb_g, (0.25, -probe, -0.30))
+    p_hi = _eval_in_weapon_space(pb_g, (-0.25, +probe, +0.30))
     assert abs(p_lo.x) < 1e-4 and abs(p_lo.z) < 1e-4 and abs(p_lo.y - (-limit)) < 1e-4, (pb_g.name, p_lo)
     assert abs(p_hi.x) < 1e-4 and abs(p_hi.z) < 1e-4 and abs(p_hi.y - (+limit)) < 1e-4, (pb_g.name, p_hi)
 
