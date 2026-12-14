@@ -35,6 +35,81 @@ MCH_GRIP_DISPLAY_LEN_MAX_M = 0.12  # Maximum helper bone display length (m)
 MCH_GRIP_DISPLAY_LEN_RATIO = 0.08  # Helper bone display length relative to weapon_spec.length_m
 MCH_GRIP_DISPLAY_LEN_DECIMALS = 4  # Rounding precision for viewport helper bone length
 
+# Biped edit-bone, anatomical ratio, and 4-mechanism deformation constants (asset-independent)
+MIN_EDIT_BONE_LEN_M = 1e-4  # Minimum non-degenerate Blender EditBone length (m)
+FALLBACK_EDIT_BONE_LEN_M = 0.05  # Fallback +Z tail offset (m) if head == tail
+EXPECTED_FINGER_BONE_COUNT = 30  # Canonical 15-per-hand (5 fingers x 3 phalanges x L/R) DEF finger count
+MIN_ARM_LEN_M = 0.15  # Lower bound (m) on arm span for proportional helper sizing & Gate-3A floors
+HAND_TIP_LEN_RATIO = 0.21  # Hand bone length relative to total arm span
+ELBOW_HELPER_OFF_RATIO = 0.057  # Posterior elbow olecranon helper offset relative to arm span
+ELBOW_HELPER_LEN_RATIO = 0.080  # Elbow olecranon helper display length relative to arm span
+SHOULDER_PUSH_RATIO = 0.0215  # Max shoulder bisect helper push amplitude relative to arm span
+ELBOW_PUSH_RATIO = 0.0268  # Max elbow olecranon helper push amplitude relative to arm span
+HELPER_PUSH_DECIMALS = 4  # Rounding precision (m) for helper push driver amplitudes
+ELBOW_BEND_VEC_EPS_M = 1e-5  # Minimum bend-plane vector norm before falling back to +Y
+SHOULDER_HELPER_LEN_FRAC = 0.35  # Shoulder helper tail fraction along shoulder->elbow
+UPPER_ARM_TWIST_LEN_FRAC = 0.50  # Upper-arm reverse-twist tail fraction along shoulder->elbow
+FOREARM_TWIST_01_START_FRAC = 0.33  # Start fraction of DEF-forearm_twist.01 along elbow->wrist
+FOREARM_TWIST_01_END_FRAC = 0.67  # Split fraction between forearm_twist.01 and forearm_twist.02
+ELBOW_POLE_OFFSET_X_M = 0.08  # Lateral offset (m) for IK elbow pole target
+ELBOW_POLE_OFFSET_Y_M = 0.42  # Posterior offset (m) for IK elbow pole target
+ELBOW_POLE_OFFSET_Z_M = -0.05  # Vertical offset (m) for IK elbow pole target
+ELBOW_POLE_DISPLAY_LEN_M = 0.08  # Viewport display length (m) of IK elbow pole control bone
+ARM_IK_POLE_ANGLE_DEG = 90.0  # Pole angle (deg) aligning local +Z with posterior +Y pole target on L & R
+ARM_IK_CHAIN_COUNT = 2  # 2-bone IK chain (upper_arm + forearm)
+CLAVICLE_AUTO_INFLUENCE = 0.36  # Clavicle auto-follow Copy Rotation influence
+CLAVICLE_LIMIT_MIN_X_DEG = -6.0  # Max clavicle depression limit (deg)
+CLAVICLE_LIMIT_MAX_X_DEG = 42.0  # Max clavicle elevation limit (deg)
+CLAVICLE_LIMIT_PROTRACT_DEG = 26.0  # Max clavicle forward protraction limit (deg)
+CLAVICLE_LIMIT_RETRACT_DEG = 14.0  # Max clavicle backward retraction limit (deg)
+FOREARM_TWIST_DRIVER_FACTORS: tuple[tuple[str, float], ...] = (
+    ("01", 0.45),  # Mid-forearm twist share (45% of wrist Y twist)
+    ("02", 0.85),  # Distal-forearm twist share (85% of wrist Y twist)
+)
+SHOULDER_BISECT_INFLUENCE = 0.50  # 50% midpoint bisect rotation between clavicle and upper_arm_twist.01
+SHOULDER_PUSH_RAMP_START_RAD = 0.28  # Clavicle |ROT_X| (rad) where shoulder helper push activates
+SHOULDER_PUSH_RAMP_SPAN_RAD = 0.42  # Clavicle |ROT_X| ramp span (rad) to full shoulder push
+ELBOW_PUSH_RAMP_START_RAD = 0.85  # Forearm |ROT_X| (rad) where elbow olecranon push activates
+ELBOW_PUSH_RAMP_SPAN_RAD = 1.45  # Forearm |ROT_X| ramp span (rad) to full elbow push
+
+# Standardized 120-frame Gate-3A Biped `ROM_Test` timeline, stress pose angles, and metric floors
+METERS_TO_CM = 100.0  # Metric unit conversion (m -> cm)
+ROM_TEST_FPS = 60  # Standardized Gate-3A ROM evaluation frame rate
+ROM_TEST_FRAME_START = 1  # Gate-3A ROM first frame
+ROM_TEST_FRAME_END = 120  # Gate-3A ROM last frame
+ROM_SEG1_OVERHEAD_END_FR = 30  # End frame of Segment 1 (overhead raise)
+ROM_SEG2_HUG_END_FR = 60  # End frame of Segment 2 (horizontal chest hug)
+ROM_SEG2_STAGGER_START_FR = 46  # Frame where L/R arm height stagger begins to prevent arm collision
+ROM_SEG3_ELBOW_END_FR = 90  # End frame of Segment 3 (135 deg extreme elbow flexion)
+ROM_SEG4_TWIST_POS_FR = 105  # Peak +90 deg forearm twist frame
+ROM_OVERHEAD_RAISE_DEG = 105.0  # Segment 1 arm raise delta from 45 deg A-pose to 150 deg overhead
+ROM_HUG_BASE_UP_DEG = 34.0  # Segment 2 base arm raise angle during chest hug
+ROM_HUG_STAGGER_UP_DEG = 11.0  # Segment 2 vertical L/R stagger offset (deg)
+ROM_HUG_BASE_FW_DEG = 76.0  # Segment 2 forward cross-chest sweep angle (deg)
+ROM_HUG_STAGGER_FW_DEG = 2.0  # Segment 2 forward L/R stagger offset (deg)
+ROM_HUG_ELBOW_FLEX_DEG = -55.0  # Segment 2 elbow flexion angle (deg)
+ROM_ELBOW_SEG_TARGET_UP_DEG = 18.0  # Segment 3 upper-arm elevation target (deg)
+ROM_ELBOW_SEG_TARGET_FW_DEG = 12.0  # Segment 3 upper-arm forward sweep target (deg)
+ROM_ELBOW_EXTREME_FLEX_DEG = -125.0  # Segment 3 peak elbow flexion angle (deg)
+ROM_TWIST_POS_DEG = 90.0  # Segment 4 peak +90 deg supination/pronation target
+ROM_TWIST_SWEEP_DEG = 180.0  # Segment 4 full sweep from +90 deg to -90 deg
+ROM_TWIST_ARM_FW_DEG = 28.0  # Segment 4 neutral upper-arm forward angle (deg)
+ROM_TWIST_ARM_UP_DEG = 18.0  # Segment 4 neutral upper-arm elevation angle (deg)
+ROM_TWIST_ELBOW_FLEX_DEG = -75.0  # Segment 4 flexed elbow posture during forearm twist (deg)
+BIPED_ROM_MILESTONES: tuple[tuple[int, str], ...] = (
+    (10, "RAISE_f10"),
+    (29, "OVERHEAD_f29"),
+    (40, "TPOSE_f40"),
+    (55, "CHEST_HUG_f55"),
+    (90, "ELBOW_135"),
+    (105, "TWIST_+90"),
+    (120, "TWIST_-90"),
+)
+BIPED_SYMMETRY_FRAMES: frozenset[int] = frozenset({10, 29, 40})
+GATE3A_HAND_DZ_FLOOR_CM = 0.10  # Minimum hand L/R dZ tolerance (cm) for small rigs
+GATE3A_SHOULDER_PUSH_FLOOR_CM = 0.05  # Minimum shoulder helper push floor (cm) for small rigs
+GATE3A_ELBOW_PUSH_FLOOR_CM = 0.10  # Minimum elbow helper push floor (cm) for small rigs
+
 BIPED_RIG_REQUIRED_LANDMARKS: tuple[str, ...] = (
     "root_head",
     "root_tail",
@@ -85,8 +160,8 @@ def add_edit_bone(ebones, name: str, head: Vector, tail: Vector, parent_name: st
     eb = ebones.new(name)
     eb.head = head.copy()
     eb.tail = tail.copy()
-    if (eb.tail - eb.head).length < 1e-4:
-        eb.tail = eb.head + Vector((0.0, 0.0, 0.05))
+    if (eb.tail - eb.head).length < MIN_EDIT_BONE_LEN_M:
+        eb.tail = eb.head + Vector((0.0, 0.0, FALLBACK_EDIT_BONE_LEN_M))
     eb.roll = roll
     eb.use_deform = use_deform
     if parent_name:
@@ -154,8 +229,8 @@ def read_finger_bones_from_donor(donor_blend: str | Path, wrist_l: Vector, donor
     for a in dt.armatures:
         if a is not None:
             bpy.data.armatures.remove(a)
-    if len(data_bones) != 30:
-        raise RuntimeError(f"Expected 30 DEF-* donor finger bones, got {len(data_bones)}")
+    if len(data_bones) != EXPECTED_FINGER_BONE_COUNT:
+        raise RuntimeError(f"Expected {EXPECTED_FINGER_BONE_COUNT} DEF-* donor finger bones, got {len(data_bones)}")
     return data_bones
 
 
@@ -174,12 +249,12 @@ def build_dual_layer_biped_armature(spec: dict, finger_bones: dict | None = None
     shoulder_l = lm["shoulder_l"]
     elbow_l = lm["elbow_l"]
     wrist_l = lm["wrist_l"]
-    arm_len = max(0.15, (elbow_l - shoulder_l).length + (wrist_l - elbow_l).length)
-    hand_tip_len = arm_len * 0.21
-    elbow_helper_off = arm_len * 0.057
-    elbow_helper_len = arm_len * 0.080
-    shoulder_push_m = round(arm_len * 0.0215, 4)
-    elbow_push_m = round(arm_len * 0.0268, 4)
+    arm_len = max(MIN_ARM_LEN_M, (elbow_l - shoulder_l).length + (wrist_l - elbow_l).length)
+    hand_tip_len = arm_len * HAND_TIP_LEN_RATIO
+    elbow_helper_off = arm_len * ELBOW_HELPER_OFF_RATIO
+    elbow_helper_len = arm_len * ELBOW_HELPER_LEN_RATIO
+    shoulder_push_m = round(arm_len * SHOULDER_PUSH_RATIO, HELPER_PUSH_DECIMALS)
+    elbow_push_m = round(arm_len * ELBOW_PUSH_RATIO, HELPER_PUSH_DECIMALS)
 
     w_bone = str(ws.get("weapon_socket") or "DEF-weapon_root")
     w_parent = str(ws.get("parent_bone") or "DEF-spine.001")
@@ -252,15 +327,19 @@ def build_dual_layer_biped_armature(spec: dict, finger_bones: dict | None = None
         W = mir_x(wrist_l, sgn)
         H_T = W + (W - E).normalized() * hand_tip_len
         elbow_vec = E - S.lerp(W, 0.5)
-        elbow_out = elbow_vec.normalized() if elbow_vec.length > 1e-5 else Vector((0.0, 1.0, 0.0))
+        elbow_out = elbow_vec.normalized() if elbow_vec.length > ELBOW_BEND_VEC_EPS_M else Vector((0.0, 1.0, 0.0))
 
         b_cl = add_edit_bone(eb, f"DEF-clavicle.{side}", CL_H, S, "DEF-spine.003", True)
         align_bone_z_axis(b_cl, Vector((0.0, 0.0, 1.0)))
 
-        b_shh = add_edit_bone(eb, f"DEF-shoulder_helper.{side}", S, S.lerp(E, 0.35), f"DEF-clavicle.{side}", True)
+        b_shh = add_edit_bone(
+            eb, f"DEF-shoulder_helper.{side}", S, S.lerp(E, SHOULDER_HELPER_LEN_FRAC), f"DEF-clavicle.{side}", True
+        )
         align_bone_z_axis(b_shh, elbow_out)
 
-        b_ut1 = add_edit_bone(eb, f"DEF-upper_arm_twist.01.{side}", S, S.lerp(E, 0.50), f"DEF-clavicle.{side}", True)
+        b_ut1 = add_edit_bone(
+            eb, f"DEF-upper_arm_twist.01.{side}", S, S.lerp(E, UPPER_ARM_TWIST_LEN_FRAC), f"DEF-clavicle.{side}", True
+        )
         align_bone_z_axis(b_ut1, elbow_out)
 
         b_ua = add_edit_bone(eb, f"DEF-upper_arm.{side}", S, E, f"DEF-clavicle.{side}", True)
@@ -273,9 +352,23 @@ def build_dual_layer_biped_armature(spec: dict, finger_bones: dict | None = None
         b_eh = add_edit_bone(eb, f"DEF-elbow_helper.{side}", eh_h, eh_h + elbow_out * elbow_helper_len, f"DEF-forearm.{side}", True)
         align_bone_z_axis(b_eh, Vector((0.0, 0.0, 1.0)))
 
-        b_ft1 = add_edit_bone(eb, f"DEF-forearm_twist.01.{side}", E.lerp(W, 0.33), E.lerp(W, 0.67), f"DEF-forearm.{side}", True)
+        b_ft1 = add_edit_bone(
+            eb,
+            f"DEF-forearm_twist.01.{side}",
+            E.lerp(W, FOREARM_TWIST_01_START_FRAC),
+            E.lerp(W, FOREARM_TWIST_01_END_FRAC),
+            f"DEF-forearm.{side}",
+            True,
+        )
         align_bone_z_axis(b_ft1, elbow_out)
-        b_ft2 = add_edit_bone(eb, f"DEF-forearm_twist.02.{side}", E.lerp(W, 0.67), W, f"DEF-forearm.{side}", True)
+        b_ft2 = add_edit_bone(
+            eb,
+            f"DEF-forearm_twist.02.{side}",
+            E.lerp(W, FOREARM_TWIST_01_END_FRAC),
+            W,
+            f"DEF-forearm.{side}",
+            True,
+        )
         align_bone_z_axis(b_ft2, elbow_out)
 
         b_hd = add_edit_bone(eb, f"DEF-hand.{side}", W, H_T, f"DEF-forearm.{side}", True)
@@ -328,8 +421,15 @@ def build_dual_layer_biped_armature(spec: dict, finger_bones: dict | None = None
         add_edit_bone(eb, f"CTRL-hand.{side}", dhd.head, dhd.tail, f"CTRL-forearm.{side}", False, roll=dhd.roll)
 
         add_edit_bone(eb, f"CTRL-hand_IK.{side}", dhd.head, dhd.tail, "CTRL-root", False, roll=dhd.roll)
-        pole_p = dfa.head + Vector((0.08 * sgn, +0.42, -0.05))
-        add_edit_bone(eb, f"CTRL-elbow_pole.{side}", pole_p, pole_p + Vector((0.0, +0.08, 0.0)), "CTRL-spine.001", False)
+        pole_p = dfa.head + Vector((ELBOW_POLE_OFFSET_X_M * sgn, ELBOW_POLE_OFFSET_Y_M, ELBOW_POLE_OFFSET_Z_M))
+        add_edit_bone(
+            eb,
+            f"CTRL-elbow_pole.{side}",
+            pole_p,
+            pole_p + Vector((0.0, ELBOW_POLE_DISPLAY_LEN_M, 0.0)),
+            "CTRL-spine.001",
+            False,
+        )
 
     for fn in sorted(finger_bones.keys()):
         fb = finger_bones[fn]
@@ -409,8 +509,8 @@ def build_dual_layer_biped_armature(spec: dict, finger_bones: dict | None = None
         c_ik.pole_subtarget = f"CTRL-elbow_pole.{side}"
         # Both DEF/CTRL upper_arm.+Z align with +elbow_out (posterior +Y toward CTRL-elbow_pole).
         # In Blender's IK solver, pole_angle = +90 deg aligns local +Z with the pole target on BOTH L and R.
-        c_ik.pole_angle = math.radians(90.0)
-        c_ik.chain_count = 2
+        c_ik.pole_angle = math.radians(ARM_IK_POLE_ANGLE_DEG)
+        c_ik.chain_count = ARM_IK_CHAIN_COUNT
         c_ik.influence = 0.0
 
         # Mechanism 1: Clavicle Auto-Follow
@@ -421,7 +521,7 @@ def build_dual_layer_biped_armature(spec: dict, finger_bones: dict | None = None
         c_cl.mix_mode = "REPLACE"
         c_cl.target_space = "WORLD"
         c_cl.owner_space = "WORLD"
-        c_cl.influence = 0.36
+        c_cl.influence = CLAVICLE_AUTO_INFLUENCE
         c_clim = pb[f"MCH-clavicle_auto.{side}"].constraints.new("LIMIT_ROTATION")
         c_clim.owner_space = "LOCAL"
         c_clim.use_limit_y = True
@@ -429,14 +529,14 @@ def build_dual_layer_biped_armature(spec: dict, finger_bones: dict | None = None
         c_clim.max_y = 0.0
         c_clim.use_limit_x = True
         c_clim.use_limit_z = True
-        c_clim.min_x = math.radians(-6.0)
-        c_clim.max_x = math.radians(42.0)
+        c_clim.min_x = math.radians(CLAVICLE_LIMIT_MIN_X_DEG)
+        c_clim.max_x = math.radians(CLAVICLE_LIMIT_MAX_X_DEG)
         if side == "L":
-            c_clim.min_z = math.radians(-26.0)
-            c_clim.max_z = math.radians(14.0)
+            c_clim.min_z = math.radians(-CLAVICLE_LIMIT_PROTRACT_DEG)
+            c_clim.max_z = math.radians(CLAVICLE_LIMIT_RETRACT_DEG)
         else:
-            c_clim.min_z = math.radians(-14.0)
-            c_clim.max_z = math.radians(26.0)
+            c_clim.min_z = math.radians(-CLAVICLE_LIMIT_RETRACT_DEG)
+            c_clim.max_z = math.radians(CLAVICLE_LIMIT_PROTRACT_DEG)
 
         # Mechanism 2: Upper-Arm Reverse Twist Isolation
         c_loc = pb[f"DEF-upper_arm_twist.01.{side}"].constraints.new("COPY_LOCATION")
@@ -448,7 +548,7 @@ def build_dual_layer_biped_armature(spec: dict, finger_bones: dict | None = None
         c_dt.track_axis = "TRACK_Y"
 
         # Mechanism 3: Forearm 2-Segment Swing & Y Twist Drivers
-        for seg_idx, factor in (("01", 0.45), ("02", 0.85)):
+        for seg_idx, factor in FOREARM_TWIST_DRIVER_FACTORS:
             t_bone = pb[f"DEF-forearm_twist.{seg_idx}.{side}"]
             drv = t_bone.driver_add("rotation_euler", 1).driver
             drv.type = "SCRIPTED"
@@ -472,7 +572,7 @@ def build_dual_layer_biped_armature(spec: dict, finger_bones: dict | None = None
         c_sh_rot.mix_mode = "REPLACE"
         c_sh_rot.target_space = "WORLD"
         c_sh_rot.owner_space = "WORLD"
-        c_sh_rot.influence = 0.50
+        c_sh_rot.influence = SHOULDER_BISECT_INFLUENCE
         drv = sh_b.driver_add("location", 0).driver
         drv.type = "SCRIPTED"
         v_el = drv.variables.new()
@@ -485,7 +585,10 @@ def build_dual_layer_biped_armature(spec: dict, finger_bones: dict | None = None
         t_el.rotation_mode = "XYZ"
         t_el.transform_space = "LOCAL_SPACE"
         sgn_s = "+1.0" if side == "L" else "-1.0"
-        drv.expression = f"{sgn_s} * max(0.0, min(1.0, (abs(clx) - 0.28) / 0.42)) * {shoulder_push_m}"
+        drv.expression = (
+            f"{sgn_s} * max(0.0, min(1.0, (abs(clx) - {SHOULDER_PUSH_RAMP_START_RAD}) / {SHOULDER_PUSH_RAMP_SPAN_RAD}))"
+            f" * {shoulder_push_m}"
+        )
 
         # Mechanism 4B: Elbow Olecranon Push Helper
         eh_b = pb[f"DEF-elbow_helper.{side}"]
@@ -500,7 +603,9 @@ def build_dual_layer_biped_armature(spec: dict, finger_bones: dict | None = None
         t.transform_type = "ROT_X"
         t.rotation_mode = "AUTO"
         t.transform_space = "LOCAL_SPACE"
-        drv.expression = f"max(0.0, min(1.0, (abs(el) - 0.85) / 1.45)) * {elbow_push_m}"
+        drv.expression = (
+            f"max(0.0, min(1.0, (abs(el) - {ELBOW_PUSH_RAMP_START_RAD}) / {ELBOW_PUSH_RAMP_SPAN_RAD})) * {elbow_push_m}"
+        )
 
     for fn in sorted(finger_bones.keys()):
         cf = pb[fn].constraints.new("COPY_ROTATION")
@@ -537,9 +642,9 @@ def build_rom_test_action(arm_obj):
     scene = bpy.context.scene
     prev_active, prev_mode, prev_selected = rc.save_blender_selection_state()
     prev_frame = scene.frame_current
-    scene.render.fps = 60
-    scene.frame_start = 1
-    scene.frame_end = 120
+    scene.render.fps = ROM_TEST_FPS
+    scene.frame_start = ROM_TEST_FRAME_START
+    scene.frame_end = ROM_TEST_FRAME_END
 
     old = bpy.data.actions.get("ROM_Test")
     if old is not None:
@@ -578,48 +683,57 @@ def build_rom_test_action(arm_obj):
         R_loc = R_rest_local.transposed() @ (R_par.transposed() @ R_target)
         b.rotation_euler = R_loc.to_euler("XYZ")
 
+    seg1_span = float(ROM_SEG1_OVERHEAD_END_FR - ROM_TEST_FRAME_START)
+    seg2_span = float(ROM_SEG2_HUG_END_FR - ROM_SEG1_OVERHEAD_END_FR)
+    seg2_stag_span = float(ROM_SEG2_HUG_END_FR - ROM_SEG2_STAGGER_START_FR)
+    seg3_span = float(ROM_SEG3_ELBOW_END_FR - ROM_SEG2_HUG_END_FR)
+    seg4_pos_span = float(ROM_SEG4_TWIST_POS_FR - ROM_SEG3_ELBOW_END_FR)
+    seg4_neg_span = float(ROM_TEST_FRAME_END - ROM_SEG4_TWIST_POS_FR)
+
     try:
-        for fr in range(1, 121):
+        for fr in range(ROM_TEST_FRAME_START, ROM_TEST_FRAME_END + 1):
             scene.frame_set(fr)
             for bn in ctrl_bones:
                 pb[bn].rotation_euler = (0.0, 0.0, 0.0)
             bpy.context.view_layer.update()
 
-            if fr <= 30:
-                k = ss((fr - 1) / 29.0)
+            if fr <= ROM_SEG1_OVERHEAD_END_FR:
+                k = ss((fr - ROM_TEST_FRAME_START) / seg1_span)
                 for side, sgn in (("L", +1.0), ("R", -1.0)):
-                    R_d = Matrix.Rotation(math.radians(-sgn * 105.0 * k), 3, "Y")
+                    R_d = Matrix.Rotation(math.radians(-sgn * ROM_OVERHEAD_RAISE_DEG * k), 3, "Y")
                     set_world_rot_local(pb[f"CTRL-upper_arm.{side}"], R_d)
-            elif fr <= 60:
-                k = ss((fr - 30) / 30.0)
-                k_stag = ss((fr - 46) / 14.0) if fr > 46 else 0.0
+            elif fr <= ROM_SEG2_HUG_END_FR:
+                k = ss((fr - ROM_SEG1_OVERHEAD_END_FR) / seg2_span)
+                k_stag = ss((fr - ROM_SEG2_STAGGER_START_FR) / seg2_stag_span) if fr > ROM_SEG2_STAGGER_START_FR else 0.0
                 for side, sgn in (("L", +1.0), ("R", -1.0)):
-                    base_up = 105.0 * (1.0 - k) + 34.0 * k
-                    ang_up = base_up + (11.0 * k_stag if side == "L" else -11.0 * k_stag)
-                    ang_fw = 76.0 * k + (2.0 * k_stag if side == "L" else -2.0 * k_stag)
-                    elb_fl = -55.0 * k
+                    base_up = ROM_OVERHEAD_RAISE_DEG * (1.0 - k) + ROM_HUG_BASE_UP_DEG * k
+                    ang_up = base_up + (ROM_HUG_STAGGER_UP_DEG * k_stag if side == "L" else -ROM_HUG_STAGGER_UP_DEG * k_stag)
+                    ang_fw = ROM_HUG_BASE_FW_DEG * k + (ROM_HUG_STAGGER_FW_DEG * k_stag if side == "L" else -ROM_HUG_STAGGER_FW_DEG * k_stag)
+                    elb_fl = ROM_HUG_ELBOW_FLEX_DEG * k
                     R_d = Matrix.Rotation(math.radians(-sgn * ang_fw), 3, "Z") @ Matrix.Rotation(math.radians(-sgn * ang_up), 3, "Y")
                     set_world_rot_local(pb[f"CTRL-upper_arm.{side}"], R_d)
                     pb[f"CTRL-forearm.{side}"].rotation_euler = Euler((math.radians(elb_fl), 0.0, 0.0), "XYZ")
-            elif fr <= 90:
-                k = ss((fr - 60) / 30.0)
+            elif fr <= ROM_SEG3_ELBOW_END_FR:
+                k = ss((fr - ROM_SEG2_HUG_END_FR) / seg3_span)
                 for side, sgn in (("L", +1.0), ("R", -1.0)):
-                    start_up = 45.0 if side == "L" else 23.0
-                    start_fw = 78.0 if side == "L" else 74.0
-                    ang_up = start_up * (1.0 - k) + 18.0 * k
-                    ang_fw = start_fw * (1.0 - k) + 12.0 * k
+                    start_up = ROM_HUG_BASE_UP_DEG + (ROM_HUG_STAGGER_UP_DEG if side == "L" else -ROM_HUG_STAGGER_UP_DEG)
+                    start_fw = ROM_HUG_BASE_FW_DEG + (ROM_HUG_STAGGER_FW_DEG if side == "L" else -ROM_HUG_STAGGER_FW_DEG)
+                    ang_up = start_up * (1.0 - k) + ROM_ELBOW_SEG_TARGET_UP_DEG * k
+                    ang_fw = start_fw * (1.0 - k) + ROM_ELBOW_SEG_TARGET_FW_DEG * k
                     R_d = Matrix.Rotation(math.radians(-sgn * ang_fw), 3, "Z") @ Matrix.Rotation(math.radians(-sgn * ang_up), 3, "Y")
                     set_world_rot_local(pb[f"CTRL-upper_arm.{side}"], R_d)
-                    elb_flex = -55.0 * (1.0 - k) - 125.0 * k
+                    elb_flex = ROM_HUG_ELBOW_FLEX_DEG * (1.0 - k) + ROM_ELBOW_EXTREME_FLEX_DEG * k
                     pb[f"CTRL-forearm.{side}"].rotation_euler = Euler((math.radians(elb_flex), 0.0, 0.0), "XYZ")
             else:
-                k1 = ss((fr - 90) / 15.0) if fr <= 105 else 1.0
-                k2 = ss((fr - 105) / 15.0) if fr > 105 else 0.0
-                tw_deg = 90.0 * k1 - 180.0 * k2
+                k1 = ss((fr - ROM_SEG3_ELBOW_END_FR) / seg4_pos_span) if fr <= ROM_SEG4_TWIST_POS_FR else 1.0
+                k2 = ss((fr - ROM_SEG4_TWIST_POS_FR) / seg4_neg_span) if fr > ROM_SEG4_TWIST_POS_FR else 0.0
+                tw_deg = ROM_TWIST_POS_DEG * k1 - ROM_TWIST_SWEEP_DEG * k2
                 for side, sgn in (("L", +1.0), ("R", -1.0)):
-                    R_d = Matrix.Rotation(math.radians(-sgn * 28.0), 3, "Z") @ Matrix.Rotation(math.radians(-sgn * 18.0), 3, "Y")
+                    R_d = Matrix.Rotation(math.radians(-sgn * ROM_TWIST_ARM_FW_DEG), 3, "Z") @ Matrix.Rotation(
+                        math.radians(-sgn * ROM_TWIST_ARM_UP_DEG), 3, "Y"
+                    )
                     set_world_rot_local(pb[f"CTRL-upper_arm.{side}"], R_d)
-                    pb[f"CTRL-forearm.{side}"].rotation_euler = Euler((math.radians(-75.0), 0.0, 0.0), "XYZ")
+                    pb[f"CTRL-forearm.{side}"].rotation_euler = Euler((math.radians(ROM_TWIST_ELBOW_FLEX_DEG), 0.0, 0.0), "XYZ")
                     pb[f"CTRL-hand.{side}"].rotation_euler = Euler((0.0, math.radians(tw_deg * sgn), 0.0), "XYZ")
 
             for bn in ctrl_bones:
@@ -681,23 +795,33 @@ def audit_rom_gate3a(
             if o.type == "MESH" and not o.hide_render and (not mesh_prefix or o.name.startswith(mesh_prefix))
             and any(m.type == "ARMATURE" and m.object == arm_obj for m in o.modifiers)
         ]
-        max_w = int(c.get("max_weights_per_vert", rc.DEFAULT_PURE_LBS_MAX_WEIGHTS))
+        biped_defaults = rc.DEFAULT_GATE3A_CONTRACTS["biped"]
+        max_w = int(c.get("max_weights_per_vert", biped_defaults["max_weights_per_vert"]))
         lbs_res = rc.audit_pure_lbs_meshes(candidate_meshes, arm_obj=arm_obj, max_weights=max_w)
 
         arm_len = max(
-            0.15,
+            MIN_ARM_LEN_M,
             arm_obj.data.bones["DEF-upper_arm.L"].length + arm_obj.data.bones["DEF-forearm.L"].length,
         )
-        clav_asym_max = float(c.get("max_clavicle_asym_deg", 0.25))
-        hand_dz_max_cm = max(0.10, arm_len * 100.0 * float(c.get("max_hand_dz_asym_ratio", 0.005)))
-        elb_tw_max = float(c.get("max_elbow_twist_deg", 0.5))
-        ov_clav_min = float(c.get("min_overhead_clav_deg", 15.0))
-        sh_push_min_cm = max(0.05, arm_len * 100.0 * float(c.get("min_shoulder_push_ratio", 0.002)))
-        eh_push_min_cm = max(0.10, arm_len * 100.0 * float(c.get("min_elbow_push_ratio", 0.008)))
-        tw01_tgt = float(c.get("twist_target_01_deg", 40.5))
-        tw02_tgt = float(c.get("twist_target_02_deg", 76.5))
-        tw_tol = float(c.get("twist_tol_deg", 1.0))
-        ut_drift_max = float(c.get("max_upper_arm_twist_drift_deg", 15.0))
+        clav_asym_max = float(c.get("max_clavicle_asym_deg", biped_defaults["max_clavicle_asym_deg"]))
+        hand_dz_max_cm = max(
+            GATE3A_HAND_DZ_FLOOR_CM,
+            arm_len * METERS_TO_CM * float(c.get("max_hand_dz_asym_ratio", biped_defaults["max_hand_dz_asym_ratio"])),
+        )
+        elb_tw_max = float(c.get("max_elbow_twist_deg", biped_defaults["max_elbow_twist_deg"]))
+        ov_clav_min = float(c.get("min_overhead_clav_deg", biped_defaults["min_overhead_clav_deg"]))
+        sh_push_min_cm = max(
+            GATE3A_SHOULDER_PUSH_FLOOR_CM,
+            arm_len * METERS_TO_CM * float(c.get("min_shoulder_push_ratio", biped_defaults["min_shoulder_push_ratio"])),
+        )
+        eh_push_min_cm = max(
+            GATE3A_ELBOW_PUSH_FLOOR_CM,
+            arm_len * METERS_TO_CM * float(c.get("min_elbow_push_ratio", biped_defaults["min_elbow_push_ratio"])),
+        )
+        tw01_tgt = float(c.get("twist_target_01_deg", biped_defaults["twist_target_01_deg"]))
+        tw02_tgt = float(c.get("twist_target_02_deg", biped_defaults["twist_target_02_deg"]))
+        tw_tol = float(c.get("twist_tol_deg", biped_defaults["twist_tol_deg"]))
+        ut_drift_max = float(c.get("max_upper_arm_twist_drift_deg", biped_defaults["max_upper_arm_twist_drift_deg"]))
 
         metrics: dict = {
             "gate": "Gate-3A_ROM",
@@ -708,7 +832,7 @@ def audit_rom_gate3a(
             "pure_def_tree_ok": pure_def_ok,
             "audited_meshes": lbs_res["meshes_checked"],
             "preserve_volume_all_off": lbs_res["preserve_volume_all_false"],
-            "max_influences_all_le_4": lbs_res["max_weights_per_vert"] <= 4,
+            "max_influences_all_le_4": lbs_res["max_weights_per_vert"] <= rc.DEFAULT_PURE_LBS_MAX_WEIGHTS,
             "max_influences_within_limit": lbs_res["max_weights_per_vert"] <= max_w,
             "max_weights_per_vert": lbs_res["max_weights_per_vert"],
             "pure_lbs": lbs_res,
@@ -727,19 +851,10 @@ def audit_rom_gate3a(
                 pose_local = pbone.matrix
             return (rest_local.inverted() @ pose_local).to_euler("XYZ")
 
-        milestones = [
-            (10, "RAISE_f10"),
-            (29, "OVERHEAD_f29"),
-            (40, "TPOSE_f40"),
-            (55, "CHEST_HUG_f55"),
-            (90, "ELBOW_135"),
-            (105, "TWIST_+90"),
-            (120, "TWIST_-90"),
-        ]
         if (require_meshes or mesh_prefix) and metrics["audited_meshes"] == 0:
             failures.append(f"No rigged meshes matched mesh_prefix={mesh_prefix!r}")
 
-        for fr, lbl in milestones:
+        for fr, lbl in BIPED_ROM_MILESTONES:
             scene.frame_set(fr)
             bpy.context.view_layer.update()
             R_cl = (mw @ pb["DEF-clavicle.L"].matrix).to_3x3()
@@ -757,19 +872,19 @@ def audit_rom_gate3a(
             ft2_l = math.degrees(pb["DEF-forearm_twist.02.L"].rotation_euler.y)
             ft1_r = math.degrees(pb["DEF-forearm_twist.01.R"].rotation_euler.y)
             ft2_r = math.degrees(pb["DEF-forearm_twist.02.R"].rotation_euler.y)
-            sh_push_l = pb["DEF-shoulder_helper.L"].location.x * 100.0
-            sh_push_r = -pb["DEF-shoulder_helper.R"].location.x * 100.0
-            eh_push_l = pb["DEF-elbow_helper.L"].location.y * 100.0
-            eh_push_r = pb["DEF-elbow_helper.R"].location.y * 100.0
+            sh_push_l = pb["DEF-shoulder_helper.L"].location.x * METERS_TO_CM
+            sh_push_r = -pb["DEF-shoulder_helper.R"].location.x * METERS_TO_CM
+            eh_push_l = pb["DEF-elbow_helper.L"].location.y * METERS_TO_CM
+            eh_push_r = pb["DEF-elbow_helper.R"].location.y * METERS_TO_CM
             u_v = ((mw @ pb["DEF-upper_arm.L"].tail) - (mw @ pb["DEF-upper_arm.L"].head)).normalized()
             f_v = ((mw @ pb["DEF-forearm.L"].tail) - (mw @ pb["DEF-forearm.L"].head)).normalized()
             elb_deg = math.degrees(u_v.angle(f_v))
             h_l = mw @ pb["DEF-hand.L"].tail
             h_r = mw @ pb["DEF-hand.R"].tail
-            hand_gap_cm = (h_l - h_r).length * 100.0
-            dz_cm = abs(h_l.z - h_r.z) * 100.0
+            hand_gap_cm = (h_l - h_r).length * METERS_TO_CM
+            dz_cm = abs(h_l.z - h_r.z) * METERS_TO_CM
 
-            if fr in (10, 29, 40):
+            if fr in BIPED_SYMMETRY_FRAMES:
                 if abs(cl_deg - cr_deg) >= clav_asym_max:
                     failures.append(f"f{fr} clavicle L/R asymmetry: {cl_deg:.2f} vs {cr_deg:.2f} deg")
                 if dz_cm >= hand_dz_max_cm:
@@ -837,7 +952,7 @@ def audit_rom_gate3a(
         failures.append(
             f"f29 upper-arm reverse-twist isolation drifted: L={f29['upper_arm_twist_L_deg']} R={f29['upper_arm_twist_R_deg']} deg"
         )
-    if bool(c.get("require_preserve_volume_false", True)) and not metrics["preserve_volume_all_off"]:
+    if bool(c.get("require_preserve_volume_false", biped_defaults["require_preserve_volume_false"])) and not metrics["preserve_volume_all_off"]:
         failures.append("Preserve Volume must be OFF on all armature modifiers (Pure-LBS required)")
     if not metrics["max_influences_within_limit"]:
         failures.append(f"Vertex weight influences exceeded {max_w} on at least one skinned mesh")
@@ -1010,7 +1125,7 @@ def main() -> None:
             registry=registry,
             require_meshes=bool(args.mesh_prefix or bound_n > 0),
         )
-        bpy.context.scene.frame_set(1)
+        bpy.context.scene.frame_set(ROM_TEST_FRAME_START)
 
     if args.profile_out:
         prof = rc.extract_armature_rig_profile(

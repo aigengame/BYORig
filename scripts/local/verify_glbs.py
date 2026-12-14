@@ -19,20 +19,29 @@ import math
 import struct
 from pathlib import Path
 
+# Gate-3B glTF 2.0 binary header & policy constants
+GLB_HEADER_MIN_BYTES = 20  # 12-byte GLB header + 8-byte first chunk header
+GLB_CHUNK_OFFSET_BYTES = 12  # Byte offset where the first GLB chunk header starts
+GLB_VERSION_2 = 2  # Binary glTF 2.0 format version
+GLB_JSON_CHUNK_TYPE = 0x4E4F534A  # ASCII 'JSON' little-endian chunk tag
+DEFAULT_PURE_LBS_MAX_WEIGHTS = 4  # Standard glTF 2.0 4-bone Pure-LBS influence cap (JOINTS_0/WEIGHTS_0)
+DEFAULT_PROP_EXTENT_TOL_RATIO = 0.10  # Default ±10% bounding-box tolerance around weapon_spec.length_m
+PROP_EXTENT_DECIMALS = 4  # Rounding precision for derived prop extent bounds (m)
+
 
 def read_glb_json(path: Path) -> dict:
     data = path.read_bytes()
-    if len(data) < 20:
+    if len(data) < GLB_HEADER_MIN_BYTES:
         raise ValueError(f"File too small to be a valid GLB: {path}")
     magic, version, _length = struct.unpack_from("<4sII", data, 0)
-    if magic != b"glTF" or version != 2:
+    if magic != b"glTF" or version != GLB_VERSION_2:
         raise ValueError(f"Invalid GLB header in {path}: magic={magic!r}, version={version}")
-    chunk_len, chunk_type = struct.unpack_from("<II", data, 12)
-    if chunk_type != 0x4E4F534A:
+    chunk_len, chunk_type = struct.unpack_from("<II", data, GLB_CHUNK_OFFSET_BYTES)
+    if chunk_type != GLB_JSON_CHUNK_TYPE:
         raise ValueError(f"Missing JSON chunk in {path}: chunk_type=0x{chunk_type:08x}")
-    if 20 + chunk_len > len(data):
+    if GLB_HEADER_MIN_BYTES + chunk_len > len(data):
         raise ValueError(f"Truncated JSON chunk in {path}: chunk_len={chunk_len}, file_len={len(data)}")
-    return json.loads(data[20 : 20 + chunk_len].decode("utf-8"))
+    return json.loads(data[GLB_HEADER_MIN_BYTES : GLB_HEADER_MIN_BYTES + chunk_len].decode("utf-8"))
 
 
 def parent_map(gltf: dict) -> dict[int, int]:
@@ -407,7 +416,7 @@ def verify_static_prop(
 
     if not found_pos:
         raise AssertionError(f"Prop GLB {path.name} has no POSITION accessor bounds!")
-    ext = [round(maxs[i] - mins[i], 4) for i in range(3)]
+    ext = [round(maxs[i] - mins[i], PROP_EXTENT_DECIMALS) for i in range(3)]
     max_ext = max(ext)
     if min_max_extent_m is not None and max_ext < min_max_extent_m:
         raise AssertionError(f"Prop {path.name} max extent {max_ext}m < min {min_max_extent_m}m")
@@ -457,7 +466,7 @@ def resolve_contract_from_rig_profile(profile_path: str | Path) -> dict:
     weapon_socket = str(ws.get("weapon_socket") or ec.get("weapon_socket") or "").strip() if weapon_enabled else ""
     weapon_parent = str(ws.get("parent_bone") or "").strip() if weapon_enabled else ""
     def_prefix = str(ec.get("def_prefix") or ctrl_pre.get("finger_def") or "DEF-")
-    max_weights = int(ec.get("pure_lbs_max_weights", 4))
+    max_weights = int(ec.get("pure_lbs_max_weights", DEFAULT_PURE_LBS_MAX_WEIGHTS))
     allow_anims = str(ec.get("animations_importer", "")).strip() == "scene"
     expected_joints = prof.get("deform_bone_count")
 
@@ -470,8 +479,8 @@ def resolve_contract_from_rig_profile(profile_path: str | Path) -> dict:
         length_m = float(raw_len)
         if not math.isfinite(length_m) or length_m <= 0.0:
             raise ValueError(f"weapon_spec.length_m in {p} must be a finite positive number, got {length_m}")
-        min_max_extent_m = round(length_m * 0.9, 4)
-        max_max_extent_m = round(length_m * 1.1, 4)
+        min_max_extent_m = round(length_m * (1.0 - DEFAULT_PROP_EXTENT_TOL_RATIO), PROP_EXTENT_DECIMALS)
+        max_max_extent_m = round(length_m * (1.0 + DEFAULT_PROP_EXTENT_TOL_RATIO), PROP_EXTENT_DECIMALS)
 
     return {
         "def_prefix": def_prefix,
@@ -480,7 +489,7 @@ def resolve_contract_from_rig_profile(profile_path: str | Path) -> dict:
         "require_weapon_socket_track": bool(weapon_enabled and weapon_socket),
         "min_max_extent_m": min_max_extent_m,
         "max_max_extent_m": max_max_extent_m,
-        "require_pure_lbs_4weights": max_weights <= 4,
+        "require_pure_lbs_4weights": max_weights <= DEFAULT_PURE_LBS_MAX_WEIGHTS,
         "allow_animations": allow_anims,
         "expected_joints": int(expected_joints) if expected_joints is not None else None,
     }

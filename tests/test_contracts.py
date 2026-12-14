@@ -1402,3 +1402,69 @@ def test_weapon_rail_bounds_and_numeric_validation() -> None:
         archetype="biped_unarmed",
     )
     assert unarmed["weapon_spec"] == {"enabled": False}
+
+
+def test_stage3_manifest_target_height_and_quadruped_gate3a_defaults(tmp_path: Path) -> None:
+    """Issue #38 Slice 2: AssetManifest target_height_m fail-closed + public validator + quadruped helper ratio SSOT."""
+    # 1. All bundled example manifests declare valid positive target_height_m
+    for m_path in (
+        REPO_ROOT / "configs/manifests/biped_character.example.json",
+        REPO_ROOT / "configs/manifests/prop_or_creature.example.json",
+    ):
+        data = json.loads(m_path.read_text(encoding="utf-8"))
+        for job in data["jobs"]:
+            h_rc = rc.validate_manifest_target_height_m(job)
+            h_rm = rm3d.validate_manifest_target_height_m(job)
+            assert h_rc == h_rm == float(job["target_height_m"])
+            assert h_rc > 0.0
+
+    # 2. Fail-closed on missing/null/non-positive/bool/non-finite target_height_m in BOTH validators & audit_glb
+    for bad_job in (
+        {"name": "no_height", "asset_role": "body"},
+        {"name": "null_height", "asset_role": "prop", "target_height_m": None},
+        {"name": "zero_height", "asset_role": "prop", "target_height_m": 0.0},
+        {"name": "neg_height", "asset_role": "body", "target_height_m": -1.8},
+        {"name": "bool_height", "asset_role": "body", "target_height_m": True},
+        {"name": "str_height", "asset_role": "body", "target_height_m": "1.80"},
+        {"name": "nan_height", "asset_role": "creature", "target_height_m": float("nan")},
+        {"name": "inf_height", "asset_role": "garment", "target_height_m": float("inf")},
+    ):
+        with pytest.raises(ValueError):
+            rc.validate_manifest_target_height_m(bad_job)
+        with pytest.raises(ValueError):
+            rm3d.validate_manifest_target_height_m(bad_job)
+
+    dummy_glb = tmp_path / "dummy.glb"
+    for bad_h in (0.0, -0.5, True, False, "1.0", float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="target_height_m"):
+            rm3d.audit_glb(dummy_glb, asset_role="prop", target_height_m=bad_h)  # type: ignore[arg-type]
+
+    # 3. Public rc.validate_finite_float contract
+    assert rc.validate_finite_float(-2.5, "x") == -2.5
+    assert rc.validate_finite_float(1.25, "x", positive=True) == 1.25
+    for bad_val, pos in ((0.0, True), (-1.0, True), (True, False), (False, True), ("1.0", False), (float("nan"), False)):
+        with pytest.raises(ValueError):
+            rc.validate_finite_float(bad_val, "x", positive=pos)
+
+    # 4. Quadruped Gate-3A SSOT contract includes dimensionless helper segment ratios
+    q_defaults = rc.DEFAULT_GATE3A_CONTRACTS["quadruped"]
+    for key in ("min_elbow_helper_seg_ratio", "min_stifle_helper_seg_ratio", "min_hock_helper_seg_ratio"):
+        assert key in q_defaults
+        assert 0.0 < float(q_defaults[key]) < 0.1
+
+    # 5. verify_glbs DEFAULT_PROP_EXTENT_TOL_RATIO matches RigProfile derivation
+    import verify_glbs as vg
+
+    prof_p = tmp_path / "tol_prof.json"
+    prof_p.write_text(
+        json.dumps(
+            {
+                "name": "tol_test",
+                "weapon_spec": {"enabled": True, "length_m": 2.0},
+            }
+        ),
+        encoding="utf-8",
+    )
+    derived = vg.resolve_contract_from_rig_profile(prof_p)
+    assert derived["min_max_extent_m"] == round(2.0 * (1.0 - vg.DEFAULT_PROP_EXTENT_TOL_RATIO), vg.PROP_EXTENT_DECIMALS)
+    assert derived["max_max_extent_m"] == round(2.0 * (1.0 + vg.DEFAULT_PROP_EXTENT_TOL_RATIO), vg.PROP_EXTENT_DECIMALS)

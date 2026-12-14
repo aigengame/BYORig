@@ -162,6 +162,9 @@ DEFAULT_GATE3A_CONTRACTS: dict[str, dict[str, Any]] = {
         "min_elbow_flex_deg": 12.0,
         "min_stifle_flex_deg": 12.0,
         "min_hock_flex_deg": 8.0,
+        "min_elbow_helper_seg_ratio": 0.005,
+        "min_stifle_helper_seg_ratio": 0.005,
+        "min_hock_helper_seg_ratio": 0.0035,
         "min_tail_disp_ratio": 0.08,
         "min_jaw_deg": 15.0,
         "min_ear_deg": 10.0,
@@ -180,7 +183,7 @@ def mirror_x(pt: Sequence[float]) -> tuple[float, float, float]:
     return (-float(pt[0]), float(pt[1]), float(pt[2]))
 
 
-def _validate_finite_float(val: Any, field_name: str, *, positive: bool = False) -> float:
+def validate_finite_float(val: Any, field_name: str, *, positive: bool = False) -> float:
     """Validate that `val` is a finite non-boolean numeric value (optionally strictly positive)."""
     if isinstance(val, bool) or not isinstance(val, (int, float)):
         qualifier = "positive " if positive else ""
@@ -205,9 +208,9 @@ def _validate_vec3_finite(val: Any, field_name: str) -> tuple[float, float, floa
     if not isinstance(val, (list, tuple)) or len(val) != 3:
         raise ValueError(f"{field_name} must be a 3-element [x, y, z] sequence of finite numbers, got {val!r}")
     return (
-        _validate_finite_float(val[0], f"{field_name}[0]"),
-        _validate_finite_float(val[1], f"{field_name}[1]"),
-        _validate_finite_float(val[2], f"{field_name}[2]"),
+        validate_finite_float(val[0], f"{field_name}[0]"),
+        validate_finite_float(val[1], f"{field_name}[1]"),
+        validate_finite_float(val[2], f"{field_name}[2]"),
     )
 
 
@@ -239,10 +242,10 @@ def resolve_weapon_rail_bounds(ws: Any, *, source: str = "") -> tuple[float, flo
     Supplying both keys or explicit `null` fails closed.
     """
     ws_clean = validate_weapon_spec_keys(ws, source=source)
-    length_m = _validate_finite_float(
+    length_m = validate_finite_float(
         _require_weapon_field(ws_clean, "length_m", source=source), "weapon_spec.length_m", positive=True
     )
-    grip_l_off = _validate_finite_float(
+    grip_l_off = validate_finite_float(
         _require_weapon_field(ws_clean, "grip_l_rest_offset_y", source=source),
         "weapon_spec.grip_l_rest_offset_y",
         positive=False,
@@ -260,11 +263,11 @@ def resolve_weapon_rail_bounds(ws: Any, *, source: str = "") -> tuple[float, flo
             raise ValueError(
                 f"weapon_spec.rail_bounds_y must be a 2-element [min_m, max_m] sequence, got {raw_bounds!r}"
             )
-        min_m = _validate_finite_float(raw_bounds[0], "weapon_spec.rail_bounds_y[0]")
-        max_m = _validate_finite_float(raw_bounds[1], "weapon_spec.rail_bounds_y[1]")
+        min_m = validate_finite_float(raw_bounds[0], "weapon_spec.rail_bounds_y[0]")
+        max_m = validate_finite_float(raw_bounds[1], "weapon_spec.rail_bounds_y[1]")
     else:
         if has_ratio:
-            ratio = _validate_finite_float(ws_clean["rail_slide_ratio"], "weapon_spec.rail_slide_ratio", positive=True)
+            ratio = validate_finite_float(ws_clean["rail_slide_ratio"], "weapon_spec.rail_slide_ratio", positive=True)
             if ratio > MAX_WEAPON_RAIL_SLIDE_RATIO:
                 raise ValueError(
                     f"weapon_spec.rail_slide_ratio must lie in (0.0, {MAX_WEAPON_RAIL_SLIDE_RATIO}], got {ratio}."
@@ -302,15 +305,15 @@ def resolve_weapon_rail_bounds(ws: Any, *, source: str = "") -> tuple[float, flo
 def resolve_armed_weapon_spec(ws: Any, *, source: str = "") -> dict[str, Any]:
     """Validate and resolve the shared armed `weapon_spec` scalars and `rail_bounds_y` once."""
     ws_clean = validate_weapon_spec_keys(ws, source=source)
-    length_m = _validate_finite_float(
+    length_m = validate_finite_float(
         _require_weapon_field(ws_clean, "length_m", source=source), "weapon_spec.length_m", positive=True
     )
-    grip_radius_m = _validate_finite_float(
+    grip_radius_m = validate_finite_float(
         _require_weapon_field(ws_clean, "grip_radius_m", source=source),
         "weapon_spec.grip_radius_m",
         positive=True,
     )
-    grip_l_rest_offset_y = _validate_finite_float(
+    grip_l_rest_offset_y = validate_finite_float(
         _require_weapon_field(ws_clean, "grip_l_rest_offset_y", source=source),
         "weapon_spec.grip_l_rest_offset_y",
         positive=False,
@@ -337,11 +340,11 @@ def compute_grip_local_y_bounds(
         raise ValueError(
             f"rail_bounds_y must be a 2-element [min_m, max_m] sequence, got {rail_bounds_y!r}"
         )
-    rail_min_m = _validate_finite_float(rail_bounds_y[0], "rail_bounds_y[0]")
-    rail_max_m = _validate_finite_float(rail_bounds_y[1], "rail_bounds_y[1]")
+    rail_min_m = validate_finite_float(rail_bounds_y[0], "rail_bounds_y[0]")
+    rail_max_m = validate_finite_float(rail_bounds_y[1], "rail_bounds_y[1]")
     if not (rail_min_m < rail_max_m):
         raise ValueError(f"rail_bounds_y must satisfy min_m < max_m, got [{rail_min_m}, {rail_max_m}].")
-    clean_off = _validate_finite_float(rest_offset_y, "rest_offset_y")
+    clean_off = validate_finite_float(rest_offset_y, "rest_offset_y")
     lo = round(rail_min_m - clean_off, WEAPON_RAIL_LOCAL_DECIMALS)
     hi = round(rail_max_m - clean_off, WEAPON_RAIL_LOCAL_DECIMALS)
     if not (math.isfinite(lo) and math.isfinite(hi)):
@@ -939,6 +942,19 @@ def validate_manifest_asset_role(job: dict[str, Any], *, default: str = "prop") 
             f"expected one of {VALID_ASSET_ROLES}."
         )
     return role
+
+
+def validate_manifest_target_height_m(job: dict[str, Any]) -> float:
+    """Require an explicit finite positive non-bool `target_height_m` on every AssetManifest job."""
+    job_name = job.get("name", "<unnamed>")
+    if "target_height_m" not in job or job["target_height_m"] is None:
+        raise ValueError(
+            f"Missing required field 'target_height_m' in AssetManifest job {job_name!r} "
+            "(asset-instance dimensions must be explicitly configured; zero code fallback)."
+        )
+    return validate_finite_float(
+        job["target_height_m"], f"AssetManifest job {job_name!r} target_height_m", positive=True
+    )
 
 
 def save_blender_selection_state():

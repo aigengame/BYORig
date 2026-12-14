@@ -840,3 +840,101 @@ def test_cycles_cpu_emit_bake_orm_and_raw_glb_geometry_audit(blender_bin: str, t
     assert "ci_prop" in audit_data
     assert audit_data["ci_prop"]["tris"] > 0
     assert max(audit_data["ci_prop"]["extents_m"]) == pytest.approx(1.0, abs=0.05)
+
+    # 3. Fail-closed checks for audit_raw_glbs.py (Issue #38 Slice 2):
+    #    (a) --glb without --target-height must fail closed
+    fail_no_h = _run_blender(
+        blender_bin,
+        [
+            "-P",
+            str(SCRIPTS_LOCAL / "audit_raw_glbs.py"),
+            "--",
+            "--glb",
+            str(prop_glb),
+            "--name",
+            "ci_prop",
+            "--asset-role",
+            "prop",
+            "--out-dir",
+            str(tmp_path / "fail_no_h"),
+            "--no-render",
+        ],
+        check=False,
+    )
+    assert fail_no_h.returncode != 0
+    assert "--target-height" in (fail_no_h.stdout + fail_no_h.stderr)
+
+    #    (b) --manifest combined with --target-height must fail closed
+    raw_dir = tmp_path / "raw_manifest_dir"
+    raw_dir.mkdir()
+    (raw_dir / "ci_prop.glb").write_bytes(prop_glb.read_bytes())
+    valid_manifest = tmp_path / "valid_manifest.json"
+    valid_manifest.write_text(
+        json.dumps({"jobs": [{"name": "ci_prop", "asset_role": "prop", "target_height_m": 1.2}]}),
+        encoding="utf-8",
+    )
+    fail_conflict = _run_blender(
+        blender_bin,
+        [
+            "-P",
+            str(SCRIPTS_LOCAL / "audit_raw_glbs.py"),
+            "--",
+            "--manifest",
+            str(valid_manifest),
+            "--raw-dir",
+            str(raw_dir),
+            "--target-height",
+            "1.0",
+            "--out-dir",
+            str(tmp_path / "fail_conflict"),
+            "--no-render",
+        ],
+        check=False,
+    )
+    assert fail_conflict.returncode != 0
+    assert "--target-height" in (fail_conflict.stdout + fail_conflict.stderr)
+
+    #    (c) --manifest missing target_height_m must fail closed
+    bad_manifest = tmp_path / "missing_h_manifest.json"
+    bad_manifest.write_text(
+        json.dumps({"jobs": [{"name": "ci_prop", "asset_role": "prop"}]}),
+        encoding="utf-8",
+    )
+    fail_missing_m = _run_blender(
+        blender_bin,
+        [
+            "-P",
+            str(SCRIPTS_LOCAL / "audit_raw_glbs.py"),
+            "--",
+            "--manifest",
+            str(bad_manifest),
+            "--raw-dir",
+            str(raw_dir),
+            "--out-dir",
+            str(tmp_path / "fail_missing_m"),
+            "--no-render",
+        ],
+        check=False,
+    )
+    assert fail_missing_m.returncode != 0
+    assert "target_height_m" in (fail_missing_m.stdout + fail_missing_m.stderr)
+
+    #    (d) Valid --manifest reads target_height_m cleanly without --target-height
+    manifest_audit_dir = tmp_path / "manifest_audit"
+    _run_blender(
+        blender_bin,
+        [
+            "-P",
+            str(SCRIPTS_LOCAL / "audit_raw_glbs.py"),
+            "--",
+            "--manifest",
+            str(valid_manifest),
+            "--raw-dir",
+            str(raw_dir),
+            "--out-dir",
+            str(manifest_audit_dir),
+            "--no-render",
+        ],
+    )
+    m_audit_data = json.loads((manifest_audit_dir / "gate2_blender_audit.json").read_text(encoding="utf-8"))
+    assert max(m_audit_data["ci_prop"]["extents_m"]) == pytest.approx(1.2, abs=0.05)

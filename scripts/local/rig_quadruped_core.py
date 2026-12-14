@@ -40,6 +40,58 @@ import audit_topology as topo_mod  # noqa: E402
 import rig_contract as rc  # noqa: E402
 from build_quadruped_cage import _sample_polyline  # noqa: E402
 
+# Quadruped metarig, Pure-LBS anti-collapse helper, and Gate-3A `ROM_Test` constants (asset-independent)
+MIN_EDIT_BONE_LEN_M = 1e-4  # Minimum non-degenerate Blender EditBone length (m)
+FALLBACK_EDIT_BONE_LEN_M = 0.05  # Fallback -Y tail offset (m) if head == tail
+PELVIS_HEAD_X_RATIO = 0.45  # Medial pelvis bone head X fraction of hip_l.x
+MIN_TORSO_LEN_M = 0.2  # Lower bound (m) on torso span for fallback DEF-root sizing
+FALLBACK_ROOT_LEN_RATIO = 0.22  # Fallback DEF-root length relative to torso span when Rigify root is absent
+MIN_LIMB_SEG_LEN_M = 0.05  # Lower bound (m) on limb segment length for helper sizing
+JOINT_HELPER_OFF_RATIO = 0.14  # Anti-collapse joint helper apex offset relative to limb segment length
+JOINT_HELPER_LEN_RATIO = 0.18  # Anti-collapse joint helper display length relative to limb segment length
+JOINT_HELPER_PUSH_GAIN_RATIO = 0.085  # Helper push gain (m/rad) relative to segment length (~2.5 cm/rad on 0.30 m)
+
+# Standardized 120-frame Gate-3A Quadruped `ROM_Test` timeline, pose deltas, and metric floors
+METERS_TO_CM = 100.0  # Metric unit conversion (m -> cm)
+ROM_TEST_FPS = 60  # Standardized Gate-3A ROM evaluation frame rate
+ROM_TEST_FRAME_START = 1  # Gate-3A ROM first frame (rest stance)
+ROM_TEST_FRAME_END = 120  # Gate-3A ROM last frame (final rest return)
+ROM_FRAME_POUNCE = 25  # Pounce arch milestone frame
+ROM_FRAME_REST_1 = 35  # Return-to-rest frame after pounce
+ROM_FRAME_CROUCH = 50  # Deep gallop crouch milestone frame
+ROM_FRAME_REST_2 = 65  # Return-to-rest frame after crouch
+ROM_FRAME_TAIL = 78  # Lateral spine sway + tail whip milestone frame
+ROM_FRAME_REST_3 = 95  # Return-to-rest frame after tail whip
+ROM_FRAME_ROAR = 110  # Jaw open + ear swivel milestone frame
+ROM_CROUCH_DROP_RATIO = 0.34  # Gallop crouch torso drop relative to min(fore_len, hind_len)
+ROM_PAW_REACH_FWD_RATIO = 0.16  # Pounce forepaw forward reach relative to fore_len
+ROM_PAW_REACH_LIFT_RATIO = 0.25  # Pounce forepaw upward lift relative to reach_fwd
+ROM_POUNCE_CHEST_PITCH_DEG = -14.0  # Pounce arch chest pitch delta (deg)
+ROM_POUNCE_HIPS_PITCH_DEG = 12.0  # Pounce arch hips pitch delta (deg)
+ROM_POUNCE_NECK_PITCH_DEG = 14.0  # Pounce arch neck counter-pitch delta (deg)
+ROM_POUNCE_SHOULDER_PITCH_DEG = -12.0  # Pounce arch scapula protraction delta (deg)
+ROM_SWAY_SPINE1_YAW_DEG = 16.0  # Lateral spine sway yaw on spine_fk.001 (deg)
+ROM_SWAY_SPINE2_YAW_DEG = 14.0  # Lateral spine sway yaw on spine_fk.002 (deg)
+ROM_SWAY_HEAD_YAW_DEG = -18.0  # Lateral head counter-yaw during spine sway (deg)
+ROM_TAIL_PROX_YAW_DEG = 24.0  # Proximal tail whip yaw angle (deg)
+ROM_TAIL_DIST_YAW_DEG = -18.0  # Distal tail counter-whip yaw angle (deg)
+ROM_ROAR_HEAD_PITCH_DEG = -10.0  # Roar head pitch delta (deg)
+ROM_ROAR_JAW_OPEN_DEG = 32.0  # Roar jaw opening pitch delta (deg)
+ROM_ROAR_EAR_PITCH_DEG = -24.0  # Roar ear flatten/swivel pitch delta (deg)
+QUADRUPED_ROM_MILESTONES: tuple[tuple[int, str], ...] = (
+    (ROM_TEST_FRAME_START, "REST_f001"),
+    (ROM_FRAME_POUNCE, "POUNCE_ARCH"),
+    (ROM_FRAME_CROUCH, "GALLOP_CROUCH"),
+    (ROM_FRAME_TAIL, "LATERAL_TAIL"),
+    (ROM_FRAME_ROAR, "ROAR_EARS"),
+)
+IK_STRETCH_ZERO_EPS = 1e-5  # Tolerance verifying IK_Stretch == 0.0 on all 4 limbs
+MIN_SEG_AUDIT_LEN_M = 1e-3  # Lower bound (m) on rest segment length during Gate-3A audit
+GATE3A_REST_HEAD_FLOOR_CM = 0.25  # Minimum f001 rest-vs-eval head drift tolerance (cm)
+GATE3A_PAW_DZ_FLOOR_CM = 0.05  # Minimum symmetric paw height asymmetry tolerance (cm)
+GATE3A_HELPER_PUSH_FLOOR_CM = 0.01  # Minimum joint helper push activation floor (cm)
+GATE3A_TAIL_DISP_FLOOR_CM = 0.2  # Minimum tail tip displacement floor (cm)
+
 
 def ensure_rigify_enabled() -> None:
     """Enable Blender 5.2 LTS built-in `rigify` add-on safely under `--factory-startup -b`."""
@@ -77,8 +129,8 @@ def build_quadruped_metarig(spec: dict):
         b = eb.new(name)
         b.head = head.copy()
         b.tail = tail.copy()
-        if (b.tail - b.head).length < 1e-4:
-            b.tail = b.head + Vector((0.0, -0.05, 0.0))
+        if (b.tail - b.head).length < MIN_EDIT_BONE_LEN_M:
+            b.tail = b.head + Vector((0.0, -FALLBACK_EDIT_BONE_LEN_M, 0.0))
         if parent is not None:
             b.parent = eb[parent]
             b.use_connect = connect
@@ -126,7 +178,7 @@ def build_quadruped_metarig(spec: dict):
         mk(f"f_toe.{side}", fp, ft, "Front Legs", f"hand.{side}", True)
 
         hp, st, hk, rp, rt = (_mir_x(lm[k], sgn) for k in ("hip_l", "stifle_l", "hock_l", "hind_paw_l", "hind_toe_l"))
-        pv_head = Vector((hp.x * 0.45, lm["hips"].y, lm["hips"].z))
+        pv_head = Vector((hp.x * PELVIS_HEAD_X_RATIO, lm["hips"].y, lm["hips"].z))
         mk(f"pelvis.{side}", pv_head, hp, "Rear Legs", "spine", False)
         mk(f"thigh.{side}", hp, st, "Rear Legs", f"pelvis.{side}", False)
         mk(f"shin.{side}", st, hk, "Rear Legs", f"thigh.{side}", True)
@@ -230,7 +282,7 @@ def postprocess_quadruped_rig(rig, spec: dict) -> dict:
     """Convert raw Rigify output into a 100% Pure-DEF, Pure-LBS game-ready quadruped armature."""
     lm = {k: Vector(v) for k, v in spec["landmarks"].items()}
     stance = spec["stance"]
-    torso_len = max(0.2, (lm["hips"] - lm["chest_front"]).length)
+    torso_len = max(MIN_TORSO_LEN_M, (lm["hips"] - lm["chest_front"]).length)
     root_z = lm.get("root_head", Vector((0.0, 0.0, 0.0))).z
 
     bpy.ops.object.select_all(action="DESELECT")
@@ -262,7 +314,7 @@ def postprocess_quadruped_rig(rig, spec: dict) -> dict:
         def_root.roll = eb["root"].roll
     else:
         def_root.head = Vector((0.0, 0.0, root_z))
-        def_root.tail = Vector((0.0, torso_len * 0.22, root_z))
+        def_root.tail = Vector((0.0, torso_len * FALLBACK_ROOT_LEN_RATIO, root_z))
     def_root.use_deform = True
     def_root.parent = None
     if "DEF" in rig.data.collections:
@@ -274,9 +326,9 @@ def postprocess_quadruped_rig(rig, spec: dict) -> dict:
 
     # Inject Pure-LBS anti-collapse joint push helper bones (proportional to limb length)
     helper_specs: list[tuple[str, str, str, str, Vector, Vector, float]] = []
-    fore_seg = max(0.05, (lm["elbow_l"] - lm["shoulder_l"]).length)
-    hind_seg = max(0.05, (lm["stifle_l"] - lm["hip_l"]).length)
-    hock_seg = max(0.05, (lm["hock_l"] - lm["stifle_l"]).length)
+    fore_seg = max(MIN_LIMB_SEG_LEN_M, (lm["elbow_l"] - lm["shoulder_l"]).length)
+    hind_seg = max(MIN_LIMB_SEG_LEN_M, (lm["stifle_l"] - lm["hip_l"]).length)
+    hock_seg = max(MIN_LIMB_SEG_LEN_M, (lm["hock_l"] - lm["stifle_l"]).length)
 
     for side, sgn in (("L", +1.0), ("R", -1.0)):
         el = _mir_x(lm["elbow_l"], sgn)
@@ -291,7 +343,7 @@ def postprocess_quadruped_rig(rig, spec: dict) -> dict:
             el_dist,
             el_prox,
             el_dist,
-            el + Vector((0.0, fore_seg * 0.14, 0.0)),
+            el + Vector((0.0, fore_seg * JOINT_HELPER_OFF_RATIO, 0.0)),
             Vector((0.0, 1.0, 0.0)),
             fore_seg,
         ))
@@ -304,7 +356,7 @@ def postprocess_quadruped_rig(rig, spec: dict) -> dict:
             st_dist,
             st_prox,
             st_dist,
-            st + Vector((0.0, -hind_seg * 0.14, 0.0)),
+            st + Vector((0.0, -hind_seg * JOINT_HELPER_OFF_RATIO, 0.0)),
             Vector((0.0, -1.0, 0.0)),
             hind_seg,
         ))
@@ -318,7 +370,7 @@ def postprocess_quadruped_rig(rig, spec: dict) -> dict:
                 hk_dist,
                 hk_prox,
                 hk_dist,
-                hk + Vector((0.0, hock_seg * 0.14, 0.0)),
+                hk + Vector((0.0, hock_seg * JOINT_HELPER_OFF_RATIO, 0.0)),
                 Vector((0.0, 1.0, 0.0)),
                 hock_seg,
             ))
@@ -326,7 +378,7 @@ def postprocess_quadruped_rig(rig, spec: dict) -> dict:
     for hname, par_name, _, _, head_pt, push_dir, seg_len in helper_specs:
         hb = eb.new(hname)
         hb.head = head_pt.copy()
-        hb.tail = head_pt + push_dir.normalized() * (seg_len * 0.18)
+        hb.tail = head_pt + push_dir.normalized() * (seg_len * JOINT_HELPER_LEN_RATIO)
         hb.use_deform = True
         hb.parent = eb[par_name]
         hb.use_connect = False
@@ -373,7 +425,7 @@ def postprocess_quadruped_rig(rig, spec: dict) -> dict:
         q1 = pb[prox_bn].matrix.to_3x3().normalized().to_quaternion()
         q2 = pb[dist_bn].matrix.to_3x3().normalized().to_quaternion()
         rest_ang = q1.rotation_difference(q2).angle
-        push_gain = seg_len * 0.085  # proportional: ~2.5 cm push per 1 rad (~57 deg) extra flexion on a 0.30 m segment
+        push_gain = seg_len * JOINT_HELPER_PUSH_GAIN_RATIO
         _add_rot_diff_push_driver(rig, hname, prox_bn, dist_bn, rest_ang, push_gain)
         helper_names.append(hname)
 
@@ -451,8 +503,8 @@ def build_quadruped_rom_action(rig, spec: dict):
     lm = {k: Vector(v) for k, v in spec["landmarks"].items()}
     fore_len = (lm["elbow_l"] - lm["shoulder_l"]).length + (lm["wrist_l"] - lm["elbow_l"]).length
     hind_len = (lm["stifle_l"] - lm["hip_l"]).length + (lm["hock_l"] - lm["stifle_l"]).length
-    crouch_drop = min(fore_len, hind_len) * 0.34
-    reach_fwd = fore_len * 0.16
+    crouch_drop = min(fore_len, hind_len) * ROM_CROUCH_DROP_RATIO
+    reach_fwd = fore_len * ROM_PAW_REACH_FWD_RATIO
 
     prev_active, prev_mode, prev_selected = rc.save_blender_selection_state()
     prev_frame = bpy.context.scene.frame_current
@@ -520,26 +572,26 @@ def build_quadruped_rom_action(rig, spec: dict):
 
         # Frame 1: Neutral rest stance
         _reset_pose()
-        _kf_all(1)
+        _kf_all(ROM_TEST_FRAME_START)
 
         # Frame 25: Pounce arch (chest pitch + scapula protraction + slight forepaw reach)
         _reset_pose()
         if "chest" in pb:
-            pb["chest"].rotation_euler = Euler((math.radians(-14.0), 0.0, 0.0), "XYZ")
+            pb["chest"].rotation_euler = Euler((math.radians(ROM_POUNCE_CHEST_PITCH_DEG), 0.0, 0.0), "XYZ")
         if "hips" in pb:
-            pb["hips"].rotation_euler = Euler((math.radians(12.0), 0.0, 0.0), "XYZ")
+            pb["hips"].rotation_euler = Euler((math.radians(ROM_POUNCE_HIPS_PITCH_DEG), 0.0, 0.0), "XYZ")
         if "neck" in pb:
-            pb["neck"].rotation_euler = Euler((math.radians(14.0), 0.0, 0.0), "XYZ")
+            pb["neck"].rotation_euler = Euler((math.radians(ROM_POUNCE_NECK_PITCH_DEG), 0.0, 0.0), "XYZ")
         for side in ("L", "R"):
             if f"shoulder.{side}" in pb:
-                pb[f"shoulder.{side}"].rotation_euler = Euler((math.radians(-12.0), 0.0, 0.0), "XYZ")
+                pb[f"shoulder.{side}"].rotation_euler = Euler((math.radians(ROM_POUNCE_SHOULDER_PITCH_DEG), 0.0, 0.0), "XYZ")
             if f"hand_ik.{side}" in pb:
-                pb[f"hand_ik.{side}"].location = Vector((0.0, -reach_fwd, reach_fwd * 0.25))
-        _kf_all(25)
+                pb[f"hand_ik.{side}"].location = Vector((0.0, -reach_fwd, reach_fwd * ROM_PAW_REACH_LIFT_RATIO))
+        _kf_all(ROM_FRAME_POUNCE)
 
         # Frame 35: Return to rest
         _reset_pose()
-        _kf_all(35)
+        _kf_all(ROM_FRAME_REST_1)
 
         # Frame 50: Deep gallop crouch (drop torso in world -Z via torso bone local space while paws stay planted!)
         _reset_pose()
@@ -547,47 +599,47 @@ def build_quadruped_rom_action(rig, spec: dict):
             # Convert world (0, 0, -crouch_drop) into torso bone local space cleanly
             torso_mat_inv = rig.data.bones["torso"].matrix_local.to_3x3().inverted()
             pb["torso"].location = torso_mat_inv @ Vector((0.0, 0.0, -crouch_drop))
-        _kf_all(50)
+        _kf_all(ROM_FRAME_CROUCH)
 
         # Frame 65: Return to rest
         _reset_pose()
-        _kf_all(65)
+        _kf_all(ROM_FRAME_REST_2)
 
         # Frame 78: Lateral spine sway + sinusoidal tail whip
         _reset_pose()
         if "spine_fk.001" in pb:
-            pb["spine_fk.001"].rotation_euler = Euler((0.0, 0.0, math.radians(16.0)), "XYZ")
+            pb["spine_fk.001"].rotation_euler = Euler((0.0, 0.0, math.radians(ROM_SWAY_SPINE1_YAW_DEG)), "XYZ")
         if "spine_fk.002" in pb:
-            pb["spine_fk.002"].rotation_euler = Euler((0.0, 0.0, math.radians(14.0)), "XYZ")
+            pb["spine_fk.002"].rotation_euler = Euler((0.0, 0.0, math.radians(ROM_SWAY_SPINE2_YAW_DEG)), "XYZ")
         if "head" in pb:
-            pb["head"].rotation_euler = Euler((0.0, 0.0, math.radians(-18.0)), "XYZ")
+            pb["head"].rotation_euler = Euler((0.0, 0.0, math.radians(ROM_SWAY_HEAD_YAW_DEG)), "XYZ")
         for idx, tbn in enumerate(tail_ctrls):
-            ang = math.radians(24.0 if idx < max(1, len(tail_ctrls) // 2) else -18.0)
+            ang = math.radians(ROM_TAIL_PROX_YAW_DEG if idx < max(1, len(tail_ctrls) // 2) else ROM_TAIL_DIST_YAW_DEG)
             pb[tbn].rotation_euler = Euler((0.0, 0.0, ang), "XYZ")
-        _kf_all(78)
+        _kf_all(ROM_FRAME_TAIL)
 
         # Frame 95: Return to rest
         _reset_pose()
-        _kf_all(95)
+        _kf_all(ROM_FRAME_REST_3)
 
         # Frame 110: Roar (jaw open) + ear swivel/flatten (when optional bones are present)
         _reset_pose()
         if "head" in pb:
-            pb["head"].rotation_euler = Euler((math.radians(-10.0), 0.0, 0.0), "XYZ")
+            pb["head"].rotation_euler = Euler((math.radians(ROM_ROAR_HEAD_PITCH_DEG), 0.0, 0.0), "XYZ")
         if "jaw" in pb:
-            pb["jaw"].rotation_euler = Euler((math.radians(32.0), 0.0, 0.0), "XYZ")
+            pb["jaw"].rotation_euler = Euler((math.radians(ROM_ROAR_JAW_OPEN_DEG), 0.0, 0.0), "XYZ")
         for side in ("L", "R"):
             if f"ear.{side}" in pb:
-                pb[f"ear.{side}"].rotation_euler = Euler((math.radians(-24.0), 0.0, 0.0), "XYZ")
-        _kf_all(110)
+                pb[f"ear.{side}"].rotation_euler = Euler((math.radians(ROM_ROAR_EAR_PITCH_DEG), 0.0, 0.0), "XYZ")
+        _kf_all(ROM_FRAME_ROAR)
 
         # Frame 120: Final rest return
         _reset_pose()
-        _kf_all(120)
+        _kf_all(ROM_TEST_FRAME_END)
 
-        bpy.context.scene.render.fps = 60
-        bpy.context.scene.frame_start = 1
-        bpy.context.scene.frame_end = 120
+        bpy.context.scene.render.fps = ROM_TEST_FPS
+        bpy.context.scene.frame_start = ROM_TEST_FRAME_START
+        bpy.context.scene.frame_end = ROM_TEST_FRAME_END
     finally:
         bpy.context.scene.frame_set(prev_frame)
         rc.restore_blender_selection_state(prev_active, prev_mode, prev_selected)
@@ -635,7 +687,7 @@ def audit_quadruped_rom_gate3a(
     # 2. IK_Stretch == 0.0 and bbone_segments == 1 checks
     ik_stretch_all_zero = True
     for ctrl in ("upper_arm_parent.L", "upper_arm_parent.R", "thigh_parent.L", "thigh_parent.R"):
-        if ctrl in pb and abs(float(pb[ctrl].get("IK_Stretch", 0.0))) > 1e-5:
+        if ctrl in pb and abs(float(pb[ctrl].get("IK_Stretch", 0.0))) > IK_STRETCH_ZERO_EPS:
             ik_stretch_all_zero = False
             failures.append(f"{ctrl} IK_Stretch is non-zero ({pb[ctrl]['IK_Stretch']})")
 
@@ -644,21 +696,22 @@ def audit_quadruped_rom_gate3a(
         failures.append("At least one DEF-* bone has bbone_segments != 1 (breaks Pure-LBS WYSIWYG parity)")
 
     # 3. Skinned mesh Pure-LBS modifier + <=max_w deform weight influences audit (shared primitive)
+    quad_defaults = rc.DEFAULT_GATE3A_CONTRACTS["quadruped"]
     def_names = {b.name for b in rig.data.bones if b.use_deform}
     candidate_meshes = [
         o for o in bpy.data.objects
         if o.type == "MESH" and not o.hide_render and (not mesh_prefix or o.name.startswith(mesh_prefix))
         and any(m.type == "ARMATURE" and m.object == rig for m in o.modifiers)
     ]
-    max_w = int(c.get("max_weights_per_vert", rc.DEFAULT_PURE_LBS_MAX_WEIGHTS))
+    max_w = int(c.get("max_weights_per_vert", quad_defaults["max_weights_per_vert"]))
     lbs_res = rc.audit_pure_lbs_meshes(candidate_meshes, arm_obj=rig, max_weights=max_w)
     audited_meshes = lbs_res["meshes_checked"]
     preserve_volume_all_off = lbs_res["preserve_volume_all_false"]
-    max_influences_all_le_4 = lbs_res["max_weights_per_vert"] <= 4
+    max_influences_all_le_4 = lbs_res["max_weights_per_vert"] <= rc.DEFAULT_PURE_LBS_MAX_WEIGHTS
     max_influences_within_limit = lbs_res["max_weights_per_vert"] <= max_w
     if (require_meshes or mesh_prefix) and audited_meshes == 0:
         failures.append(f"No rigged meshes matched mesh_prefix={mesh_prefix!r}")
-    if bool(c.get("require_preserve_volume_false", True)) and not preserve_volume_all_off:
+    if bool(c.get("require_preserve_volume_false", quad_defaults["require_preserve_volume_false"])) and not preserve_volume_all_off:
         failures.append("Preserve Volume must be OFF on all armature modifiers (Pure-LBS required)")
     if not max_influences_within_limit:
         failures.append(f"Vertex weight influences exceeded {max_w} on at least one skinned mesh")
@@ -681,14 +734,14 @@ def audit_quadruped_rom_gate3a(
 
     try:
         # Record rest tail tip, scale-proportional reference lengths, and verify f001 rest integrity
-        scene.frame_set(1)
+        scene.frame_set(ROM_TEST_FRAME_START)
         bpy.context.view_layer.update()
         tail_bones = [f"DEF-tail.{i:03d}" for i in range(1, tail_segs + 1) if f"DEF-tail.{i:03d}" in rig.data.bones]
         tail_tip_bone = tail_bones[-1] if tail_bones else ""
         rest_tail_tip = (mw @ pb[tail_tip_bone].tail).copy() if tail_tip_bone else Vector((0.0, 0.0, 0.0))
         tail_arc_len = sum(rig.data.bones[bn].length for bn in tail_bones)
         fore_seg_len = max(
-            1e-3,
+            MIN_SEG_AUDIT_LEN_M,
             sum(
                 rig.data.bones[bn].length
                 for bn in ("DEF-upper_arm.L", "DEF-upper_arm.L.001")
@@ -696,7 +749,7 @@ def audit_quadruped_rom_gate3a(
             ),
         )
         hind_seg_len = max(
-            1e-3,
+            MIN_SEG_AUDIT_LEN_M,
             sum(
                 rig.data.bones[bn].length
                 for bn in ("DEF-thigh.L", "DEF-thigh.L.001")
@@ -704,7 +757,7 @@ def audit_quadruped_rom_gate3a(
             ),
         )
         hock_seg_len = max(
-            1e-3,
+            MIN_SEG_AUDIT_LEN_M,
             sum(
                 rig.data.bones[bn].length
                 for bn in ("DEF-shin.L", "DEF-shin.L.001")
@@ -721,7 +774,7 @@ def audit_quadruped_rom_gate3a(
             if not db.use_deform:
                 continue
             pbone = pb[db.name]
-            h_err_cm = ((mw @ pbone.head) - (mw @ db.head_local)).length * 100.0
+            h_err_cm = ((mw @ pbone.head) - (mw @ db.head_local)).length * METERS_TO_CM
             r_now = (mw @ pbone.matrix).to_3x3().normalized()
             r_rest = (mw @ db.matrix_local).to_3x3().normalized()
             a_err_deg = math.degrees((r_rest.transposed() @ r_now).to_quaternion().angle)
@@ -731,8 +784,11 @@ def audit_quadruped_rom_gate3a(
             if a_err_deg > max_rest_ang_deg:
                 max_rest_ang_deg = a_err_deg
                 worst_rest_bone = db.name
-        rest_head_tol_cm = max(0.25, limb_scale * 100.0 * float(c.get("max_rest_disp_ratio", 0.015)))
-        rest_rot_tol_deg = float(c.get("max_rest_rot_deg", 1.5))
+        rest_head_tol_cm = max(
+            GATE3A_REST_HEAD_FLOOR_CM,
+            limb_scale * METERS_TO_CM * float(c.get("max_rest_disp_ratio", quad_defaults["max_rest_disp_ratio"])),
+        )
+        rest_rot_tol_deg = float(c.get("max_rest_rot_deg", quad_defaults["max_rest_rot_deg"]))
         if max_rest_head_cm > rest_head_tol_cm or max_rest_ang_deg > rest_rot_tol_deg:
             failures.append(
                 f"f001 rest-vs-eval drift on {worst_rest_bone}: "
@@ -763,14 +819,7 @@ def audit_quadruped_rom_gate3a(
             "checks": {},
         }
 
-        milestones = [
-            (1, "REST_f001"),
-            (25, "POUNCE_ARCH"),
-            (50, "GALLOP_CROUCH"),
-            (78, "LATERAL_TAIL"),
-            (110, "ROAR_EARS"),
-        ]
-        for fr, lbl in milestones:
+        for fr, lbl in QUADRUPED_ROM_MILESTONES:
             scene.frame_set(fr)
             bpy.context.view_layer.update()
             # Verify finite (!NaN/Inf) pose matrices across all DEF-* bones
@@ -794,17 +843,17 @@ def audit_quadruped_rom_gate3a(
             hk_l_deg = _joint_bend_deg(hk_prox_l, "DEF-foot.L")
             hk_r_deg = _joint_bend_deg(hk_prox_r, "DEF-foot.R")
 
-            eh_l_cm = pb["DEF-elbow_helper.L"].location.y * 100.0
-            eh_r_cm = pb["DEF-elbow_helper.R"].location.y * 100.0
-            sh_l_cm = pb["DEF-stifle_helper.L"].location.y * 100.0
-            sh_r_cm = pb["DEF-stifle_helper.R"].location.y * 100.0
-            hh_l_cm = pb["DEF-hock_helper.L"].location.y * 100.0 if "DEF-hock_helper.L" in pb else 0.0
-            hh_r_cm = pb["DEF-hock_helper.R"].location.y * 100.0 if "DEF-hock_helper.R" in pb else 0.0
+            eh_l_cm = pb["DEF-elbow_helper.L"].location.y * METERS_TO_CM
+            eh_r_cm = pb["DEF-elbow_helper.R"].location.y * METERS_TO_CM
+            sh_l_cm = pb["DEF-stifle_helper.L"].location.y * METERS_TO_CM
+            sh_r_cm = pb["DEF-stifle_helper.R"].location.y * METERS_TO_CM
+            hh_l_cm = pb["DEF-hock_helper.L"].location.y * METERS_TO_CM if "DEF-hock_helper.L" in pb else 0.0
+            hh_r_cm = pb["DEF-hock_helper.R"].location.y * METERS_TO_CM if "DEF-hock_helper.R" in pb else 0.0
 
-            fp_dz_cm = abs((mw @ pb["DEF-f_toe.L"].head).z - (mw @ pb["DEF-f_toe.R"].head).z) * 100.0
-            rp_dz_cm = abs((mw @ pb["DEF-r_toe.L"].head).z - (mw @ pb["DEF-r_toe.R"].head).z) * 100.0
+            fp_dz_cm = abs((mw @ pb["DEF-f_toe.L"].head).z - (mw @ pb["DEF-f_toe.R"].head).z) * METERS_TO_CM
+            rp_dz_cm = abs((mw @ pb["DEF-r_toe.L"].head).z - (mw @ pb["DEF-r_toe.R"].head).z) * METERS_TO_CM
             spine_deg = _bone_rot_delta_deg("DEF-spine.003")
-            tail_disp_cm = ((mw @ pb[tail_tip_bone].tail) - rest_tail_tip).length * 100.0 if tail_tip_bone else 0.0
+            tail_disp_cm = ((mw @ pb[tail_tip_bone].tail) - rest_tail_tip).length * METERS_TO_CM if tail_tip_bone else 0.0
             jaw_deg = _bone_rot_delta_deg("DEF-jaw", local_to_parent=True) if has_jaw else 0.0
             ear_l_deg = _bone_rot_delta_deg("DEF-ear.L", local_to_parent=True) if has_ears else 0.0
             ear_r_deg = _bone_rot_delta_deg("DEF-ear.R", local_to_parent=True) if has_ears else 0.0
@@ -853,19 +902,34 @@ def audit_quadruped_rom_gate3a(
     f78 = metrics["frames"]["f078_LATERAL_TAIL"]
     f110 = metrics["frames"]["f110_ROAR_EARS"]
 
-    paw_dz_max_cm = max(0.05, limb_scale * 100.0 * float(c.get("max_paw_dz_ratio", 0.016)))
-    el_helper_min_cm = max(0.01, fore_seg_len * 0.5)
-    st_helper_min_cm = max(0.01, hind_seg_len * 0.5)
-    hk_helper_min_cm = max(0.01, hock_seg_len * 0.35)
-    tail_min_cm = max(0.2, tail_arc_len * 100.0 * float(c.get("min_tail_disp_ratio", 0.08)))
-    rest_helper_max = float(c.get("max_rest_helper_disp_cm", 0.02))
-    pounce_min = float(c.get("min_pounce_spine_deg", 8.0))
-    lr_asym_max = float(c.get("max_lr_asym_deg", 1.5))
-    el_flex_min = float(c.get("min_elbow_flex_deg", 12.0))
-    st_flex_min = float(c.get("min_stifle_flex_deg", 12.0))
-    hk_flex_min = float(c.get("min_hock_flex_deg", 8.0))
-    jaw_min = float(c.get("min_jaw_deg", 15.0))
-    ear_min = float(c.get("min_ear_deg", 10.0))
+    paw_dz_max_cm = max(
+        GATE3A_PAW_DZ_FLOOR_CM,
+        limb_scale * METERS_TO_CM * float(c.get("max_paw_dz_ratio", quad_defaults["max_paw_dz_ratio"])),
+    )
+    el_helper_min_cm = max(
+        GATE3A_HELPER_PUSH_FLOOR_CM,
+        fore_seg_len * METERS_TO_CM * float(c.get("min_elbow_helper_seg_ratio", quad_defaults["min_elbow_helper_seg_ratio"])),
+    )
+    st_helper_min_cm = max(
+        GATE3A_HELPER_PUSH_FLOOR_CM,
+        hind_seg_len * METERS_TO_CM * float(c.get("min_stifle_helper_seg_ratio", quad_defaults["min_stifle_helper_seg_ratio"])),
+    )
+    hk_helper_min_cm = max(
+        GATE3A_HELPER_PUSH_FLOOR_CM,
+        hock_seg_len * METERS_TO_CM * float(c.get("min_hock_helper_seg_ratio", quad_defaults["min_hock_helper_seg_ratio"])),
+    )
+    tail_min_cm = max(
+        GATE3A_TAIL_DISP_FLOOR_CM,
+        tail_arc_len * METERS_TO_CM * float(c.get("min_tail_disp_ratio", quad_defaults["min_tail_disp_ratio"])),
+    )
+    rest_helper_max = float(c.get("max_rest_helper_disp_cm", quad_defaults["max_rest_helper_disp_cm"]))
+    pounce_min = float(c.get("min_pounce_spine_deg", quad_defaults["min_pounce_spine_deg"]))
+    lr_asym_max = float(c.get("max_lr_asym_deg", quad_defaults["max_lr_asym_deg"]))
+    el_flex_min = float(c.get("min_elbow_flex_deg", quad_defaults["min_elbow_flex_deg"]))
+    st_flex_min = float(c.get("min_stifle_flex_deg", quad_defaults["min_stifle_flex_deg"]))
+    hk_flex_min = float(c.get("min_hock_flex_deg", quad_defaults["min_hock_flex_deg"]))
+    jaw_min = float(c.get("min_jaw_deg", quad_defaults["min_jaw_deg"]))
+    ear_min = float(c.get("min_ear_deg", quad_defaults["min_ear_deg"]))
 
     # Rest-pose helper push must be ~0.00 cm
     if (
@@ -1089,7 +1153,7 @@ def main() -> None:
             contract=args.gate3a_contract,
             registry=registry,
         )
-        bpy.context.scene.frame_set(1)
+        bpy.context.scene.frame_set(ROM_TEST_FRAME_START)
 
     if args.profile_out:
         prof = rc.extract_armature_rig_profile(

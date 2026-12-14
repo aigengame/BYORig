@@ -204,11 +204,16 @@ uv run --no-sync python scripts/colab/run_multiview_3d.py \
 uv run --no-sync python scripts/colab/cache_models_to_drive.py \
   --drive-remote gdrive:byorig --rclone-conf /content/.rclone.conf --precision both
 
-# 本地 Blender 5.2 执行 Gate-2 几何指标与多视图 EEVEE 渲染质检
+# 本地 Blender 5.2 执行 Gate-2 几何指标与多视图 EEVEE 渲染质检（清单模式按每个任务必填的 `target_height_m` 归一化）
 blender -b --factory-startup --python-exit-code 1 --python scripts/local/audit_raw_glbs.py -- \
   --manifest configs/manifests/biped_character.example.json \
   --job-filter raw_hero_body_apose \
   --raw-dir outputs/stage3/raw \
+  --out-dir outputs/stage3/qc
+
+# 或对单个原始 .glb 独立质检（`--glb` 模式下必须显式传入 `--target-height`，且与 `--manifest` 互斥）
+blender -b --factory-startup --python-exit-code 1 --python scripts/local/audit_raw_glbs.py -- \
+  --glb outputs/stage3/raw/raw_prop.glb --asset-role prop --target-height 0.50 \
   --out-dir outputs/stage3/qc
 ```
 
@@ -316,7 +321,7 @@ uv run --no-sync python scripts/local/verify_glbs.py \
 
 **BYORig** 是无状态、项目无关的上游资产管线，全部领域术语与门禁定义均以根目录 **[`CONTEXT.md`](CONTEXT.md)** 为唯一事实来源（SSOT）。下游游戏仓库通过与 **[BYOMocap](https://github.com/aigengame/BYOMocap)** 对称的**三层复用模型**接入：
 
-1. **Tier 1 — 声明式 CLI 与契约文件（默认推荐）**：下游项目仅维护纯数据配置（`AssetManifest`、`RigSpec`、`BakeProfile`），将 BYORig CLI 作为无状态构建步骤调用。Stage 5 自动发射完整 `RigProfile`（含 `root_ctrl`、`def_bones`〔17 键人形或动态四足〕、`ctrl_bones`〔22 键规范人形或动态四足〕、仅人形发射的 `ctrl_prefixes` 与可选 `clavicle_auto_bones`、`weapon_spec`、`engine_contract`，以及 `RigSpec` 声明时的可选 `export_names`）。`verify_glbs.py --rig-profile` 与 BYOMocap 均直接消费该文件，无需手工维护副本。
+1. **Tier 1 — 声明式 CLI 与契约文件（默认推荐）**：下游项目仅维护纯数据配置（每个任务必填 `target_height_m` 的 `AssetManifest`、武装时显式声明 `weapon_spec` 几何与 `rail_bounds_y` 的 `RigSpec`、`BakeProfile`），将 BYORig CLI 作为无状态构建步骤调用（零硬编码资产实例尺寸）。Stage 5 自动发射完整 `RigProfile`（含 `root_ctrl`、`def_bones`〔17 键人形或动态四足〕、`ctrl_bones`〔22 键规范人形或动态四足〕、仅人形发射的 `ctrl_prefixes` 与可选 `clavicle_auto_bones`、含已解析 `rail_bounds_y` 的 `weapon_spec`、`engine_contract`，以及 `RigSpec` 声明时的可选 `export_names`）。`verify_glbs.py --rig-profile` 与 BYOMocap 均直接消费该文件，无需手工维护副本。
 2. **Tier 2 — Stage 5 策略插件（`--plugin <module.py>`）**：无需修改 BYORig 源码，导出 `register(registry)` 即可注入自定义 `SkinningStrategy` 或 `Gate3AContract`：
    ```python
    import rig_contract as rc
