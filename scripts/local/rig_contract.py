@@ -17,6 +17,7 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import json
+import math
 import os
 import sys
 from pathlib import Path
@@ -170,6 +171,33 @@ def mirror_x(pt: Sequence[float]) -> tuple[float, float, float]:
     return (-float(pt[0]), float(pt[1]), float(pt[2]))
 
 
+def _validate_finite_float(val: Any, field_name: str, *, positive: bool = False) -> float:
+    """Validate that `val` is a finite non-boolean numeric value (optionally strictly positive)."""
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        qualifier = "positive " if positive else ""
+        raise ValueError(f"{field_name} must be a finite {qualifier}number, got {val!r}")
+    out = float(val)
+    if not math.isfinite(out) or (positive and out <= 0.0):
+        qualifier = "positive " if positive else ""
+        raise ValueError(f"{field_name} must be a finite {qualifier}number, got {val!r}")
+    return out
+
+
+def compute_weapon_rail_bounds(length_m: float, rest_offset_y: float = 0.0) -> tuple[float, float, float]:
+    """Compute `(rail_slide_limit, min_y, max_y)` for a grip anchor's `LOCAL` `LIMIT_LOCATION` constraint.
+
+    Compensating by `rest_offset_y` ensures the evaluated anchor stays within the symmetric
+    `[-rail_slide_limit, +rail_slide_limit]` interval in `CTRL-weapon` space. Rest pose
+    (`local Y = 0`) remains unclipped when `abs(rest_offset_y) <= rail_slide_limit`.
+    """
+    clean_len = _validate_finite_float(length_m, "weapon_spec.length_m", positive=True)
+    clean_off = _validate_finite_float(rest_offset_y, "weapon_spec.grip_l_rest_offset_y", positive=False)
+    rail_slide_limit = round(max(0.15, max(0.20, clean_len) * 0.45), 4)
+    min_y = round(-rail_slide_limit - clean_off, 6)
+    max_y = round(+rail_slide_limit - clean_off, 6)
+    return rail_slide_limit, min_y, max_y
+
+
 def check_blender_version(min_version: tuple[int, int, int] = (5, 2, 0)) -> None:
     """Fail fast when executed under an unsupported Blender version."""
     import bpy
@@ -260,19 +288,18 @@ def build_byomocap_rig_profile(
         }
 
     if weapon_enabled:
-        length_m = float(ws.get("length_m", 2.14))
-        grip_radius_m = float(ws.get("grip_radius_m", 0.019))
-        if length_m <= 0.0:
-            raise ValueError(f"weapon_spec.length_m must be positive, got {length_m}")
-        if grip_radius_m <= 0.0:
-            raise ValueError(f"weapon_spec.grip_radius_m must be positive, got {grip_radius_m}")
+        length_m = _validate_finite_float(ws.get("length_m", 2.14), "weapon_spec.length_m", positive=True)
+        grip_radius_m = _validate_finite_float(ws.get("grip_radius_m", 0.019), "weapon_spec.grip_radius_m", positive=True)
+        grip_l_rest_offset_y = _validate_finite_float(
+            ws.get("grip_l_rest_offset_y", 0.28), "weapon_spec.grip_l_rest_offset_y", positive=False
+        )
         profile["weapon_spec"] = {
             "enabled": True,
             "weapon_socket": weapon_socket,
             "parent_bone": ws.get("parent_bone") or "DEF-spine.001",
             "length_m": length_m,
             "grip_radius_m": grip_radius_m,
-            "grip_l_rest_offset_y": float(ws.get("grip_l_rest_offset_y", 0.28)),
+            "grip_l_rest_offset_y": grip_l_rest_offset_y,
             "ctrl_weapon_bone": ws.get("ctrl_weapon_bone") or "CTRL-weapon",
             "mch_grip_r_bone": ws.get("mch_grip_r_bone") or "MCH-grip.R",
             "mch_grip_l_bone": ws.get("mch_grip_l_bone") or "MCH-grip.L",
