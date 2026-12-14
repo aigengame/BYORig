@@ -23,7 +23,7 @@ A deterministic, bilaterally symmetric, pure-quad base mesh generated from a `Ri
 _Avoid_: template mesh, proxy body
 
 **RigSpec**:
-The upstream declarative input specification defining an asset's `Archetype`, 3D joint landmarks, optional weapon dimensions, stance or tail parameters, skinning plan, and export naming.
+The upstream declarative input specification defining an asset's `Archetype`, 3D joint landmarks, optional weapon dimensions, optional deformation `rig_mechanics` overrides, stance or tail parameters, skinning plan, and export naming.
 _Avoid_: landmarks.json, landmarks config, skeleton config
 
 **RigProfile**:

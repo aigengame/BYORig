@@ -7,7 +7,6 @@ character, creature, garment, weapon, and prop pipelines. Zero hardcoded project
 from __future__ import annotations
 
 import argparse
-import json
 import math
 import sys
 from pathlib import Path
@@ -21,104 +20,54 @@ _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
+import contract_schemas as cs  # noqa: E402
 import pack_pbr_orm as orm_mod  # noqa: E402
 import rig_contract as rc  # noqa: E402
 import unwrap_uv as uv_mod  # noqa: E402
 
-VALID_BAKE_PROFILE_KEYS: frozenset[str] = frozenset(
-    {
-        "res",
-        "cage_extrusion",
-        "samples",
-        "bake_margin",
-        "color_gain",
-        "color_gamma",
-        "dark_fill_rgb",
-        "bright_clamp_luma",
-        "uv_v_max",
-        "roughness_range",
-        "specular_ior",
-        "fix_missed_normals",
-        "bake_metallic",
-        "bake_ao",
-        "pack_orm",
-        "reunwrap",
-        "uv_method",
-        "uv_margin",
-        "keep_materials",
-    }
-)
+# Single source of truth for Stage 4 `BakeProfile` policy defaults (immutable dataclass from contract_schemas.py)
+DEFAULT_BAKE_PROFILE = cs.BakeProfile()
+
+# Stage 4 geometry normalization, cage/shrinkwrap, and texture post-processing constants
+NORM_DIM_EPS_M = 1e-4  # Floor denominator (m) preventing divide-by-zero during mesh scaling
+DEFAULT_TUBE_SEGMENTS = 16  # Default radial quad count for parallel-transport tube cages
+TUBE_PARALLEL_DOT_THRESH = 0.9  # Tangent |y| threshold to switch initial parallel-transport reference axis
+TUBE_ORTHO_EPS = 1e-5  # Minimum vector length before switching parallel-transport fallback axis
+DEFAULT_BOUNDARY_SMOOTH_ITERS = 6  # Default Laplacian iterations for open boundary-loop smoothing
+DEFAULT_BOUNDARY_SMOOTH_FACTOR = 0.45  # Default Laplacian blend factor for open boundary loops
+DEFAULT_SHRINKWRAP_SMOOTH_ITERS = 3  # Default intermediate Laplacian smooth iterations during shrinkwrap
+DEFAULT_SHRINKWRAP_SMOOTH_FACTOR = 0.35  # Default intermediate Laplacian smooth factor during shrinkwrap
+DEFAULT_GARMENT_CLEARANCE_M = 0.005  # Default outer garment clearance (5 mm) outside inner body mesh
+DEFAULT_GARMENT_SMOOTH_ITERS = 2  # Default garment relaxation iterations after outside shrinkwrap
+DEFAULT_GARMENT_SMOOTH_FACTOR = 0.30  # Default garment relaxation factor
+GARMENT_BOUNDARY_SMOOTH_ITERS = 4  # Boundary-loop smoothing iterations during garment fit
+GARMENT_BOUNDARY_SMOOTH_FACTOR = 0.40  # Boundary-loop smoothing factor during garment fit
+METERS_TO_MM = 1000.0  # Metric conversion (m -> mm) for clearance telemetry
+CYCLES_MAX_RAY_DIST_MULT = 3.0  # Max Cycles bake ray distance multiplier relative to cage_extrusion
+COLOR_GAMMA_IDENTITY_EPS = 1e-3  # Threshold around gamma == 1.0 to skip power-curve pass
+RGBA_CHANNELS = 4  # Image pixel stride (R, G, B, A)
+REC709_LUMA_R = 0.2126  # ITU-R BT.709 red luminance coefficient
+REC709_LUMA_G = 0.7152  # ITU-R BT.709 green luminance coefficient
+REC709_LUMA_B = 0.0722  # ITU-R BT.709 blue luminance coefficient
+DARK_FILL_LUMA_MAX = 0.15  # Upper luminance bound below which dark_fill_rgb blends in
+DARK_FILL_LUMA_RAMP = 0.08  # Soft transition width for dark_fill_rgb mask
+BRIGHT_CLAMP_FILL_RAMP = 0.06  # Soft transition width when blending bright pixels toward dark_fill_rgb
+BRIGHT_FLAT_LUMA_OFFSET = 0.04  # Luminance margin below bright_clamp_luma for desaturated highlight fill
+BRIGHT_FLAT_LUMA_RAMP = 0.05  # Luminance ramp width for desaturated highlight fill
+BRIGHT_FLAT_SAT_MAX = 0.045  # Max RGB channel spread considered desaturated highlight
+BRIGHT_FLAT_SAT_RAMP = 0.025  # Saturation ramp width for desaturated highlight fill
+LUMA_DIV_EPS = 1e-6  # Denominator floor when scaling over-bright RGB pixels
+ROUGHNESS_MISSED_MAX_THR = 0.08  # Upper cap for detecting missed-ray black pixels in roughness bake
+ROUGHNESS_MISSED_MIN_THR = 1e-3  # Lower floor for detecting missed-ray black pixels in roughness bake
+NORMAL_MISSED_Z_MIN = 0.55  # Tangent-space normal Z threshold below which baked ray is treated as missed
+NORMAL_MISSED_SUM_MIN = 0.30  # Tangent-space RGB sum threshold below which baked ray is treated as missed
+NORMAL_NEUTRAL_XY = 0.5  # Neutral tangent-space normal X/Y channel value (0.5 -> 0.0)
+UINT8_MAX_F = 255.0  # 8-bit unsigned texture channel normalization divisor
 
 
-def load_bake_profile(path: str | Path) -> dict:
-    """Load and validate a declarative Stage 4 `BakeProfile` JSON."""
-    p = Path(path)
-    if not p.is_file():
-        raise FileNotFoundError(f"BakeProfile JSON not found: {p}")
-    raw = json.loads(p.read_text(encoding="utf-8"))
-    if not isinstance(raw, dict):
-        raise ValueError(f"BakeProfile must be a JSON object, got {type(raw).__name__}")
-    unknown = sorted(set(raw.keys()) - VALID_BAKE_PROFILE_KEYS - {"name", "description"})
-    if unknown:
-        raise ValueError(f"Unknown BakeProfile key(s): {unknown}")
-    out = dict(raw)
-    non_null_keys = (
-        "res", "cage_extrusion", "samples", "bake_margin", "color_gain", "color_gamma",
-        "uv_method", "uv_margin", "uv_v_max", "reunwrap", "bake_ao", "bake_metallic",
-        "pack_orm", "keep_materials", "fix_missed_normals",
-    )
-    for k in non_null_keys:
-        if k in out and out[k] is None:
-            raise ValueError(f"BakeProfile key {k!r} cannot be null")
-    if "res" in out and (isinstance(out["res"], bool) or int(out["res"]) < 16):
-        raise ValueError(f"BakeProfile res must be an integer >= 16, got {out['res']!r}")
-    if "samples" in out and (isinstance(out["samples"], bool) or int(out["samples"]) < 1):
-        raise ValueError(f"BakeProfile samples must be an integer >= 1, got {out['samples']!r}")
-    if "bake_margin" in out and (isinstance(out["bake_margin"], bool) or int(out["bake_margin"]) < 0):
-        raise ValueError(f"BakeProfile bake_margin must be an integer >= 0, got {out['bake_margin']!r}")
-    if "cage_extrusion" in out:
-        ce = float(out["cage_extrusion"])
-        if not math.isfinite(ce) or ce < 0.0:
-            raise ValueError(f"BakeProfile cage_extrusion must be finite and >= 0.0, got {out['cage_extrusion']!r}")
-    if "color_gamma" in out:
-        cgam = float(out["color_gamma"])
-        if not math.isfinite(cgam) or cgam <= 0.0:
-            raise ValueError(f"BakeProfile color_gamma must be finite and > 0.0, got {out['color_gamma']!r}")
-    if "color_gain" in out:
-        cg = out["color_gain"]
-        if not isinstance(cg, (list, tuple)) or len(cg) != 3:
-            raise ValueError(f"BakeProfile color_gain must be a list of 3 finite numbers, got {cg!r}")
-        vals = tuple(float(x) for x in cg)
-        if not all(math.isfinite(x) for x in vals):
-            raise ValueError(f"BakeProfile color_gain values must be finite, got {cg!r}")
-        out["color_gain"] = vals
-    if "dark_fill_rgb" in out and out["dark_fill_rgb"] is not None:
-        df = out["dark_fill_rgb"]
-        if not isinstance(df, (list, tuple)) or len(df) != 3:
-            raise ValueError(f"BakeProfile dark_fill_rgb must be a list of 3 finite numbers, got {df!r}")
-        vals = tuple(float(x) for x in df)
-        if not all(math.isfinite(x) for x in vals):
-            raise ValueError(f"BakeProfile dark_fill_rgb values must be finite, got {df!r}")
-        out["dark_fill_rgb"] = vals
-    if "roughness_range" in out and out["roughness_range"] is not None:
-        rr = out["roughness_range"]
-        if not isinstance(rr, (list, tuple)) or len(rr) != 2:
-            raise ValueError(f"BakeProfile roughness_range must be [min, max], got {rr!r}")
-        r0, r1 = float(rr[0]), float(rr[1])
-        if not (math.isfinite(r0) and math.isfinite(r1)) or r0 < 0.0 or r1 > 1.0 or r0 > r1:
-            raise ValueError(f"BakeProfile roughness_range must satisfy 0.0 <= min <= max <= 1.0, got {rr!r}")
-        out["roughness_range"] = (r0, r1)
-    if "bright_clamp_luma" in out and out["bright_clamp_luma"] is not None:
-        bcl = float(out["bright_clamp_luma"])
-        if not math.isfinite(bcl) or bcl <= 0.0:
-            raise ValueError(f"BakeProfile bright_clamp_luma must be finite and > 0.0, got {out['bright_clamp_luma']!r}")
-        out["bright_clamp_luma"] = bcl
-    if "specular_ior" in out and out["specular_ior"] is not None:
-        sior = float(out["specular_ior"])
-        if not math.isfinite(sior) or sior < 0.0 or sior > 1.0:
-            raise ValueError(f"BakeProfile specular_ior must be finite in [0.0, 1.0], got {out['specular_ior']!r}")
-        out["specular_ior"] = sior
-    return out
+def load_bake_profile(path: str | Path) -> cs.BakeProfile:
+    """Load and validate a declarative Stage 4 `BakeProfile` JSON as a typed frozen dataclass."""
+    return cs.BakeProfile.from_json_file(path)
 
 
 def load_raw_glb_normalized(
@@ -160,7 +109,7 @@ def load_raw_glb_normalized(
     bmin, bmax = pts.min(axis=0), pts.max(axis=0)
     ext = bmax - bmin
     ref_dim = float(ext.max()) if normalize_by == "max" else float(ext[2])
-    sc = target_h / max(ref_dim, 1e-4)
+    sc = target_h / max(ref_dim, NORM_DIM_EPS_M)
     cx = float(0.5 * (bmin[0] + bmax[0])) if center_xy else 0.0
     cy = float(0.5 * (bmin[1] + bmax[1])) if center_xy else 0.0
     z0 = float(bmin[2])
@@ -182,7 +131,7 @@ def align_part_to_z_span(
     """Scale and align an imported garment or modular part cleanly into `[target_z_min, target_z_max]`."""
     pts = np.array([v.co for v in obj.data.vertices], dtype=np.float32)
     bmin, bmax = pts.min(axis=0), pts.max(axis=0)
-    cur_h = max(float(bmax[2] - bmin[2]), 1e-4)
+    cur_h = max(float(bmax[2] - bmin[2]), NORM_DIM_EPS_M)
     sc = (target_z_max - target_z_min) / cur_h
     cx = float(0.5 * (bmin[0] + bmax[0]))
     cy = float(0.5 * (bmin[1] + bmax[1]))
@@ -198,7 +147,11 @@ def align_part_to_z_span(
     obj.data.update()
 
 
-def build_tube_rings_bmesh(bm: bmesh.types.BMesh, ring_specs: list[tuple[Vector, Vector, float, float]], n_seg: int = 16):
+def build_tube_rings_bmesh(
+    bm: bmesh.types.BMesh,
+    ring_specs: list[tuple[Vector, Vector, float, float]],
+    n_seg: int = DEFAULT_TUBE_SEGMENTS,
+):
     """Build a twist-free parallel-transport quad tube cage along arbitrary `(center, tangent, rx, ry)` rings.
 
     Works for humanoid limbs, creature legs/tails/necks, sleeves, weapon shafts, and tubular props.
@@ -208,12 +161,14 @@ def build_tube_rings_bmesh(bm: bmesh.types.BMesh, ring_specs: list[tuple[Vector,
     for ctr, tang, rx, ry in ring_specs:
         tang = tang.normalized()
         if prev_u is None:
-            ref = Vector((0.0, 1.0, 0.0)) if abs(tang.y) < 0.9 else Vector((0.0, 0.0, 1.0))
+            ref = Vector((0.0, 1.0, 0.0)) if abs(tang.y) < TUBE_PARALLEL_DOT_THRESH else Vector((0.0, 0.0, 1.0))
             u_ax = (ref - tang * ref.dot(tang)).normalized()
         else:
             u_ax = prev_u - tang * prev_u.dot(tang)
-            if u_ax.length < 1e-5:
-                fallback = Vector((1.0, 0.0, 0.0)) if abs(tang.y) > 0.9 else Vector((0.0, 1.0, 0.0))
+            if u_ax.length < TUBE_ORTHO_EPS:
+                fallback = (
+                    Vector((1.0, 0.0, 0.0)) if abs(tang.y) > TUBE_PARALLEL_DOT_THRESH else Vector((0.0, 1.0, 0.0))
+                )
                 u_ax = (fallback - tang * fallback.dot(tang)).normalized()
             else:
                 u_ax.normalize()
@@ -233,7 +188,11 @@ def build_tube_rings_bmesh(bm: bmesh.types.BMesh, ring_specs: list[tuple[Vector,
     return rings
 
 
-def smooth_boundary_loops(obj, iters: int = 6, factor: float = 0.45) -> None:
+def smooth_boundary_loops(
+    obj,
+    iters: int = DEFAULT_BOUNDARY_SMOOTH_ITERS,
+    factor: float = DEFAULT_BOUNDARY_SMOOTH_FACTOR,
+) -> None:
     """Laplacian-smooth open boundary loops (collars, cuffs, rims, open shells) to remove sawtooth edges."""
     bm = bmesh.new()
     bm.from_mesh(obj.data)
@@ -258,8 +217,8 @@ def shrinkwrap_clean(
     obj,
     target,
     offset: float = 0.0,
-    smooth_iters: int = 3,
-    smooth_factor: float = 0.35,
+    smooth_iters: int = DEFAULT_SHRINKWRAP_SMOOTH_ITERS,
+    smooth_factor: float = DEFAULT_SHRINKWRAP_SMOOTH_FACTOR,
     second_pass: bool = True,
     vgroup: str | None = None,
 ) -> None:
@@ -301,9 +260,9 @@ def shrinkwrap_clean(
 def fit_garment_over_body(
     garment_obj,
     body_obj,
-    clearance_m: float = 0.005,
-    smooth_iters: int = 2,
-    smooth_factor: float = 0.30,
+    clearance_m: float = DEFAULT_GARMENT_CLEARANCE_M,
+    smooth_iters: int = DEFAULT_GARMENT_SMOOTH_ITERS,
+    smooth_factor: float = DEFAULT_GARMENT_SMOOTH_FACTOR,
     vgroup: str | None = None,
     smooth_boundaries: bool = True,
 ) -> None:
@@ -339,7 +298,9 @@ def fit_garment_over_body(
         bpy.ops.object.modifier_apply(modifier=mname)
 
     if smooth_boundaries:
-        smooth_boundary_loops(garment_obj, iters=4, factor=0.40)
+        smooth_boundary_loops(
+            garment_obj, iters=GARMENT_BOUNDARY_SMOOTH_ITERS, factor=GARMENT_BOUNDARY_SMOOTH_FACTOR
+        )
 
     if smooth_iters > 0 or smooth_boundaries:
         sw2 = garment_obj.modifiers.new("FitOutsideFinal", "SHRINKWRAP")
@@ -354,7 +315,10 @@ def fit_garment_over_body(
     for p in garment_obj.data.polygons:
         p.use_smooth = True
     garment_obj.data.update()
-    print(f"[GARMENT-FIT] {garment_obj.name} outside {body_obj.name} (clearance>={clearance_m*1000:.1f} mm)", flush=True)
+    print(
+        f"[GARMENT-FIT] {garment_obj.name} outside {body_obj.name} (clearance>={clearance_m * METERS_TO_MM:.1f} mm)",
+        flush=True,
+    )
 
 
 def convert_high_material_socket_to_emit(high_obj, socket_name: str = "Base Color") -> list:
@@ -408,26 +372,26 @@ def unwrap_and_cycles_bake_pbr(
     high_obj,
     tex_prefix: str,
     tex_dir: str | Path,
-    res: int = 2048,
-    cage_extrusion: float = 0.05,
-    color_gain: tuple[float, float, float] = (1.0, 1.0, 1.0),
-    color_gamma: float = 1.0,
+    res: int = DEFAULT_BAKE_PROFILE.res,
+    cage_extrusion: float = DEFAULT_BAKE_PROFILE.cage_extrusion,
+    color_gain: tuple[float, float, float] = DEFAULT_BAKE_PROFILE.color_gain,
+    color_gamma: float = DEFAULT_BAKE_PROFILE.color_gamma,
     dark_fill_rgb: tuple[float, float, float] | None = None,
     bright_clamp_luma: float | None = None,
-    uv_v_max: float = 1.0,
+    uv_v_max: float = DEFAULT_BAKE_PROFILE.uv_v_max,
     roughness_range: tuple[float, float] | None = None,
     specular_ior: float | None = None,
-    fix_missed_normals: bool = False,
-    bake_metallic: bool = False,
-    bake_ao: bool = True,
-    pack_orm: bool = True,
-    reunwrap: bool = True,
-    uv_method: str = "smart",
-    uv_margin: float = 0.008,
+    fix_missed_normals: bool = DEFAULT_BAKE_PROFILE.fix_missed_normals,
+    bake_metallic: bool = DEFAULT_BAKE_PROFILE.bake_metallic,
+    bake_ao: bool = DEFAULT_BAKE_PROFILE.bake_ao,
+    pack_orm: bool = DEFAULT_BAKE_PROFILE.pack_orm,
+    reunwrap: bool = DEFAULT_BAKE_PROFILE.reunwrap,
+    uv_method: str = DEFAULT_BAKE_PROFILE.uv_method,
+    uv_margin: float = DEFAULT_BAKE_PROFILE.uv_margin,
     *,
-    samples: int = 8,
-    bake_margin: int = 16,
-    keep_materials: bool = False,
+    samples: int = DEFAULT_BAKE_PROFILE.samples,
+    bake_margin: int = DEFAULT_BAKE_PROFILE.bake_margin,
+    keep_materials: bool = DEFAULT_BAKE_PROFILE.keep_materials,
 ):
     """Unwrap `low_obj` (or preserve existing UVs when `reunwrap=False`) and Cycles-bake Albedo (EMIT),
     Normal, Roughness, optional AO & Metallic, plus optional glTF 2.0 ORM packing (RAII scene restore)."""
@@ -505,7 +469,7 @@ def unwrap_and_cycles_bake_pbr(
         scene.cycles.samples = int(samples)
         scene.render.bake.use_selected_to_active = True
         scene.render.bake.cage_extrusion = cage_extrusion
-        scene.render.bake.max_ray_distance = cage_extrusion * 3.0
+        scene.render.bake.max_ray_distance = cage_extrusion * CYCLES_MAX_RAY_DIST_MULT
         scene.render.bake.margin = int(bake_margin)
 
         for ch, btype, cspace, emit_socket in channels:
@@ -538,33 +502,35 @@ def unwrap_and_cycles_bake_pbr(
                 bpy.ops.object.bake(type=btype)
 
                 if ch == "albedo" and (
-                    color_gain != (1.0, 1.0, 1.0)
-                    or abs(color_gamma - 1.0) > 1e-3
+                    color_gain != DEFAULT_BAKE_PROFILE.color_gain
+                    or abs(color_gamma - 1.0) > COLOR_GAMMA_IDENTITY_EPS
                     or dark_fill_rgb is not None
                     or bright_clamp_luma is not None
                 ):
-                    buf = np.empty(res * res * 4, dtype=np.float32)
+                    buf = np.empty(res * res * RGBA_CHANNELS, dtype=np.float32)
                     img.pixels.foreach_get(buf)
-                    px = buf.reshape((-1, 4))
-                    luma = 0.2126 * px[:, 0] + 0.7152 * px[:, 1] + 0.0722 * px[:, 2]
+                    px = buf.reshape((-1, RGBA_CHANNELS))
+                    luma = REC709_LUMA_R * px[:, 0] + REC709_LUMA_G * px[:, 1] + REC709_LUMA_B * px[:, 2]
                     fill = np.array(dark_fill_rgb, dtype=np.float32)[None, :] if dark_fill_rgb is not None else None
                     if fill is not None:
-                        mask = np.clip((0.15 - luma) / 0.08, 0.0, 1.0)[:, None]
+                        mask = np.clip((DARK_FILL_LUMA_MAX - luma) / DARK_FILL_LUMA_RAMP, 0.0, 1.0)[:, None]
                         px[:, :3] = px[:, :3] * (1.0 - mask) + fill * mask
                     if bright_clamp_luma is not None:
                         if fill is not None:
-                            bmask = np.clip((luma - bright_clamp_luma) / 0.06, 0.0, 1.0)[:, None]
+                            bmask = np.clip((luma - bright_clamp_luma) / BRIGHT_CLAMP_FILL_RAMP, 0.0, 1.0)[:, None]
                             px[:, :3] = px[:, :3] * (1.0 - bmask) + fill * bmask
                             sat = px[:, :3].max(axis=1) - px[:, :3].min(axis=1)
-                            fmask = np.clip((luma - (bright_clamp_luma - 0.04)) / 0.05, 0.0, 1.0) * np.clip(
-                                (0.045 - sat) / 0.025, 0.0, 1.0
-                            )
+                            fmask = np.clip(
+                                (luma - (bright_clamp_luma - BRIGHT_FLAT_LUMA_OFFSET)) / BRIGHT_FLAT_LUMA_RAMP,
+                                0.0,
+                                1.0,
+                            ) * np.clip((BRIGHT_FLAT_SAT_MAX - sat) / BRIGHT_FLAT_SAT_RAMP, 0.0, 1.0)
                             px[:, :3] = px[:, :3] * (1.0 - fmask[:, None]) + fill * fmask[:, None]
                         else:
                             over = luma > bright_clamp_luma
-                            scale_c = np.where(over, bright_clamp_luma / np.maximum(luma, 1e-6), 1.0)[:, None]
+                            scale_c = np.where(over, bright_clamp_luma / np.maximum(luma, LUMA_DIV_EPS), 1.0)[:, None]
                             px[:, :3] = np.clip(px[:, :3] * scale_c, 0.0, 1.0)
-                    if color_gain != (1.0, 1.0, 1.0) or abs(color_gamma - 1.0) > 1e-3:
+                    if color_gain != DEFAULT_BAKE_PROFILE.color_gain or abs(color_gamma - 1.0) > COLOR_GAMMA_IDENTITY_EPS:
                         for ci in range(3):
                             px[:, ci] = np.clip((np.maximum(px[:, ci], 0.0) ** color_gamma) * color_gain[ci], 0.0, 1.0)
                     img.pixels.foreach_set(px.ravel())
@@ -572,10 +538,10 @@ def unwrap_and_cycles_bake_pbr(
                 if ch == "roughness" and roughness_range is not None:
                     r_min, r_max = roughness_range
                     r_mid = 0.5 * (r_min + r_max)
-                    buf = np.empty(res * res * 4, dtype=np.float32)
+                    buf = np.empty(res * res * RGBA_CHANNELS, dtype=np.float32)
                     img.pixels.foreach_get(buf)
-                    px = buf.reshape((-1, 4))
-                    missed_thr = min(0.08, max(1e-3, r_min * 0.5))
+                    px = buf.reshape((-1, RGBA_CHANNELS))
+                    missed_thr = min(ROUGHNESS_MISSED_MAX_THR, max(ROUGHNESS_MISSED_MIN_THR, r_min * 0.5))
                     missed = px[:, 0] < missed_thr
                     px[missed, :3] = r_mid
                     px[:, :3] = np.clip(px[:, :3], r_min, r_max)
@@ -583,12 +549,12 @@ def unwrap_and_cycles_bake_pbr(
                     img.pixels.foreach_set(px.ravel())
 
                 if ch == "normal" and fix_missed_normals:
-                    buf = np.empty(res * res * 4, dtype=np.float32)
+                    buf = np.empty(res * res * RGBA_CHANNELS, dtype=np.float32)
                     img.pixels.foreach_get(buf)
-                    px = buf.reshape((-1, 4))
-                    bad_n = (px[:, 2] < 0.55) | ((px[:, 0] + px[:, 1] + px[:, 2]) < 0.30)
-                    px[bad_n, 0] = 0.5
-                    px[bad_n, 1] = 0.5
+                    px = buf.reshape((-1, RGBA_CHANNELS))
+                    bad_n = (px[:, 2] < NORMAL_MISSED_Z_MIN) | ((px[:, 0] + px[:, 1] + px[:, 2]) < NORMAL_MISSED_SUM_MIN)
+                    px[bad_n, 0] = NORMAL_NEUTRAL_XY
+                    px[bad_n, 1] = NORMAL_NEUTRAL_XY
                     px[bad_n, 2] = 1.0
                     px[:, 3] = 1.0
                     img.pixels.foreach_set(px.ravel())
@@ -642,9 +608,9 @@ def unwrap_and_cycles_bake_pbr(
         def _read_r_2d(key: str) -> np.ndarray | None:
             if key not in imgs:
                 return None
-            buf = np.empty(res * res * 4, dtype=np.float32)
+            buf = np.empty(res * res * RGBA_CHANNELS, dtype=np.float32)
             imgs[key][0].pixels.foreach_get(buf)
-            return buf.reshape((res, res, 4))[:, :, 0]
+            return buf.reshape((res, res, RGBA_CHANNELS))[:, :, 0]
 
         orm_rgb_u8 = orm_mod.pack_orm_arrays(
             ao=_read_r_2d("ao"),
@@ -654,8 +620,8 @@ def unwrap_and_cycles_bake_pbr(
         )
         orm_img = bpy.data.images.new(f"{tex_prefix}_orm", width=res, height=res, alpha=False)
         orm_img.colorspace_settings.name = "Non-Color"
-        orm_rgba = np.ones((res, res, 4), dtype=np.float32)
-        orm_rgba[:, :, :3] = orm_rgb_u8.astype(np.float32) / 255.0
+        orm_rgba = np.ones((res, res, RGBA_CHANNELS), dtype=np.float32)
+        orm_rgba[:, :, :3] = orm_rgb_u8.astype(np.float32) / UINT8_MAX_F
         orm_img.pixels.foreach_set(orm_rgba.ravel())
         orm_path = tex_dir_p / f"{tex_prefix}_orm.png"
         orm_img.filepath_raw = str(orm_path)
@@ -732,19 +698,19 @@ def main() -> None:
     ap.add_argument("--keep-materials", action="store_true", help="Replace only active material slot on --low instead of clearing all slots")
     args = ap.parse_args(argv)
 
-    bp = load_bake_profile(args.bake_profile) if args.bake_profile else {}
-    res = int(args.res if args.res is not None else bp.get("res", 2048))
-    cage_extrusion = float(args.cage_extrusion if args.cage_extrusion is not None else bp.get("cage_extrusion", 0.05))
-    samples = int(args.samples if args.samples is not None else bp.get("samples", 8))
-    bake_margin = int(args.bake_margin if args.bake_margin is not None else bp.get("bake_margin", 16))
-    reunwrap = False if args.no_reunwrap else bool(bp.get("reunwrap", True))
-    uv_method = str(args.uv_method if args.uv_method is not None else bp.get("uv_method", "smart"))
-    uv_margin = float(args.uv_margin if args.uv_margin is not None else bp.get("uv_margin", 0.008))
-    uv_v_max = float(args.uv_v_max if args.uv_v_max is not None else bp.get("uv_v_max", 1.0))
-    bake_metallic = bool(args.bake_metallic or bp.get("bake_metallic", False))
-    bake_ao = False if args.no_ao else bool(bp.get("bake_ao", True))
-    pack_orm = False if args.no_orm else bool(bp.get("pack_orm", True))
-    keep_materials = bool(args.keep_materials or bp.get("keep_materials", False))
+    bp = load_bake_profile(args.bake_profile) if args.bake_profile else DEFAULT_BAKE_PROFILE
+    res = int(args.res if args.res is not None else bp.res)
+    cage_extrusion = float(args.cage_extrusion if args.cage_extrusion is not None else bp.cage_extrusion)
+    samples = int(args.samples if args.samples is not None else bp.samples)
+    bake_margin = int(args.bake_margin if args.bake_margin is not None else bp.bake_margin)
+    reunwrap = False if args.no_reunwrap else bp.reunwrap
+    uv_method = str(args.uv_method if args.uv_method is not None else bp.uv_method)
+    uv_margin = float(args.uv_margin if args.uv_margin is not None else bp.uv_margin)
+    uv_v_max = float(args.uv_v_max if args.uv_v_max is not None else bp.uv_v_max)
+    bake_metallic = bool(args.bake_metallic or bp.bake_metallic)
+    bake_ao = False if args.no_ao else bp.bake_ao
+    pack_orm = False if args.no_orm else bp.pack_orm
+    keep_materials = bool(args.keep_materials or bp.keep_materials)
 
     in_p = Path(args.blend_in)
     if in_p.suffix.lower() != ".blend":
@@ -757,16 +723,31 @@ def main() -> None:
         raise ValueError(f"--high and --low must be distinct objects, both were {args.high!r}")
     if not args.tex_prefix or "/" in args.tex_prefix or "\\" in args.tex_prefix or ".." in args.tex_prefix:
         raise ValueError(f"--tex-prefix must be a clean single filename segment, got {args.tex_prefix!r}")
-    if res < 16:
-        raise ValueError(f"--res must be >= 16, got {res}")
-    if samples < 1:
-        raise ValueError(f"--samples must be >= 1, got {samples}")
-    if bake_margin < 0:
-        raise ValueError(f"--bake-margin must be >= 0, got {bake_margin}")
-    if not math.isfinite(cage_extrusion) or cage_extrusion < 0.0:
-        raise ValueError(f"--cage-extrusion must be finite and >= 0.0, got {cage_extrusion}")
-    if reunwrap:
-        uv_mod.validate_unwrap_params(method=uv_method, margin=uv_margin, uv_v_max=uv_v_max)
+    resolved_bp = cs.BakeProfile(
+        res=res,
+        cage_extrusion=cage_extrusion,
+        samples=samples,
+        bake_margin=bake_margin,
+        color_gain=bp.color_gain,
+        color_gamma=bp.color_gamma,
+        dark_fill_rgb=bp.dark_fill_rgb,
+        bright_clamp_luma=bp.bright_clamp_luma,
+        uv_v_max=uv_v_max,
+        roughness_range=bp.roughness_range,
+        specular_ior=bp.specular_ior,
+        fix_missed_normals=bp.fix_missed_normals,
+        bake_metallic=bake_metallic,
+        bake_ao=bake_ao,
+        pack_orm=pack_orm,
+        reunwrap=reunwrap,
+        uv_method=uv_method,
+        uv_margin=uv_margin,
+        keep_materials=keep_materials,
+    )
+    if resolved_bp.reunwrap:
+        uv_mod.validate_unwrap_params(
+            method=resolved_bp.uv_method, margin=resolved_bp.uv_margin, uv_v_max=resolved_bp.uv_v_max
+        )
 
     bpy.ops.wm.open_mainfile(filepath=str(in_p))
     high_obj = bpy.data.objects.get(args.high)
@@ -781,25 +762,25 @@ def main() -> None:
         low_obj=low_obj,
         tex_prefix=args.tex_prefix,
         tex_dir=args.tex_dir,
-        res=res,
-        cage_extrusion=cage_extrusion,
-        color_gain=bp.get("color_gain", (1.0, 1.0, 1.0)),
-        color_gamma=float(bp.get("color_gamma", 1.0)),
-        dark_fill_rgb=bp.get("dark_fill_rgb"),
-        bright_clamp_luma=bp.get("bright_clamp_luma"),
-        uv_v_max=uv_v_max,
-        roughness_range=bp.get("roughness_range"),
-        specular_ior=bp.get("specular_ior"),
-        fix_missed_normals=bool(bp.get("fix_missed_normals", False)),
-        bake_metallic=bake_metallic,
-        bake_ao=bake_ao,
-        pack_orm=pack_orm,
-        reunwrap=reunwrap,
-        uv_method=uv_method,
-        uv_margin=uv_margin,
-        samples=samples,
-        bake_margin=bake_margin,
-        keep_materials=keep_materials,
+        res=resolved_bp.res,
+        cage_extrusion=resolved_bp.cage_extrusion,
+        color_gain=resolved_bp.color_gain,
+        color_gamma=resolved_bp.color_gamma,
+        dark_fill_rgb=resolved_bp.dark_fill_rgb,
+        bright_clamp_luma=resolved_bp.bright_clamp_luma,
+        uv_v_max=resolved_bp.uv_v_max,
+        roughness_range=resolved_bp.roughness_range,
+        specular_ior=resolved_bp.specular_ior,
+        fix_missed_normals=resolved_bp.fix_missed_normals,
+        bake_metallic=resolved_bp.bake_metallic,
+        bake_ao=resolved_bp.bake_ao,
+        pack_orm=resolved_bp.pack_orm,
+        reunwrap=resolved_bp.reunwrap,
+        uv_method=resolved_bp.uv_method,
+        uv_margin=resolved_bp.uv_margin,
+        samples=resolved_bp.samples,
+        bake_margin=resolved_bp.bake_margin,
+        keep_materials=resolved_bp.keep_materials,
     )
 
     if args.blend_out:

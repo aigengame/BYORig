@@ -201,11 +201,16 @@ uv run --no-sync python scripts/colab/run_multiview_3d.py \
 uv run --no-sync python scripts/colab/cache_models_to_drive.py \
   --drive-remote gdrive:byorig --rclone-conf /content/.rclone.conf --precision both
 
-# Local Blender 5.2 Gate-2 geometry + multi-view EEVEE audit
+# Local Blender 5.2 Gate-2 geometry + multi-view EEVEE audit (manifest mode reads required per-job `target_height_m`)
 blender -b --factory-startup --python-exit-code 1 --python scripts/local/audit_raw_glbs.py -- \
   --manifest configs/manifests/biped_character.example.json \
   --job-filter raw_hero_body_apose \
   --raw-dir outputs/stage3/raw \
+  --out-dir outputs/stage3/qc
+
+# Or audit a single standalone raw .glb (`--target-height` is required in `--glb` mode; mutually exclusive with `--manifest`)
+blender -b --factory-startup --python-exit-code 1 --python scripts/local/audit_raw_glbs.py -- \
+  --glb outputs/stage3/raw/raw_prop.glb --asset-role prop --target-height 0.50 \
   --out-dir outputs/stage3/qc
 ```
 
@@ -238,11 +243,11 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/local/unwrap_
   --in outputs/unwrapped.blend --audit-only --min-coverage-pct 30 --max-coverage-pct 100.5
 
 # Single-part Cycles EMIT PBR + ORM re-bake (preserving existing UVs via --no-reunwrap;
-# optionally pass --bake-profile bake_profile.json with color_gain / roughness_range / samples / keep_materials)
+# optionally pass --bake-profile configs/bake_profiles/default.example.json with color_gain / roughness_range / samples / keep_materials)
 blender -b --factory-startup --python-exit-code 1 --python scripts/local/retopo_bake_core.py -- \
   --blend-in outputs/unwrapped.blend --high Raw_High --low Retopo_Low \
   --tex-prefix asset_part --tex-dir outputs/textures --res 2048 --no-reunwrap \
-  --bake-profile path/to/bake_profile.json \
+  --bake-profile configs/bake_profiles/default.example.json \
   --blend-out outputs/baked.blend
 
 # Stage 4C (Standalone ORM Packer — pure Python, glTF 2.0 R=AO / G=Roughness / B=Metallic)
@@ -313,7 +318,7 @@ uv run --no-sync python scripts/local/verify_glbs.py \
 
 **BYORig** is a stateless, asset-agnostic upstream pipeline governed by the canonical DDD domain glossary in **[`CONTEXT.md`](CONTEXT.md)** (Single Source of Truth for all BYORig domain terms and quality-gate names). Downstream game repositories integrate with BYORig through a **3-tier reuse model** symmetric with **[BYOMocap](https://github.com/aigengame/BYOMocap)**:
 
-1. **Tier 1 — Declarative CLI & Contracts (default)**: Keep pure JSON data (`AssetManifest`, `RigSpec`, `BakeProfile`) in your game repository and invoke BYORig CLIs as stateless build steps. Stage 5 emits a complete `RigProfile` (`root_ctrl`, `def_bones` [17-key biped or dynamic quadruped], `ctrl_bones` [22-key canonical biped or dynamic quadruped], biped-only `ctrl_prefixes` and optional `clavicle_auto_bones`, `weapon_spec`, `engine_contract`, plus optional `export_names` when declared in `RigSpec`). Both `verify_glbs.py --rig-profile` and BYOMocap consume this file directly with zero hand-maintained duplicates.
+1. **Tier 1 — Declarative CLI & Contracts (default)**: Keep pure JSON data in your game repository and invoke BYORig CLIs as stateless build steps (zero hardcoded asset dimensions). Input contracts cover `AssetManifest` (explicit per-job `target_height_m`), `BakeProfile`, and `RigSpec` (explicit armed `weapon_spec` geometry/`rail_bounds_y` and optional `rig_mechanics` deformation overrides). Every contract is governed by zero-dependency, pure-stdlib frozen `@dataclass` schemas in [`scripts/local/contract_schemas.py`](scripts/local/contract_schemas.py) and mirrored with explicit defaults in `configs/{manifests,bake_profiles,landmarks}/*.example.json`. Stage 5 emits a complete `RigProfile` (`root_ctrl`, `def_bones` [17-key biped or dynamic quadruped], `ctrl_bones` [22-key canonical biped or dynamic quadruped], biped-only `ctrl_prefixes` and optional `clavicle_auto_bones`, `weapon_spec` including resolved `rail_bounds_y`, `engine_contract`, plus optional `export_names` when declared in `RigSpec`). Both `verify_glbs.py --rig-profile` and BYOMocap consume this file directly with zero hand-maintained duplicates.
 2. **Tier 2 — Stage 5 Strategy Plugins (`--plugin <module.py>`)**: Register custom `SkinningStrategy` or `Gate3AContract` entries via `register(registry)` without modifying BYORig source:
    ```python
    import rig_contract as rc

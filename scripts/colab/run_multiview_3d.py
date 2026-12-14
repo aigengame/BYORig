@@ -20,6 +20,47 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+_LOCAL_SCRIPTS_DIR = str(Path(__file__).resolve().parents[1] / "local")
+if _LOCAL_SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _LOCAL_SCRIPTS_DIR)
+
+import contract_schemas as cs  # noqa: E402
+
+# Stage 3 operational defaults & Gate-2 humanoid geometry audit constants (contract defaults live in contract_schemas.py)
+DEFAULT_COMFY_PORT = 8188  # Local ComfyUI HTTP API port
+DEFAULT_TARGET_FACES = cs.DEFAULT_MANIFEST_TARGET_FACES  # Default TRELLIS.2 remesh target face budget
+DEFAULT_TEX_SIZE = cs.DEFAULT_MANIFEST_TEX_SIZE  # Default TRELLIS.2 PBR texture resolution (px)
+DEFAULT_SEED = cs.DEFAULT_MANIFEST_SEED  # Deterministic generation seed when omitted
+DEFAULT_FOV_DEG = cs.DEFAULT_MANIFEST_FOV_DEG  # Default multi-view camera vertical FOV (deg)
+DEFAULT_JOB_TIMEOUT_S = 600  # Per-job ComfyUI inference timeout (s)
+VALID_ASSET_ROLES: tuple[str, ...] = cs.VALID_ASSET_ROLES
+NORM_DIM_EPS_M = 1e-4  # Floor denominator (m) avoiding division by zero during metric scaling
+BYTES_PER_MB = 1e6  # Decimal megabyte divisor for GLB size telemetry
+METERS_TO_CM = 100.0  # Metric unit conversion (m -> cm)
+PERCENT_SCALE = 100.0  # Dimensionless ratio-to-percentage multiplier (%)
+HUMANOID_TORSO_Z_MIN_RATIO = 0.40  # Lower torso height fraction for L/R symmetry median
+HUMANOID_TORSO_Z_MAX_RATIO = 0.75  # Upper torso height fraction for L/R symmetry median
+HUMANOID_MIN_BAND_VERTS = 50  # Minimum vertex samples required in a torso/armpit slice
+HUMANOID_ARMPIT_HEIGHT_FRACS: tuple[float, ...] = (0.66, 0.68, 0.70, 0.725)  # Armpit clearance probe heights
+HUMANOID_ARMPIT_BAND_HALF_M = 0.015  # Vertical half-thickness (m) of armpit slice band
+HUMANOID_ARMPIT_MIN_GAP_M = 0.025  # Minimum horizontal gap (m) counted as an armpit separation
+COMFY_SHUTDOWN_WAIT_S = 10  # Graceful wait (s) before killing ComfyUI child process
+API_GET_TIMEOUT_S = 60  # HTTP GET timeout (s) for local ComfyUI API
+API_POST_TIMEOUT_S = 120  # HTTP POST timeout (s) for local ComfyUI API
+HTTP_ERR_LOG_CHARS = 2000  # Max HTTP error response chars logged on failure
+COMFY_VRAM_FREE_WAIT_S = 2.0  # Delay (s) after /free before queueing next job
+COMFY_POLL_INTERVAL_S = 3.0  # Polling interval (s) for ComfyUI /history/{prompt_id}
+BF16_MIN_VRAM_MB = 36000  # Minimum GPU VRAM (MB) to run BF16 Pixal3D UNet instead of INT8
+MIN_MODEL_FILE_BYTES = 10_000_000  # Minimum cached weight size (bytes) treated as valid
+BYTES_PER_GB = 1e9  # Decimal gigabyte divisor for model download telemetry
+COMFY_STARTUP_POLL_ATTEMPTS = 90  # Max startup readiness probes before failing ComfyUI launch
+COMFY_STARTUP_POLL_INTERVAL_S = 2.0  # Delay (s) between ComfyUI startup readiness probes
+COMFY_LOG_TAIL_CHARS = 4000  # Tail chars printed from ComfyUI log on startup failure
+PIXAL3D_REQUIRED_VIEWS = 4  # Exact orthographic view count [front, left, back, right]
+PIXAL3D_CROP_SIZE_PX = 1024  # Pixal3D ImageCropToMask & Save3DAdvanced preview resolution (px)
+PIXAL3D_CROP_PAD_FACTOR = 1.1  # Mask crop padding factor for multi-view conditioning
+TRELLIS2_MAX_AO_RES_PX = 2048  # Upper cap (px) on TRELLIS.2 BakeAmbientOcclusion resolution
+
 
 def run(cmd: list[str], check: bool = True, cwd: str | None = None) -> subprocess.CompletedProcess:
     print(f"$ {' '.join(cmd)}", flush=True)
@@ -27,7 +68,7 @@ def run(cmd: list[str], check: bool = True, cwd: str | None = None) -> subproces
 
 
 def api_get(port: int, path: str) -> dict:
-    with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=60) as r:
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=API_GET_TIMEOUT_S) as r:
         return json.loads(r.read().decode())
 
 
@@ -40,24 +81,24 @@ def api_post(port: int, path: str, payload: dict) -> dict:
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=120) as r:
+        with urllib.request.urlopen(req, timeout=API_POST_TIMEOUT_S) as r:
             body = r.read().decode().strip()
             return json.loads(body) if body else {}
     except urllib.error.HTTPError as e:
         err_body = e.read().decode(errors="replace")
-        print(f"[HTTP {e.code}] {path} -> {err_body[:2000]}", flush=True)
+        print(f"[HTTP {e.code}] {path} -> {err_body[:HTTP_ERR_LOG_CHARS]}", flush=True)
         raise
 
 
 def free_vram(port: int) -> None:
     try:
         api_post(port, "/free", {"unload_models": True, "free_memory": True})
-        time.sleep(2.0)
+        time.sleep(COMFY_VRAM_FREE_WAIT_S)
     except Exception as e:
         print(f"[WARN] /free failed: {e}", flush=True)
 
 
-def submit_and_wait(port: int, prompt_dict: dict, label: str, timeout_s: int = 600) -> dict:
+def submit_and_wait(port: int, prompt_dict: dict, label: str, timeout_s: int = DEFAULT_JOB_TIMEOUT_S) -> dict:
     t0 = time.time()
     resp = api_post(port, "/prompt", {"prompt": prompt_dict})
     pid = resp["prompt_id"]
@@ -75,7 +116,7 @@ def submit_and_wait(port: int, prompt_dict: dict, label: str, timeout_s: int = 6
             return entry.get("outputs", {})
         if time.time() - t0 > timeout_s:
             raise TimeoutError(f"ComfyUI timeout ({timeout_s}s) on {label}")
-        time.sleep(3.0)
+        time.sleep(COMFY_POLL_INTERVAL_S)
 
 
 def check_gpu() -> tuple[str, int]:
@@ -102,7 +143,7 @@ def check_gpu() -> tuple[str, int]:
 def select_unet_name(vram_mb: int, unet_override: str = "") -> str:
     if unet_override:
         return unet_override
-    return "pixal3d_multiview_bf16.safetensors" if vram_mb >= 36000 else "pixal3d_multiview_int8_convrot.safetensors"
+    return "pixal3d_multiview_bf16.safetensors" if vram_mb >= BF16_MIN_VRAM_MB else "pixal3d_multiview_int8_convrot.safetensors"
 
 
 def _rclone_pull_model(rclone_remote: str, rclone_conf: Path, rel_p: Path, dst_p: Path) -> bool:
@@ -122,8 +163,8 @@ def _rclone_pull_model(rclone_remote: str, rclone_conf: Path, rel_p: Path, dst_p
         ["rclone", "--config", str(rclone_conf), "copyto", remote_path, str(dst_p), "--stats=15s", "--stats-one-line"],
         check=False,
     )
-    if res.returncode == 0 and dst_p.exists() and dst_p.stat().st_size > 10_000_000:
-        print(f"[RCLONE-OK] {dst_p.name} ({dst_p.stat().st_size / 1e9:.2f} GB in {time.time() - t0:.1f}s)", flush=True)
+    if res.returncode == 0 and dst_p.exists() and dst_p.stat().st_size > MIN_MODEL_FILE_BYTES:
+        print(f"[RCLONE-OK] {dst_p.name} ({dst_p.stat().st_size / BYTES_PER_GB:.2f} GB in {time.time() - t0:.1f}s)", flush=True)
         return True
     dst_p.unlink(missing_ok=True)
     return False
@@ -164,12 +205,12 @@ def stage_models(
     for repo, remote_fn, rel_p in specs:
         dst_p = comfy_dir / "models" / rel_p
         dst_p.parent.mkdir(parents=True, exist_ok=True)
-        if dst_p.exists() and dst_p.stat().st_size > 10_000_000:
+        if dst_p.exists() and dst_p.stat().st_size > MIN_MODEL_FILE_BYTES:
             print(f"[SKIP] Cached on NVMe: {dst_p.name}", flush=True)
             continue
         if local_model_root:
             cached = local_model_root / rel_p
-            if cached.exists() and cached.stat().st_size > 10_000_000:
+            if cached.exists() and cached.stat().st_size > MIN_MODEL_FILE_BYTES:
                 if dst_p.is_symlink() or dst_p.exists():
                     dst_p.unlink()
                 dst_p.symlink_to(cached)
@@ -190,7 +231,7 @@ def stage_models(
             if dst_p.is_symlink() or dst_p.exists():
                 dst_p.unlink()
             dst_p.symlink_to(src_p)
-            print(f"[HF-OK] {dst_p.name} ({src_p.stat().st_size / 1e9:.2f} GB in {time.time() - t0:.1f}s)", flush=True)
+            print(f"[HF-OK] {dst_p.name} ({src_p.stat().st_size / BYTES_PER_GB:.2f} GB in {time.time() - t0:.1f}s)", flush=True)
         except Exception as exc:
             if not prefer_rclone and _rclone_pull_model(rclone_remote, conf_path, rel_p, dst_p):
                 print(f"[WARN] HF download failed ({exc}); recovered from {rclone_remote}.", flush=True)
@@ -198,19 +239,20 @@ def stage_models(
             raise
 
 
-def stage_inputs(comfy_dir: Path, input_dir: Path, jobs: list[dict]) -> list[str]:
-    """Copy ONLY view images explicitly referenced by `jobs` (plus mirror sources) into `comfy_dir/input`."""
+def stage_inputs(comfy_dir: Path, input_dir: Path, jobs: list[cs.AssetManifestJob]) -> list[str]:
+    """Copy ONLY view images explicitly referenced by typed `jobs` (plus mirror sources) into `comfy_dir/input`."""
     from PIL import Image, ImageOps
 
     comfy_in = comfy_dir / "input"
     comfy_in.mkdir(parents=True, exist_ok=True)
     needed: set[str] = set()
     for job in jobs:
-        mirror_targets = set((job.get("mirror_from") or {}).keys())
-        for v in job.get("views", []):
+        mirror_map = job.mirror_map
+        mirror_targets = set(mirror_map.keys())
+        for v in job.views:
             if v not in mirror_targets:
                 needed.add(v)
-        for src_name in (job.get("mirror_from") or {}).values():
+        for src_name in mirror_map.values():
             needed.add(src_name)
 
     staged: list[str] = []
@@ -222,7 +264,7 @@ def stage_inputs(comfy_dir: Path, input_dir: Path, jobs: list[dict]) -> list[str
         staged.append(fname)
 
     for job in jobs:
-        for dst_name, src_name in (job.get("mirror_from") or {}).items():
+        for dst_name, src_name in job.mirror_from:
             src_p = comfy_in / src_name
             dst_p = comfy_in / dst_name
             if not src_p.is_file():
@@ -256,7 +298,7 @@ def start_comfy_server(comfy_dir: Path, comfy_python: str, port: int, log_path: 
         stdout=logf,
         stderr=subprocess.STDOUT,
     )
-    for _ in range(90):
+    for _ in range(COMFY_STARTUP_POLL_ATTEMPTS):
         try:
             info = api_get(port, "/object_info/Pixal3DMultiViewConditioning")
             if "Pixal3DMultiViewConditioning" in info:
@@ -266,17 +308,18 @@ def start_comfy_server(comfy_dir: Path, comfy_python: str, port: int, log_path: 
             pass
         if proc.poll() is not None:
             logf.close()
-            print(log_path.read_text(encoding="utf-8", errors="replace")[-4000:], flush=True)
+            print(log_path.read_text(encoding="utf-8", errors="replace")[-COMFY_LOG_TAIL_CHARS:], flush=True)
             raise RuntimeError("ComfyUI server exited prematurely!")
-        time.sleep(2.0)
+        time.sleep(COMFY_STARTUP_POLL_INTERVAL_S)
     proc.terminate()
     try:
-        proc.wait(timeout=10)
+        proc.wait(timeout=COMFY_SHUTDOWN_WAIT_S)
     except subprocess.TimeoutExpired:
         proc.kill()
     logf.close()
-    print(log_path.read_text(encoding="utf-8", errors="replace")[-4000:], flush=True)
-    raise RuntimeError("ComfyUI server failed to expose Pixal3DMultiViewConditioning within 180s!")
+    print(log_path.read_text(encoding="utf-8", errors="replace")[-COMFY_LOG_TAIL_CHARS:], flush=True)
+    startup_timeout_s = int(COMFY_STARTUP_POLL_ATTEMPTS * COMFY_STARTUP_POLL_INTERVAL_S)
+    raise RuntimeError(f"ComfyUI server failed to expose Pixal3DMultiViewConditioning within {startup_timeout_s}s!")
 
 
 def inspect_required_nodes(port: int) -> dict:
@@ -328,14 +371,16 @@ def build_pixal3d_multiview_prompt(
     unet_name: str,
     views: list[str],
     out_prefix: str,
-    target_faces: int = 100000,
-    tex_size: int = 2048,
-    fov: float = 20.0,
-    seed: int = 42,
+    target_faces: int = DEFAULT_TARGET_FACES,
+    tex_size: int = DEFAULT_TEX_SIZE,
+    fov: float = DEFAULT_FOV_DEG,
+    seed: int = DEFAULT_SEED,
 ) -> dict:
     """Build ComfyUI API prompt matching `workflows/3d_pixal3d_multi_views_official.json`."""
-    if len(views) != 4:
-        raise ValueError(f"Pixal3DMultiViewConditioning requires 4 views [front, left, back, right], got {len(views)}")
+    if len(views) != PIXAL3D_REQUIRED_VIEWS:
+        raise ValueError(
+            f"Pixal3DMultiViewConditioning requires {PIXAL3D_REQUIRED_VIEWS} views [front, left, back, right], got {len(views)}"
+        )
 
     def fill_defaults(cls: str, overrides: dict) -> dict:
         req = node_sigs.get(cls, {}).get("required", {})
@@ -364,10 +409,10 @@ def build_pixal3d_multiview_prompt(
         "412": {"class_type": "RemoveBackground", "inputs": {"bg_removal_model": ["193", 0], "image": ["402", 0]}},
         "413": {"class_type": "RemoveBackground", "inputs": {"bg_removal_model": ["193", 0], "image": ["403", 0]}},
         "414": {"class_type": "RemoveBackground", "inputs": {"bg_removal_model": ["193", 0], "image": ["404", 0]}},
-        "421": {"class_type": "ImageCropToMask", "inputs": {"images": ["401", 0], "masks": ["411", 0], "width": 1024, "height": 1024, "pad_factor": 1.1, "grow_mask": 0, "background": "#000000"}},
-        "422": {"class_type": "ImageCropToMask", "inputs": {"images": ["402", 0], "masks": ["412", 0], "width": 1024, "height": 1024, "pad_factor": 1.1, "grow_mask": 0, "background": "#000000"}},
-        "423": {"class_type": "ImageCropToMask", "inputs": {"images": ["403", 0], "masks": ["413", 0], "width": 1024, "height": 1024, "pad_factor": 1.1, "grow_mask": 0, "background": "#000000"}},
-        "424": {"class_type": "ImageCropToMask", "inputs": {"images": ["404", 0], "masks": ["414", 0], "width": 1024, "height": 1024, "pad_factor": 1.1, "grow_mask": 0, "background": "#000000"}},
+        "421": {"class_type": "ImageCropToMask", "inputs": {"images": ["401", 0], "masks": ["411", 0], "width": PIXAL3D_CROP_SIZE_PX, "height": PIXAL3D_CROP_SIZE_PX, "pad_factor": PIXAL3D_CROP_PAD_FACTOR, "grow_mask": 0, "background": "#000000"}},
+        "422": {"class_type": "ImageCropToMask", "inputs": {"images": ["402", 0], "masks": ["412", 0], "width": PIXAL3D_CROP_SIZE_PX, "height": PIXAL3D_CROP_SIZE_PX, "pad_factor": PIXAL3D_CROP_PAD_FACTOR, "grow_mask": 0, "background": "#000000"}},
+        "423": {"class_type": "ImageCropToMask", "inputs": {"images": ["403", 0], "masks": ["413", 0], "width": PIXAL3D_CROP_SIZE_PX, "height": PIXAL3D_CROP_SIZE_PX, "pad_factor": PIXAL3D_CROP_PAD_FACTOR, "grow_mask": 0, "background": "#000000"}},
+        "424": {"class_type": "ImageCropToMask", "inputs": {"images": ["404", 0], "masks": ["414", 0], "width": PIXAL3D_CROP_SIZE_PX, "height": PIXAL3D_CROP_SIZE_PX, "pad_factor": PIXAL3D_CROP_PAD_FACTOR, "grow_mask": 0, "background": "#000000"}},
         "324": {
             "class_type": "Pixal3DMultiViewConditioning",
             "inputs": {
@@ -401,15 +446,17 @@ def build_pixal3d_multiview_prompt(
         "196": {"class_type": "UnwrapMesh", "inputs": {"mesh": ["238", 0], "segmenter": "pec", "resolution": tex_size, "padding": 1, "weld_distance": 0.0002}},
         "147": {"class_type": "BakeTextureFromVoxel", "inputs": {"mesh": ["196", 0], "voxel_colors": ["93", 0], "reference_mesh": ["92", 0], "texture_size": tex_size}},
         "224": {"class_type": "BakeNormalMapFromMesh", "inputs": {"low_poly": ["196", 0], "high_poly": ["241", 0], "resolution": tex_size, "cage_distance": 0.05, "ignore_backfaces": True}},
-        "233": {"class_type": "BakeAmbientOcclusion", "inputs": {"low_poly": ["196", 0], "high_poly": ["241", 0], "resolution": min(tex_size, 2048), "samples": 64, "max_distance": 0.71, "strength": 1.0, "bias": 0.01}},
+        "233": {"class_type": "BakeAmbientOcclusion", "inputs": {"low_poly": ["196", 0], "high_poly": ["241", 0], "resolution": min(tex_size, TRELLIS2_MAX_AO_RES_PX), "samples": 64, "max_distance": 0.71, "strength": 1.0, "bias": 0.01}},
         "210": {"class_type": "ApplyTextureToMesh", "inputs": {"mesh": ["196", 0], "base_color": ["147", 0], "metallic": ["147", 1], "roughness": ["147", 2], "occlusion": ["233", 0], "normal_map": ["224", 0]}},
         "260": {"class_type": "MeshSmoothNormals", "inputs": {"mesh": ["210", 0], "crease_angle": 180.0}},
         "285": {"class_type": "MeshToFile3D", "inputs": {"mesh": ["260", 0]}},
-        "372": {"class_type": "Save3DAdvanced", "inputs": {"model_3d": ["285", 0], "filename_prefix": f"byorig_3d/{out_prefix}", "viewport_state": "", "width": 1024, "height": 1024}},
+        "372": {"class_type": "Save3DAdvanced", "inputs": {"model_3d": ["285", 0], "filename_prefix": f"byorig_3d/{out_prefix}", "viewport_state": "", "width": PIXAL3D_CROP_SIZE_PX, "height": PIXAL3D_CROP_SIZE_PX}},
     }
 
 
-def audit_glb(glb_path: Path, asset_role: str = "prop", target_height_m: float = 1.80) -> dict:
+def audit_glb(glb_path: Path, asset_role: str, target_height_m: float) -> dict:
+    target_h = cs.validate_finite_float(target_height_m, "target_height_m", positive=True)
+
     import numpy as np
     import trimesh
 
@@ -421,7 +468,7 @@ def audit_glb(glb_path: Path, asset_role: str = "prop", target_height_m: float =
     info: dict = {
         "file": glb_path.name,
         "asset_role": asset_role,
-        "size_mb": round(glb_path.stat().st_size / 1e6, 2),
+        "size_mb": round(glb_path.stat().st_size / BYTES_PER_MB, 2),
         "verts": len(verts),
         "tris": len(mesh.faces),
         "extents": [round(float(x), 4) for x in ext],
@@ -429,26 +476,31 @@ def audit_glb(glb_path: Path, asset_role: str = "prop", target_height_m: float =
     }
     if asset_role == "body":
         up_ax = int(np.argmax(ext))
-        scale = target_height_m / max(float(ext[up_ax]), 1e-4)
+        scale = target_h / max(float(ext[up_ax]), NORM_DIM_EPS_M)
         v = verts * scale
         horiz = [ax for ax in (0, 1, 2) if ax != up_ax]
         x_ax = horiz[0] if ext[horiz[0]] >= ext[horiz[1]] else horiz[1]
         y_min = float(v[:, up_ax].min())
-        torso = v[(v[:, up_ax] - y_min >= target_height_m * 0.40) & (v[:, up_ax] - y_min <= target_height_m * 0.75)]
-        x_mid = float(np.median(torso[:, x_ax])) if len(torso) > 50 else float(np.median(v[:, x_ax]))
+        torso = v[
+            (v[:, up_ax] - y_min >= target_h * HUMANOID_TORSO_Z_MIN_RATIO)
+            & (v[:, up_ax] - y_min <= target_h * HUMANOID_TORSO_Z_MAX_RATIO)
+        ]
+        x_mid = float(np.median(torso[:, x_ax])) if len(torso) > HUMANOID_MIN_BAND_VERTS else float(np.median(v[:, x_ax]))
         l_max = float(v[:, x_ax].max() - x_mid)
         r_max = float(x_mid - v[:, x_ax].min())
-        sym_pct = abs(l_max - r_max) / max(l_max, r_max, 1e-4) * 100.0
+        sym_pct = abs(l_max - r_max) / max(l_max, r_max, NORM_DIM_EPS_M) * PERCENT_SCALE
         armpit_gaps_cm = []
-        for frac in (0.66, 0.68, 0.70, 0.725):
-            h_m = target_height_m * frac
-            band = v[np.abs((v[:, up_ax] - y_min) - h_m) < 0.015]
-            if len(band) > 50:
+        for frac in HUMANOID_ARMPIT_HEIGHT_FRACS:
+            h_m = target_h * frac
+            band = v[np.abs((v[:, up_ax] - y_min) - h_m) < HUMANOID_ARMPIT_BAND_HALF_M]
+            if len(band) > HUMANOID_MIN_BAND_VERTS:
                 xs = np.sort(band[:, x_ax])
                 diffs = np.diff(xs)
-                big = sorted(diffs[diffs > 0.025], reverse=True)
+                big = sorted(diffs[diffs > HUMANOID_ARMPIT_MIN_GAP_M], reverse=True)
                 if len(big) >= 2:
-                    armpit_gaps_cm.append((round(h_m, 2), round(float(big[0]) * 100.0, 2), round(float(big[1]) * 100.0, 2)))
+                    armpit_gaps_cm.append(
+                        (round(h_m, 2), round(float(big[0]) * METERS_TO_CM, 2), round(float(big[1]) * METERS_TO_CM, 2))
+                    )
         info["lr_symmetry_err_pct"] = round(sym_pct, 2)
         info["armpit_gaps_cm"] = armpit_gaps_cm
         print(f"[GATE2-HUMANOID] sym_err={sym_pct:.2f}% | armpit_gaps_cm={armpit_gaps_cm}", flush=True)
@@ -467,16 +519,19 @@ def main() -> None:
     ap.add_argument("--rclone-remote", default="", help="Optional Drive mirror remote (e.g. gdrive:byorig) for fallback/private models")
     ap.add_argument("--rclone-conf", default="/content/.rclone.conf", help="Path to rclone.conf when --rclone-remote is set")
     ap.add_argument("--prefer-rclone", action="store_true", help="Pull from --rclone-remote to NVMe before HuggingFace Xet")
-    ap.add_argument("--port", type=int, default=8188, help="ComfyUI server port")
+    ap.add_argument("--port", type=int, default=DEFAULT_COMFY_PORT, help="ComfyUI server port")
     ap.add_argument("--unet-override", default="", help="Explicit Pixal3D UNet filename (overrides VRAM auto-selection)")
     ap.add_argument("--job-filter", default="", help="Optional comma-separated job names to run from manifest")
     args = ap.parse_args()
 
     manifest_data = json.loads(Path(args.manifest).read_text(encoding="utf-8"))
-    jobs = manifest_data["jobs"] if isinstance(manifest_data, dict) else manifest_data
+    raw_jobs = manifest_data["jobs"] if isinstance(manifest_data, dict) and "jobs" in manifest_data else manifest_data
+    if not isinstance(raw_jobs, list):
+        raise ValueError(f"AssetManifest {args.manifest} must be a JSON list of jobs or an object with a 'jobs' list.")
+    jobs = [cs.AssetManifestJob.from_dict(raw_job, require_views=True, source=str(args.manifest)) for raw_job in raw_jobs]
     if args.job_filter:
         allow = {s.strip() for s in args.job_filter.split(",") if s.strip()}
-        jobs = [j for j in jobs if j["name"] in allow]
+        jobs = [j for j in jobs if j.name in allow]
         if not jobs:
             raise ValueError(f"No job in {args.manifest} matched --job-filter={args.job_filter!r}")
 
@@ -506,53 +561,38 @@ def main() -> None:
 
         audits: dict = {"gpu": gpu_raw, "vram_mb": vram_mb, "unet": unet_name, "assets": []}
         for job in jobs:
-            name = job["name"]
-            views = job["views"]
-            faces = int(job.get("target_faces", 100000))
-            tex_size = int(job.get("tex_size", 2048))
-            if "asset_type" in job:
-                raise ValueError(
-                    f"Legacy manifest key 'asset_type' in job {name!r} is unsupported; "
-                    "use 'asset_role' (body, garment, prop, creature)."
-                )
-            asset_role = job.get("asset_role", "prop")
-            if asset_role not in ("body", "garment", "prop", "creature"):
-                raise ValueError(
-                    f"Invalid asset_role={asset_role!r} in job {name!r}; expected one of ('body', 'garment', 'prop', 'creature')."
-                )
-            target_h = float(job.get("target_height_m", 1.80))
-            seed = int(job.get("seed", 42))
-
             free_vram(args.port)
             prompt = build_pixal3d_multiview_prompt(
                 node_sigs,
                 unet_name,
-                views,
-                name,
-                target_faces=faces,
-                tex_size=tex_size,
-                fov=float(job.get("fov", 20.0)),
-                seed=seed,
+                list(job.views),
+                job.name,
+                target_faces=job.target_faces,
+                tex_size=job.tex_size,
+                fov=job.fov,
+                seed=job.seed,
             )
             job_t0 = time.time() - 1.0
-            (out_dir / f"workflow_{name}.json").write_text(json.dumps(prompt, indent=2), encoding="utf-8")
-            outs = submit_and_wait(args.port, prompt, f"Pixal3D_TRELLIS2_{name}", timeout_s=600)
+            (out_dir / f"workflow_{job.name}.json").write_text(json.dumps(prompt, indent=2), encoding="utf-8")
+            outs = submit_and_wait(args.port, prompt, f"Pixal3D_TRELLIS2_{job.name}", timeout_s=DEFAULT_JOB_TIMEOUT_S)
 
             out_root_3d = comfy_dir / "output" / "byorig_3d"
             search_root = out_root_3d if out_root_3d.exists() else (comfy_dir / "output")
-            fresh_glb = find_fresh_job_glb(search_root, name, job_t0)
+            fresh_glb = find_fresh_job_glb(search_root, job.name, job_t0)
             if fresh_glb is None:
-                raise RuntimeError(f"No fresh GLB matching {name}(_NNNNN)?.glb produced for {name}! outputs={outs}")
-            dst_glb = raw_dir / f"{name}.glb"
+                raise RuntimeError(
+                    f"No fresh GLB matching {job.name}(_NNNNN)?.glb produced for {job.name}! outputs={outs}"
+                )
+            dst_glb = raw_dir / f"{job.name}.glb"
             shutil.copy2(fresh_glb, dst_glb)
-            audits["assets"].append(audit_glb(dst_glb, asset_role=asset_role, target_height_m=target_h))
+            audits["assets"].append(audit_glb(dst_glb, asset_role=job.asset_role, target_height_m=job.target_height_m))
 
         (out_dir / "gate2_metrics.json").write_text(json.dumps(audits, indent=2), encoding="utf-8")
         print("BYORIG_STAGE3_COMPLETE=OK", flush=True)
     finally:
         proc.terminate()
         try:
-            proc.wait(timeout=10)
+            proc.wait(timeout=COMFY_SHUTDOWN_WAIT_S)
         except subprocess.TimeoutExpired:
             proc.kill()
         logf.close()

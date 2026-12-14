@@ -103,6 +103,7 @@ Reference template: [`configs/landmarks/quadruped_feline.example.json`](../confi
 | `tail_segments` | Optional (default `6`) | `0` (tailless) or integer in `[2, 10]` |
 | `tail_points` | Required if `tail_segments > 0` | List of `>= 2` finite `[x, y, z]` 3D polyline points along the tail |
 | `armature_name`, `armature_data_name`, `character_mesh_prefix` | Optional | Defaults: `"Quadruped_Rig"`, `"Quadruped_Armature"`, `"Quadruped_"` |
+| `rig_mechanics` | Optional | Quadruped deformation policy overrides validated fail-closed by `contract_schemas.QuadrupedRigMechanics` (`pelvis_head_x_ratio`, `joint_helper_off_ratio`, `joint_helper_len_ratio`, `joint_helper_push_gain_ratio`; omitted uses defaults) |
 | `landmarks` (20 required keys) | Yes | Spine/head (strictly decreasing `Y` along `-Y` front): `hips`, `spine_001`, `spine_002`, `spine_003`, `chest_front`, `neck_001`, `neck_002`, `head_base`, `head_tip`. Left forelimb (`x > 0`): `scapula_l`, `shoulder_l`, `elbow_l`, `wrist_l`, `fore_paw_l`, `fore_toe_l`. Left hindlimb (`x > 0`): `hip_l`, `stifle_l`, `hock_l`, `hind_paw_l`, `hind_toe_l`. |
 | `landmarks` (optional keys) | Optional | `root_head` (default `[0,0,0]`); `jaw_base` + `jaw_tip` (must appear as a pair → enables `DEF-jaw`); `ear_l_base` + `ear_l_tip` (`ear_l_base.x > 0`, pair → enables `DEF-ear.L/R`) |
 

@@ -257,15 +257,15 @@ def test_verify_glbs_pure_lbs_joints1_tangents_org_leaks_and_prop_transforms(tmp
         encoding="utf-8",
     )
     derived = vg.resolve_contract_from_rig_profile(prof_path)
-    assert derived["def_prefix"] == "DEF-"
-    assert derived["weapon_socket"] == "DEF-weapon_root"
-    assert derived["weapon_parent"] == "DEF-spine.001"
-    assert derived["require_weapon_socket_track"] is True
-    assert derived["min_max_extent_m"] == 1.8
-    assert derived["max_max_extent_m"] == 2.2
-    assert derived["expected_joints"] == 64
-    assert derived["allow_animations"] is False
-    assert derived["require_pure_lbs_4weights"] is True
+    assert derived.def_prefix == "DEF-"
+    assert derived.weapon_socket == "DEF-weapon_root"
+    assert derived.weapon_parent == "DEF-spine.001"
+    assert derived.require_weapon_socket_track is True
+    assert derived.min_max_extent_m == 1.8
+    assert derived.max_max_extent_m == 2.2
+    assert derived.expected_joints == 64
+    assert derived.allow_animations is False
+    assert derived.require_pure_lbs_4weights is True
 
     legacy_prof = tmp_path / "legacy_rig_profile.json"
     legacy_prof.write_text(
@@ -489,7 +489,7 @@ def test_verify_glbs_pure_lbs_joints1_tangents_org_leaks_and_prop_transforms(tmp
         ),
         encoding="utf-8",
     )
-    assert vg.resolve_contract_from_rig_profile(custom_prefix_prof)["def_prefix"] == "BONE-"
+    assert vg.resolve_contract_from_rig_profile(custom_prefix_prof).def_prefix == "BONE-"
 
     # Out-of-range prop (2.5m > derived 2.2m from length_m=2.0) must FAIL, explicit --max-max-extent 2.6 must PASS
     big_prop = write_synthetic_glb(
@@ -600,15 +600,51 @@ def test_verify_glbs_pure_lbs_joints1_tangents_org_leaks_and_prop_transforms(tmp
     assert bad_track_cli.returncode != 0
     assert "--require-weapon-socket-track" in bad_track_cli.stderr
 
-    # REV-4: bool / non-dict / non-finite validation in resolve_contract_from_rig_profile
+    # REV-4 & PR #40 REV-2: bool / string / null / non-positive / NaN validation in Gate3BContract & verify_static_prop
     for bad_idx, bad_obj in enumerate(
         [
             ["not_a_dict"],
             {"weapon_spec": "bad"},
             {"weapon_spec": {"enabled": True, "length_m": True}},
+            {"weapon_spec": {"enabled": "false", "weapon_socket": "DEF-w", "length_m": 2.0}},
+            {"weapon_spec": {"enabled": None}},
+            {"weapon_spec": {"enabled": True, "weapon_socket": "DEF-w", "length_m": None}},
+            {"deform_bone_count": True},
+            {"deform_bone_count": 0},
+            {"deform_bone_count": None},
+            {"engine_contract": {"pure_lbs_max_weights": False}},
+            {"engine_contract": {"pure_lbs_max_weights": 0}},
+            {"engine_contract": {"pure_lbs_max_weights": None}},
         ]
     ):
         bp = tmp_path / f"bad_prof_{bad_idx}.json"
         bp.write_text(json.dumps(bad_obj), encoding="utf-8")
         with pytest.raises(ValueError):
             vg.resolve_contract_from_rig_profile(bp)
+
+    for bad_lo, bad_hi in (
+        (float("nan"), float("nan")),
+        (float("nan"), 3.0),
+        (0.5, float("nan")),
+        (float("inf"), 3.0),
+        (-0.5, 3.0),
+    ):
+        with pytest.raises(ValueError):
+            vg.verify_static_prop(scaled_prop, min_max_extent_m=bad_lo, max_max_extent_m=bad_hi)
+
+    nan_cli = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts/local/verify_glbs.py"),
+            "--prop",
+            str(scaled_prop),
+            "--min-max-extent",
+            "nan",
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=_UTF8_ENV,
+    )
+    assert nan_cli.returncode != 0

@@ -344,21 +344,21 @@ def test_biped_cage_uv_rig_gate3a_and_gate3b_closed_loop(blender_bin: str, tmp_p
     #    Read expected weapon_spec directly from rig_spec JSON (SSOT; zero duplicated staff literals).
     if str(SCRIPTS_LOCAL) not in sys.path:
         sys.path.insert(0, str(SCRIPTS_LOCAL))
-    import rig_contract as rc
+    import contract_schemas as cs
 
     spec_data = json.loads(rig_spec.read_text(encoding="utf-8"))
     spec_ws = spec_data["weapon_spec"]
     ws = profile["weapon_spec"]
     expected_grip_l_off = float(spec_ws["grip_l_rest_offset_y"])
     assert abs(expected_grip_l_off) > 0.0, "Example RigSpec must exercise non-zero grip_l_rest_offset_y"
-    rail_min, rail_max = rc.resolve_weapon_rail_bounds(spec_ws)
+    rail_min, rail_max = cs.WeaponSpec.resolve_rail_bounds(spec_ws)
     assert ws["grip_l_rest_offset_y"] == pytest.approx(expected_grip_l_off)
     assert ws["rail_bounds_y"] == [rail_min, rail_max]
     assert ws["rail_bounds_y"] == spec_ws["rail_bounds_y"]
     assert "rail_slide_ratio" not in ws
     assert "rest_head" not in ws and "rest_tail" not in ws
-    exp_r_min_y, exp_r_max_y = rc.compute_grip_local_y_bounds((rail_min, rail_max), 0.0)
-    exp_l_min_y, exp_l_max_y = rc.compute_grip_local_y_bounds((rail_min, rail_max), expected_grip_l_off)
+    exp_r_min_y, exp_r_max_y = cs.compute_grip_local_y_bounds((rail_min, rail_max), 0.0)
+    exp_l_min_y, exp_l_max_y = cs.compute_grip_local_y_bounds((rail_min, rail_max), expected_grip_l_off)
     rail_check_script = tmp_path / "check_weapon_rail_bounds.py"
     rail_check_script.write_text(
         f"""import math, bpy
@@ -484,6 +484,32 @@ for bn in ("MCH-grip.R", "MCH-grip.L"):
     y_hi = (pb_w.matrix.inverted() @ pb_g.matrix).translation.y
     assert abs(y_lo - (-0.40)) < 1e-4 and abs(y_hi - 1.50) < 1e-4, (bn, y_lo, y_hi)
 
+# D. Custom data-driven rig_mechanics overrides apply directly to Blender constraints, drivers, and elbow pole
+bpy.ops.wm.read_factory_settings(use_empty=True)
+custom_mech = {{
+    "clavicle_auto_influence": 0.22,
+    "clavicle_limit_max_x_deg": 24.0,
+    "forearm_twist_factors": [0.35, 0.75],
+    "shoulder_push_ratio": 0.032,
+    "elbow_pole_offset_ratio": [0.20, 0.90, -0.08],
+}}
+mech_spec = dict(spec, archetype="biped_unarmed", weapon_mesh_name="", weapon_spec={{"enabled": False}}, rig_mechanics=custom_mech)
+arm_m = rbc.build_dual_layer_biped_armature(mech_spec)
+pb_cl = arm_m.pose.bones["MCH-clavicle_auto.L"]
+c_follow = next(c for c in pb_cl.constraints if c.type == "COPY_ROTATION")
+c_lim_cl = next(c for c in pb_cl.constraints if c.type == "LIMIT_ROTATION")
+assert abs(c_follow.influence - 0.22) < 1e-5, c_follow.influence
+assert abs(c_lim_cl.max_x - __import__("math").radians(24.0)) < 1e-5, c_lim_cl.max_x
+fcurves = arm_m.animation_data.drivers
+tw1_expr = next(fc.driver.expression for fc in fcurves if fc.data_path == 'pose.bones["DEF-forearm_twist.01.L"].rotation_euler')
+tw2_expr = next(fc.driver.expression for fc in fcurves if fc.data_path == 'pose.bones["DEF-forearm_twist.02.L"].rotation_euler')
+assert tw1_expr == "tw * 0.35" and tw2_expr == "tw * 0.75", (tw1_expr, tw2_expr)
+arm_len = (Vector(spec["landmarks"]["elbow_l"]) - Vector(spec["landmarks"]["shoulder_l"])).length + (
+    Vector(spec["landmarks"]["wrist_l"]) - Vector(spec["landmarks"]["elbow_l"])
+).length
+exp_pole = Vector(spec["landmarks"]["elbow_l"]) + Vector((arm_len * 0.20, arm_len * 0.90, arm_len * -0.08))
+assert (arm_m.data.bones["CTRL-elbow_pole.L"].head_local - exp_pole).length < 1e-4
+
 print("EDGE_WEAPON_SPECS_OK=1", flush=True)
 """,
         encoding="utf-8",
@@ -605,6 +631,38 @@ def test_quadruped_cage_rig_gate3a_and_gate3b_closed_loop(blender_bin: str, tmp_
     q_gate3b = json.loads(gate3b_json.read_text(encoding="utf-8"))
     assert q_gate3b["model"]["joints"] == q_profile["deform_bone_count"]
     assert q_gate3b["model"]["pure_lbs_4weights_ok"] is True
+
+    # Empirical check: custom quadruped RigSpec['rig_mechanics'] overrides pelvis head ratio & helper push gain
+    quad_mech_script = tmp_path / "check_quad_rig_mechanics.py"
+    quad_mech_script.write_text(
+        f"""import sys, bpy
+from mathutils import Vector
+sys.path.insert(0, {str(SCRIPTS_LOCAL)!r})
+import audit_topology as topo_mod
+import rig_quadruped_core as rqc
+
+spec = topo_mod.load_quadruped_spec({str(rig_spec)!r})
+spec["rig_mechanics"] = {{"pelvis_head_x_ratio": 0.30, "joint_helper_push_gain_ratio": 0.12}}
+bpy.ops.wm.read_factory_settings(use_empty=True)
+rig, _ = rqc.build_hybrid_quadruped_rig(spec)
+exp_pelvis_x = spec["landmarks"]["hip_l"][0] * 0.30
+assert abs(rig.data.bones["DEF-pelvis.L"].head_local.x - exp_pelvis_x) < 1e-4, (
+    rig.data.bones["DEF-pelvis.L"].head_local.x, exp_pelvis_x
+)
+fore_seg = (Vector(spec["landmarks"]["elbow_l"]) - Vector(spec["landmarks"]["shoulder_l"])).length
+exp_gain = f"{{fore_seg * 0.12:.6f}}"
+el_expr = next(
+    fc.driver.expression
+    for fc in rig.animation_data.drivers
+    if fc.data_path == 'pose.bones["DEF-elbow_helper.L"].location'
+)
+assert el_expr.endswith(f"* {{exp_gain}}"), (el_expr, exp_gain)
+print("QUAD_RIG_MECHANICS_OK=1", flush=True)
+""",
+        encoding="utf-8",
+    )
+    qm_proc = _run_blender(blender_bin, ["-P", str(quad_mech_script)])
+    assert "QUAD_RIG_MECHANICS_OK=1" in qm_proc.stdout
 
 
 def test_articulated_hand_cage_and_watertight_wrist_weld(blender_bin: str, tmp_path: Path) -> None:
@@ -840,3 +898,101 @@ def test_cycles_cpu_emit_bake_orm_and_raw_glb_geometry_audit(blender_bin: str, t
     assert "ci_prop" in audit_data
     assert audit_data["ci_prop"]["tris"] > 0
     assert max(audit_data["ci_prop"]["extents_m"]) == pytest.approx(1.0, abs=0.05)
+
+    # 3. Fail-closed checks for audit_raw_glbs.py (Issue #38 Slice 2):
+    #    (a) --glb without --target-height must fail closed
+    fail_no_h = _run_blender(
+        blender_bin,
+        [
+            "-P",
+            str(SCRIPTS_LOCAL / "audit_raw_glbs.py"),
+            "--",
+            "--glb",
+            str(prop_glb),
+            "--name",
+            "ci_prop",
+            "--asset-role",
+            "prop",
+            "--out-dir",
+            str(tmp_path / "fail_no_h"),
+            "--no-render",
+        ],
+        check=False,
+    )
+    assert fail_no_h.returncode != 0
+    assert "--target-height" in (fail_no_h.stdout + fail_no_h.stderr)
+
+    #    (b) --manifest combined with --target-height must fail closed
+    raw_dir = tmp_path / "raw_manifest_dir"
+    raw_dir.mkdir()
+    (raw_dir / "ci_prop.glb").write_bytes(prop_glb.read_bytes())
+    valid_manifest = tmp_path / "valid_manifest.json"
+    valid_manifest.write_text(
+        json.dumps({"jobs": [{"name": "ci_prop", "asset_role": "prop", "target_height_m": 1.2}]}),
+        encoding="utf-8",
+    )
+    fail_conflict = _run_blender(
+        blender_bin,
+        [
+            "-P",
+            str(SCRIPTS_LOCAL / "audit_raw_glbs.py"),
+            "--",
+            "--manifest",
+            str(valid_manifest),
+            "--raw-dir",
+            str(raw_dir),
+            "--target-height",
+            "1.0",
+            "--out-dir",
+            str(tmp_path / "fail_conflict"),
+            "--no-render",
+        ],
+        check=False,
+    )
+    assert fail_conflict.returncode != 0
+    assert "--target-height" in (fail_conflict.stdout + fail_conflict.stderr)
+
+    #    (c) --manifest missing target_height_m must fail closed
+    bad_manifest = tmp_path / "missing_h_manifest.json"
+    bad_manifest.write_text(
+        json.dumps({"jobs": [{"name": "ci_prop", "asset_role": "prop"}]}),
+        encoding="utf-8",
+    )
+    fail_missing_m = _run_blender(
+        blender_bin,
+        [
+            "-P",
+            str(SCRIPTS_LOCAL / "audit_raw_glbs.py"),
+            "--",
+            "--manifest",
+            str(bad_manifest),
+            "--raw-dir",
+            str(raw_dir),
+            "--out-dir",
+            str(tmp_path / "fail_missing_m"),
+            "--no-render",
+        ],
+        check=False,
+    )
+    assert fail_missing_m.returncode != 0
+    assert "target_height_m" in (fail_missing_m.stdout + fail_missing_m.stderr)
+
+    #    (d) Valid --manifest reads target_height_m cleanly without --target-height
+    manifest_audit_dir = tmp_path / "manifest_audit"
+    _run_blender(
+        blender_bin,
+        [
+            "-P",
+            str(SCRIPTS_LOCAL / "audit_raw_glbs.py"),
+            "--",
+            "--manifest",
+            str(valid_manifest),
+            "--raw-dir",
+            str(raw_dir),
+            "--out-dir",
+            str(manifest_audit_dir),
+            "--no-render",
+        ],
+    )
+    m_audit_data = json.loads((manifest_audit_dir / "gate2_blender_audit.json").read_text(encoding="utf-8"))
+    assert max(m_audit_data["ci_prop"]["extents_m"]) == pytest.approx(1.2, abs=0.05)

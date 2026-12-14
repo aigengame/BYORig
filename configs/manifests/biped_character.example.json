@@ -7,7 +7,9 @@
       "views": ["body_apose_front.png", "body_apose_left.png", "body_apose_back.png", "body_apose_right.png"],
       "target_faces": 120000,
       "tex_size": 2048,
-      "target_height_m": 1.80
+      "target_height_m": 1.80,
+      "fov": 20.0,
+      "seed": 42
     },
     {
       "name": "raw_hero_tunic",
@@ -16,7 +18,9 @@
       "mirror_from": {"tunic_right.png": "tunic_side.png"},
       "target_faces": 80000,
       "tex_size": 2048,
-      "target_height_m": 0.72
+      "target_height_m": 0.72,
+      "fov": 20.0,
+      "seed": 42
     }
   ]
 }
