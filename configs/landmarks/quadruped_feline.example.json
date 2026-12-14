@@ -5,6 +5,12 @@
   "armature_data_name": "Quadruped_Armature",
   "character_mesh_prefix": "Quadruped_",
   "tail_segments": 6,
+  "rig_mechanics": {
+    "pelvis_head_x_ratio": 0.45,
+    "joint_helper_off_ratio": 0.14,
+    "joint_helper_len_ratio": 0.18,
+    "joint_helper_push_gain_ratio": 0.085
+  },
   "landmarks": {
     "root_head": [0.0, 0.0, 0.0],
     "hips": [0.0, 0.52, 0.80],

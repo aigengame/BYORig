@@ -1551,3 +1551,23 @@ def test_rig_mechanics_contract_resolution_and_fail_closed() -> None:
     ):
         with pytest.raises(ValueError):
             rc.resolve_quadruped_rig_mechanics(bad_quad)
+
+    # 4. Bidirectional SSOT parity lock: bundled example RigSpec & AssetManifest JSONs explicitly surface all defaults
+    biped_ex = json.loads((REPO_ROOT / "configs/landmarks/biped_humanoid.example.json").read_text(encoding="utf-8"))
+    assert "rig_mechanics" in biped_ex
+    assert set(biped_ex["rig_mechanics"].keys()) == set(rc.DEFAULT_BIPED_RIG_MECHANICS.keys())
+    assert rc.resolve_biped_rig_mechanics(biped_ex["rig_mechanics"]) == rc.DEFAULT_BIPED_RIG_MECHANICS
+
+    quad_ex = json.loads((REPO_ROOT / "configs/landmarks/quadruped_feline.example.json").read_text(encoding="utf-8"))
+    assert "rig_mechanics" in quad_ex
+    assert set(quad_ex["rig_mechanics"].keys()) == set(rc.DEFAULT_QUADRUPED_RIG_MECHANICS.keys())
+    assert rc.resolve_quadruped_rig_mechanics(quad_ex["rig_mechanics"]) == rc.DEFAULT_QUADRUPED_RIG_MECHANICS
+
+    for m_path in (
+        REPO_ROOT / "configs/manifests/biped_character.example.json",
+        REPO_ROOT / "configs/manifests/prop_or_creature.example.json",
+    ):
+        m_data = json.loads(m_path.read_text(encoding="utf-8"))
+        for job in m_data["jobs"]:
+            assert job.get("fov") == rm3d.DEFAULT_FOV_DEG
+            assert job.get("seed") == rm3d.DEFAULT_SEED

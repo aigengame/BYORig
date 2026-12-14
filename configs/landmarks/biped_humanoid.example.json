@@ -16,6 +16,25 @@
     "rest_head": [-0.26, -0.25, 1.00],
     "rest_tail": [-0.26, -0.55, 1.05]
   },
+  "rig_mechanics": {
+    "clavicle_auto_influence": 0.36,
+    "clavicle_limit_min_x_deg": -6.0,
+    "clavicle_limit_max_x_deg": 42.0,
+    "clavicle_limit_protract_deg": 26.0,
+    "clavicle_limit_retract_deg": 14.0,
+    "forearm_twist_factors": [0.45, 0.85],
+    "shoulder_bisect_influence": 0.5,
+    "shoulder_push_ratio": 0.0215,
+    "shoulder_push_ramp_start_rad": 0.28,
+    "shoulder_push_ramp_span_rad": 0.42,
+    "elbow_push_ratio": 0.0268,
+    "elbow_push_ramp_start_rad": 0.85,
+    "elbow_push_ramp_span_rad": 1.45,
+    "hand_tip_len_ratio": 0.21,
+    "elbow_helper_off_ratio": 0.057,
+    "elbow_helper_len_ratio": 0.08,
+    "elbow_pole_offset_ratio": [0.16, 0.82, -0.1]
+  },
   "landmarks": {
     "root_head": [0.0, 0.0, 0.0],
     "root_tail": [0.0, -0.15, 0.0],
