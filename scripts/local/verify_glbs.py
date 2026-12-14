@@ -433,6 +433,10 @@ def resolve_contract_from_rig_profile(profile_path: str | Path) -> dict:
     prof = json.loads(p.read_text(encoding="utf-8"))
     if not isinstance(prof, dict):
         raise ValueError(f"RigProfile must be a JSON object: {p}")
+    if "smpl_to_ctrl" in prof:
+        raise ValueError(
+            f"Legacy key 'smpl_to_ctrl' in {p} is no longer supported; use 22-key canonical 'ctrl_bones'."
+        )
     ws_raw = prof.get("weapon_spec")
     if ws_raw is not None and not isinstance(ws_raw, dict):
         raise ValueError(f"weapon_spec in {p} must be a JSON object, got {type(ws_raw).__name__}.")

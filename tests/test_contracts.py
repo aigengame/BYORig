@@ -23,6 +23,52 @@ import run_multiview_3d as rm3d  # noqa: E402
 import unwrap_uv as uv_mod  # noqa: E402
 
 
+EXPECTED_BIPED_CTRL_BONES = {
+    "hips": "CTRL-hips",
+    "spine.001": "CTRL-spine.001",
+    "spine.002": "CTRL-spine.002",
+    "spine.003": "CTRL-spine.003",
+    "neck": "CTRL-neck",
+    "head": "CTRL-head",
+    "clavicle.L": "CTRL-clavicle.L",
+    "upper_arm.L": "CTRL-upper_arm.L",
+    "forearm.L": "CTRL-forearm.L",
+    "hand.L": "CTRL-hand.L",
+    "clavicle.R": "CTRL-clavicle.R",
+    "upper_arm.R": "CTRL-upper_arm.R",
+    "forearm.R": "CTRL-forearm.R",
+    "hand.R": "CTRL-hand.R",
+    "thigh.L": "CTRL-thigh.L",
+    "shin.L": "CTRL-shin.L",
+    "foot.L": "CTRL-foot.L",
+    "toe.L": "CTRL-toe.L",
+    "thigh.R": "CTRL-thigh.R",
+    "shin.R": "CTRL-shin.R",
+    "foot.R": "CTRL-foot.R",
+    "toe.R": "CTRL-toe.R",
+}
+
+EXPECTED_BIPED_DEF_BONES = {
+    "root": "DEF-root",
+    "hips": "DEF-hips",
+    "chest": "DEF-spine.002",
+    "clavicle.L": "DEF-clavicle.L",
+    "upper_arm.L": "DEF-upper_arm.L",
+    "forearm.L": "DEF-forearm.L",
+    "hand.L": "DEF-hand.L",
+    "clavicle.R": "DEF-clavicle.R",
+    "upper_arm.R": "DEF-upper_arm.R",
+    "forearm.R": "DEF-forearm.R",
+    "hand.R": "DEF-hand.R",
+    "thigh.L": "DEF-thigh.L",
+    "shin.L": "DEF-shin.L",
+    "foot.L": "DEF-foot.L",
+    "thigh.R": "DEF-thigh.R",
+    "shin.R": "DEF-shin.R",
+    "foot.R": "DEF-foot.R",
+}
+
+
 def test_rig_profile_contract_matches_byomocap_schema() -> None:
     prof = rc.build_byomocap_rig_profile(
         name="hero_biped_weapon",
@@ -53,13 +99,10 @@ def test_rig_profile_contract_matches_byomocap_schema() -> None:
     assert required_top_keys.issubset(prof.keys())
     assert "smpl_to_ctrl" not in prof
     assert prof["root_ctrl"] == "CTRL-root"
-    assert len(prof["ctrl_bones"]) == 22
-    assert prof["ctrl_bones"]["clavicle.L"] == "CTRL-clavicle.L"
-    assert prof["ctrl_bones"]["clavicle.R"] == "CTRL-clavicle.R"
-    assert len(prof["def_bones"]) == 17
-    assert prof["def_bones"]["root"] == "DEF-root"
-    assert prof["def_bones"]["clavicle.L"] == "DEF-clavicle.L"
-    assert prof["def_bones"]["clavicle.R"] == "DEF-clavicle.R"
+    assert prof["ctrl_bones"] == EXPECTED_BIPED_CTRL_BONES
+    assert list(prof["ctrl_bones"].keys()) == list(EXPECTED_BIPED_CTRL_BONES.keys())
+    assert prof["def_bones"] == EXPECTED_BIPED_DEF_BONES
+    assert list(prof["def_bones"].keys()) == list(EXPECTED_BIPED_DEF_BONES.keys())
     assert prof["clavicle_auto_bones"] == {"L": "MCH-clavicle_auto.L", "R": "MCH-clavicle_auto.R"}
     assert prof["ctrl_prefixes"] == {"body_ctrl": "CTRL-", "finger_ctrl": "CTRL-", "finger_def": "DEF-"}
     assert prof["export_names"] == {"model": "chr_hero_base.glb", "anims": "anim_hero_combat.glb"}
@@ -120,7 +163,18 @@ def test_rig_profile_contract_matches_byomocap_schema() -> None:
     assert custom_bone["weapon_spec"]["weapon_socket"] == "DEF-weapon_r"
     assert custom_bone["engine_contract"]["weapon_socket"] == "DEF-weapon_r"
 
-    # Explicit empty clavicle_auto_bones omits the field; invalid keys/values fail closed
+    # Custom ctrl_bones override and clavicle_auto_bones validation (whitespace strip, bilateral L/R, non-dict, non-biped)
+    custom_ctrl = {**EXPECTED_BIPED_CTRL_BONES, "hips": "FK_Hips"}
+    custom_prof = rc.build_byomocap_rig_profile(
+        name="custom_ctrl_biped",
+        armature_name="Custom_Rig",
+        archetype="biped_unarmed",
+        ctrl_bones=custom_ctrl,
+        clavicle_auto_bones={"L": "  MCH-clavicle_auto.L  ", "R": "\tMCH-clavicle_auto.R\n"},
+    )
+    assert custom_prof["ctrl_bones"]["hips"] == "FK_Hips"
+    assert custom_prof["clavicle_auto_bones"] == {"L": "MCH-clavicle_auto.L", "R": "MCH-clavicle_auto.R"}
+
     no_auto = rc.build_byomocap_rig_profile(
         name="manual_clav",
         armature_name="Manual_Rig",
@@ -128,20 +182,38 @@ def test_rig_profile_contract_matches_byomocap_schema() -> None:
         clavicle_auto_bones={},
     )
     assert "clavicle_auto_bones" not in no_auto
-    with pytest.raises(ValueError, match="clavicle_auto_bones"):
+    for bad_clav in (
+        ["MCH-clavicle_auto.L", "MCH-clavicle_auto.R"],
+        {"C": "MCH-clavicle_auto.C"},
+        {"L": "", "R": "MCH-clavicle_auto.R"},
+        {"L": "   ", "R": "MCH-clavicle_auto.R"},
+        {"L": 123, "R": "MCH-clavicle_auto.R"},
+        {"L": "MCH-clavicle_auto.L"},
+        {"R": "MCH-clavicle_auto.R"},
+    ):
+        with pytest.raises(ValueError, match="clavicle_auto_bones"):
+            rc.build_byomocap_rig_profile(
+                name="bad_clav",
+                armature_name="Bad_Rig",
+                archetype="biped_weapon",
+                clavicle_auto_bones=bad_clav,  # type: ignore[arg-type]
+            )
+
+    # Non-empty clavicle_auto_bones must fail closed on quadruped; empty dict omits cleanly
+    with pytest.raises(ValueError, match="biped"):
         rc.build_byomocap_rig_profile(
-            name="bad_clav_key",
-            armature_name="Bad_Rig",
-            archetype="biped_weapon",
-            clavicle_auto_bones={"C": "MCH-clavicle_auto.C"},
+            name="bad_quad_clav",
+            armature_name="Quadruped_Rig",
+            archetype="quadruped",
+            clavicle_auto_bones={"L": "MCH-clavicle_auto.L", "R": "MCH-clavicle_auto.R"},
         )
-    with pytest.raises(ValueError, match="clavicle_auto_bones"):
-        rc.build_byomocap_rig_profile(
-            name="bad_clav_val",
-            armature_name="Bad_Rig",
-            archetype="biped_weapon",
-            clavicle_auto_bones={"L": ""},
-        )
+    q_empty_clav = rc.build_byomocap_rig_profile(
+        name="quad_empty_clav",
+        armature_name="Quadruped_Rig",
+        archetype="quadruped",
+        clavicle_auto_bones={},
+    )
+    assert "clavicle_auto_bones" not in q_empty_clav
 
     # Quadruped omits humanoid fields (smpl_to_ctrl, footwear_meshes, ctrl_prefixes, clavicle_auto_bones)
     q_prof = rc.build_byomocap_rig_profile(
@@ -288,10 +360,10 @@ def test_extract_armature_rig_profile_quadruped_dynamic_and_bake_profile_validat
     assert "ctrl_prefixes" not in q_prof
     assert "clavicle_auto_bones" not in q_prof
 
-    # 1a. Dynamic biped RigProfile extraction (22-key ctrl_bones, 17-key def_bones, conditional clavicle_auto_bones)
+    # 1a. Dynamic biped RigProfile extraction (literal 22-key ctrl_bones, 17-key def_bones, conditional bilateral clavicle_auto_bones)
     biped_base_bones = [
-        *(SimpleNamespace(name=bn, use_deform=True) for bn in rc.DEFAULT_BIPED_DEF_BONES.values()),
-        *(SimpleNamespace(name=bn, use_deform=False) for bn in rc.DEFAULT_BIPED_CTRL_BONES.values()),
+        *(SimpleNamespace(name=bn, use_deform=True) for bn in EXPECTED_BIPED_DEF_BONES.values()),
+        *(SimpleNamespace(name=bn, use_deform=False) for bn in EXPECTED_BIPED_CTRL_BONES.values()),
         SimpleNamespace(name="CTRL-root", use_deform=False),
     ]
     biped_with_auto = SimpleNamespace(
@@ -306,20 +378,27 @@ def test_extract_armature_rig_profile_quadruped_dynamic_and_bake_profile_validat
     )
     b_prof = rc.extract_armature_rig_profile(biped_with_auto, name="hero_dyn", archetype="biped_weapon")
     assert "smpl_to_ctrl" not in b_prof
-    assert len(b_prof["ctrl_bones"]) == 22
-    assert b_prof["ctrl_bones"]["clavicle.L"] == "CTRL-clavicle.L"
-    assert b_prof["ctrl_bones"]["clavicle.R"] == "CTRL-clavicle.R"
-    assert len(b_prof["def_bones"]) == 17
-    assert b_prof["def_bones"]["clavicle.L"] == "DEF-clavicle.L"
-    assert b_prof["def_bones"]["clavicle.R"] == "DEF-clavicle.R"
+    assert b_prof["ctrl_bones"] == EXPECTED_BIPED_CTRL_BONES
+    assert list(b_prof["ctrl_bones"].keys()) == list(EXPECTED_BIPED_CTRL_BONES.keys())
+    assert b_prof["def_bones"] == EXPECTED_BIPED_DEF_BONES
+    assert list(b_prof["def_bones"].keys()) == list(EXPECTED_BIPED_DEF_BONES.keys())
     assert b_prof["clavicle_auto_bones"] == {"L": "MCH-clavicle_auto.L", "R": "MCH-clavicle_auto.R"}
 
     biped_no_auto = SimpleNamespace(name="TestRig_Arm", data=SimpleNamespace(bones=biped_base_bones))
     b_no_auto_prof = rc.extract_armature_rig_profile(biped_no_auto, name="test_dyn", archetype="biped_weapon")
     assert "smpl_to_ctrl" not in b_no_auto_prof
-    assert len(b_no_auto_prof["ctrl_bones"]) == 22
-    assert len(b_no_auto_prof["def_bones"]) == 17
+    assert b_no_auto_prof["ctrl_bones"] == EXPECTED_BIPED_CTRL_BONES
+    assert b_no_auto_prof["def_bones"] == EXPECTED_BIPED_DEF_BONES
     assert "clavicle_auto_bones" not in b_no_auto_prof
+
+    biped_partial_auto = SimpleNamespace(
+        name="Asym_Arm",
+        data=SimpleNamespace(
+            bones=[*biped_base_bones, SimpleNamespace(name="MCH-clavicle_auto.L", use_deform=False)]
+        ),
+    )
+    with pytest.raises(ValueError, match="both 'L' and 'R'"):
+        rc.extract_armature_rig_profile(biped_partial_auto, name="asym_dyn", archetype="biped_weapon")
 
     # 1b. resolve_audit_rom_context precedence (CLI > RigProfile > RigSpec) & legacy weapon_bone rejection
     rp_file = tmp_path / "hero_prof.json"
@@ -411,6 +490,14 @@ def test_extract_armature_rig_profile_quadruped_dynamic_and_bake_profile_validat
     )
     with pytest.raises(ValueError, match="weapon_socket"):
         rc.load_rig_profile(legacy_rp)
+
+    legacy_smpl_rp = tmp_path / "legacy_smpl_prof.json"
+    legacy_smpl_rp.write_text(
+        json.dumps({"name": "old", "smpl_to_ctrl": {"pelvis": "CTRL-hips"}}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="smpl_to_ctrl"):
+        rc.load_rig_profile(legacy_smpl_rp)
 
     # 2. load_bake_profile rejects nulls, string 3-tuples, and out-of-bounds values
     for mod_name in ("bpy", "bmesh", "mathutils"):

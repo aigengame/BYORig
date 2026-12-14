@@ -275,6 +275,14 @@ def test_verify_glbs_pure_lbs_joints1_tangents_org_leaks_and_prop_transforms(tmp
     with pytest.raises(ValueError, match="weapon_socket"):
         vg.resolve_contract_from_rig_profile(legacy_prof)
 
+    legacy_smpl_prof = tmp_path / "legacy_smpl_rig_profile.json"
+    legacy_smpl_prof.write_text(
+        json.dumps({"name": "old_hero", "smpl_to_ctrl": {"pelvis": "CTRL-hips"}}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="smpl_to_ctrl"):
+        vg.resolve_contract_from_rig_profile(legacy_smpl_prof)
+
     # 6. Reporting pure_lbs_4weights_ok=False truthfully when require_pure_lbs_4weights=False
     rep_over = vg.verify_rigged_model(over_weighted, require_pure_lbs_4weights=False)
     assert rep_over["pure_lbs_4weights_ok"] is False

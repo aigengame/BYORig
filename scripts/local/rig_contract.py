@@ -305,6 +305,15 @@ def build_byomocap_rig_profile(
             if not isinstance(bone_v, str) or not bone_v.strip():
                 raise ValueError(f"clavicle_auto_bones[{side_k!r}] must be a non-empty bone name, got {bone_v!r}")
             clean_clav_auto[side_k] = bone_v.strip()
+        if clean_clav_auto:
+            if not is_biped:
+                raise ValueError(
+                    f"clavicle_auto_bones is only supported for biped archetypes, got archetype={archetype!r}"
+                )
+            if set(clean_clav_auto) != {"L", "R"}:
+                raise ValueError(
+                    f"clavicle_auto_bones must specify both 'L' and 'R' when non-empty, got {sorted(clean_clav_auto)}"
+                )
     else:
         clean_clav_auto = dict(DEFAULT_BIPED_CLAVICLE_AUTO_BONES) if is_biped else {}
 
@@ -318,8 +327,6 @@ def build_byomocap_rig_profile(
     elif archetype == "quadruped":
         profile["def_bones"] = dict(def_bones) if def_bones else dict(DEFAULT_QUADRUPED_DEF_BONES)
         profile["ctrl_bones"] = dict(ctrl_bones) if ctrl_bones else dict(DEFAULT_QUADRUPED_CTRL_BONES)
-        if clean_clav_auto:
-            profile["clavicle_auto_bones"] = clean_clav_auto
         if stance:
             profile["stance"] = str(stance)
         if tail_segments is not None:
@@ -330,8 +337,6 @@ def build_byomocap_rig_profile(
             profile["def_bones"] = dict(def_bones)
         if ctrl_bones:
             profile["ctrl_bones"] = dict(ctrl_bones)
-        if clean_clav_auto:
-            profile["clavicle_auto_bones"] = clean_clav_auto
         engine_contract["animations_importer"] = "scene"
 
     profile["engine_contract"] = engine_contract
@@ -417,13 +422,17 @@ def write_rig_profile(profile: dict, out_path: str | Path) -> Path:
 
 
 def load_rig_profile(profile_path: str | Path) -> dict[str, Any]:
-    """Load a `RigProfile` JSON and reject legacy `weapon_spec.weapon_bone` keys fail-closed."""
+    """Load a `RigProfile` JSON and reject legacy `smpl_to_ctrl` / `weapon_spec.weapon_bone` keys fail-closed."""
     p = Path(profile_path)
     if not p.is_file():
         raise FileNotFoundError(f"RigProfile not found: {p}")
     data = json.loads(p.read_text(encoding="utf-8"))
     if not isinstance(data, dict):
         raise ValueError(f"RigProfile must be a JSON object: {p}")
+    if "smpl_to_ctrl" in data:
+        raise ValueError(
+            f"Legacy key 'smpl_to_ctrl' in {p} is no longer supported; use 22-key canonical 'ctrl_bones'."
+        )
     validate_weapon_spec_keys(data.get("weapon_spec"), source=str(p))
     return data
 

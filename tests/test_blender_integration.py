@@ -233,12 +233,53 @@ def test_biped_cage_uv_rig_gate3a_and_gate3b_closed_loop(blender_bin: str, tmp_p
     assert profile["archetype"] in {"biped", "biped_weapon"}
     assert profile["deform_bone_count"] >= 20
     assert "smpl_to_ctrl" not in profile
-    assert len(profile["ctrl_bones"]) == 22
-    assert profile["ctrl_bones"]["clavicle.L"] == "CTRL-clavicle.L"
-    assert profile["ctrl_bones"]["clavicle.R"] == "CTRL-clavicle.R"
-    assert len(profile["def_bones"]) == 17
-    assert profile["def_bones"]["clavicle.L"] == "DEF-clavicle.L"
-    assert profile["def_bones"]["clavicle.R"] == "DEF-clavicle.R"
+    expected_ctrl = {
+        "hips": "CTRL-hips",
+        "spine.001": "CTRL-spine.001",
+        "spine.002": "CTRL-spine.002",
+        "spine.003": "CTRL-spine.003",
+        "neck": "CTRL-neck",
+        "head": "CTRL-head",
+        "clavicle.L": "CTRL-clavicle.L",
+        "upper_arm.L": "CTRL-upper_arm.L",
+        "forearm.L": "CTRL-forearm.L",
+        "hand.L": "CTRL-hand.L",
+        "clavicle.R": "CTRL-clavicle.R",
+        "upper_arm.R": "CTRL-upper_arm.R",
+        "forearm.R": "CTRL-forearm.R",
+        "hand.R": "CTRL-hand.R",
+        "thigh.L": "CTRL-thigh.L",
+        "shin.L": "CTRL-shin.L",
+        "foot.L": "CTRL-foot.L",
+        "toe.L": "CTRL-toe.L",
+        "thigh.R": "CTRL-thigh.R",
+        "shin.R": "CTRL-shin.R",
+        "foot.R": "CTRL-foot.R",
+        "toe.R": "CTRL-toe.R",
+    }
+    expected_def = {
+        "root": "DEF-root",
+        "hips": "DEF-hips",
+        "chest": "DEF-spine.002",
+        "clavicle.L": "DEF-clavicle.L",
+        "upper_arm.L": "DEF-upper_arm.L",
+        "forearm.L": "DEF-forearm.L",
+        "hand.L": "DEF-hand.L",
+        "clavicle.R": "DEF-clavicle.R",
+        "upper_arm.R": "DEF-upper_arm.R",
+        "forearm.R": "DEF-forearm.R",
+        "hand.R": "DEF-hand.R",
+        "thigh.L": "DEF-thigh.L",
+        "shin.L": "DEF-shin.L",
+        "foot.L": "DEF-foot.L",
+        "thigh.R": "DEF-thigh.R",
+        "shin.R": "DEF-shin.R",
+        "foot.R": "DEF-foot.R",
+    }
+    assert profile["ctrl_bones"] == expected_ctrl
+    assert list(profile["ctrl_bones"].keys()) == list(expected_ctrl.keys())
+    assert profile["def_bones"] == expected_def
+    assert list(profile["def_bones"].keys()) == list(expected_def.keys())
     assert profile["clavicle_auto_bones"] == {"L": "MCH-clavicle_auto.L", "R": "MCH-clavicle_auto.R"}
     rom_metrics = json.loads(rom_json.read_text(encoding="utf-8"))
     assert rom_metrics["pass"] is True
