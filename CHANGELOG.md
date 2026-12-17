@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.1](https://github.com/aigengame/BYORig/compare/v0.5.0...v0.5.1) (2026-12-17)
+
+
+### Documentation
+
+* **domain:** align downstream BYOMocap Gate-4 references to Motion Quality Gate ([#41](https://github.com/aigengame/BYORig/issues/41)) ([#42](https://github.com/aigengame/BYORig/issues/42)) ([d08df97](https://github.com/aigengame/BYORig/commit/d08df9778ec3425b9f524f650f9a9a81348009dd))
+
 ## [0.5.0](https://github.com/aigengame/BYORig/compare/v0.4.0...v0.5.0) (2026-12-14)
 
 
