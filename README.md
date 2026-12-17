@@ -22,7 +22,7 @@
 
 > **No messy auto-rigged AI slop. Build *Your Own Rig* — from 2D multi-view sheets to clean quad topology, shadowless PBR textures, Pure-LBS dual-layer rigs, and decoupled `glTF 2.0` game assets.**
 
-**BYORig** (**B**uild **Y**our **O**wn **Rig**) is the geometry & rigging sister pipeline to **[BYOMocap](https://github.com/aigengame/BYOMocap)** (**B**uild **Y**our **O**wn **Mocap**). Rather than shipping raw, high-poly, un-riggable AI meshes straight into a game engine, **BYORig** enforces quantitative quality gates (**Gate-1 → Gate-2 → Gate-2B → Gate-3A → Gate-3B**, feeding downstream **Gate-4** in BYOMocap) across **both humanoid and non-humanoid assets** (characters, quadruped creatures, garments, weapons, and static props) and automatically emits the exact **`rig_profile.json`** contract consumed downstream by **BYOMocap** and game engines (Godot 4, Unity, Unreal).
+**BYORig** (**B**uild **Y**our **O**wn **Rig**) is the geometry & rigging sister pipeline to **[BYOMocap](https://github.com/aigengame/BYOMocap)** (**B**uild **Y**our **O**wn **Mocap**). Rather than shipping raw, high-poly, un-riggable AI meshes straight into a game engine, **BYORig** enforces quantitative quality gates (**Gate-1 → Gate-2 → Gate-2B → Gate-3A → Gate-3B**, feeding downstream **Motion Quality Gate** in BYOMocap) across **both humanoid and non-humanoid assets** (characters, quadruped creatures, garments, weapons, and static props) and automatically emits the exact **`rig_profile.json`** contract consumed downstream by **BYOMocap** and game engines (Godot 4, Unity, Unreal).
 
 ---
 

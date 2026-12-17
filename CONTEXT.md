@@ -90,6 +90,6 @@ _Avoid_: rom check, rig test
 Binary glTF 2.0 validation verifying exported rigged models, animation libraries, and static props against a `RigProfile`.
 _Avoid_: glb check, export gate
 
-**Gate-4**:
-Downstream motion-retargeting biomechanical, gameplay, and weapon-lock validation performed by BYOMocap.
-_Avoid_: mocap check, animation gate
+**Motion Quality Gate**:
+Downstream motion-retargeting biomechanical, gameplay-contract, and weapon-lock validation performed by BYOMocap.
+_Avoid_: Gate-4, gate4, mocap check, animation gate

@@ -22,7 +22,7 @@
 
 > **告别无法绑骨、乱面糊贴图的 AI 直出模型——用 *BYORig*（Build Your Own Rig）把 2D 多视图设定图转化为拓扑规整的四边面低模、无阴影 PBR 贴图、Pure-LBS 双层骨架，以及可直接导入引擎的解耦 `glTF 2.0` 资产。**
 
-**BYORig**（**B**uild **Y**our **O**wn **Rig**）是 **[BYOMocap](https://github.com/aigengame/BYOMocap)**（**B**uild **Y**our **O**wn **Mocap**）的配套建模与绑定管线。不同于把一键生成、未经重拓扑的乱面高模直接塞进游戏引擎，**BYORig** 通过全链路量化门禁（**Gate-1 → Gate-2 → Gate-2B → Gate-3A → Gate-3B**，下游衔接 BYOMocap **Gate-4**），同时支持**人形角色与非人形资产**（四足生物、分件服装、武器与道具），并自动生成可供 **BYOMocap** 及游戏引擎（Godot 4 / Unity / Unreal）直接读取的 **`rig_profile.json`** 契约。
+**BYORig**（**B**uild **Y**our **O**wn **Rig**）是 **[BYOMocap](https://github.com/aigengame/BYOMocap)**（**B**uild **Y**our **O**wn **Mocap**）的配套建模与绑定管线。不同于把一键生成、未经重拓扑的乱面高模直接塞进游戏引擎，**BYORig** 通过全链路量化门禁（**Gate-1 → Gate-2 → Gate-2B → Gate-3A → Gate-3B**，下游衔接 BYOMocap **动作质量评估门禁（Motion Quality Gate）**），同时支持**人形角色与非人形资产**（四足生物、分件服装、武器与道具），并自动生成可供 **BYOMocap** 及游戏引擎（Godot 4 / Unity / Unreal）直接读取的 **`rig_profile.json`** 契约。
 
 ---
 
